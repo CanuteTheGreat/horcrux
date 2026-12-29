@@ -165,6 +165,56 @@ pub enum NasCommands {
     // iSCSI
     /// List iSCSI targets
     IscsiList,
+    /// Create an iSCSI target (the IQN is generated from the name)
+    IscsiCreate {
+        /// Short name, e.g. backups
+        name: String,
+    },
+    /// Delete an iSCSI target
+    IscsiDelete {
+        /// Target IQN (see iscsi-list)
+        target: String,
+    },
+    /// List the LUNs of an iSCSI target
+    IscsiLuns {
+        /// Target IQN
+        target: String,
+    },
+    /// Add a LUN (a file or block device) to an iSCSI target
+    IscsiLunAdd {
+        /// Target IQN
+        target: String,
+        /// LUN number, 1 or higher
+        lun_id: u32,
+        /// Existing file or block device that stores the LUN
+        path: String,
+    },
+    /// Remove a LUN from an iSCSI target (the backing file is kept)
+    IscsiLunDelete {
+        /// Target IQN
+        target: String,
+        /// LUN number
+        lun_id: u32,
+    },
+    /// List the initiators allowed to connect to an iSCSI target
+    IscsiAcls {
+        /// Target IQN
+        target: String,
+    },
+    /// Allow an initiator (IQN, address, or ALL) to connect to an iSCSI target
+    IscsiAclAdd {
+        /// Target IQN
+        target: String,
+        /// Initiator IQN, address or ALL
+        initiator: String,
+    },
+    /// Stop allowing an initiator to connect to an iSCSI target
+    IscsiAclDelete {
+        /// Target IQN
+        target: String,
+        /// Initiator exactly as listed by iscsi-acls
+        initiator: String,
+    },
 
     // S3
     /// Show S3 gateway status
@@ -301,65 +351,6 @@ pub enum NasCommands {
         domain: String,
     },
 
-    // Scheduler Commands
-    /// Show scheduler status
-    SchedulerStatus,
-    /// List scheduled jobs
-    JobList,
-    /// Show scheduled job details
-    JobShow {
-        /// Job ID
-        id: String,
-    },
-    /// Create a scheduled job
-    JobCreate {
-        /// Job name
-        #[arg(short, long)]
-        name: String,
-        /// Job type (snapshot, retention, replication, scrub, health_check, quota_check, smart_check)
-        #[arg(short = 't', long)]
-        job_type: String,
-        /// Cron schedule expression
-        #[arg(short, long)]
-        schedule: String,
-        /// Dataset path (for snapshot/retention jobs)
-        #[arg(long)]
-        dataset: Option<String>,
-        /// Pool name (for scrub jobs)
-        #[arg(long)]
-        pool: Option<String>,
-        /// Task ID (for replication jobs)
-        #[arg(long)]
-        task_id: Option<String>,
-        /// Number of snapshots to keep (for retention jobs)
-        #[arg(long)]
-        keep_count: Option<usize>,
-    },
-    /// Delete a scheduled job
-    JobDelete {
-        /// Job ID
-        id: String,
-    },
-    /// Run a scheduled job immediately
-    JobRun {
-        /// Job ID
-        id: String,
-    },
-    /// Pause a scheduled job
-    JobPause {
-        /// Job ID
-        id: String,
-    },
-    /// Resume a paused scheduled job
-    JobResume {
-        /// Job ID
-        id: String,
-    },
-    /// Show job execution history
-    JobHistory {
-        /// Job ID
-        id: String,
-    },
 }
 
 // This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
@@ -471,11 +462,6 @@ pub async fn handle_nas_command(
 ) -> Result<()> {
     // Try directory commands first
     if handle_directory_command(&command, api, output_format).await? {
-        return Ok(());
-    }
-
-    // Try scheduler commands
-    if handle_scheduler_command(&command, api, output_format).await? {
         return Ok(());
     }
 
@@ -813,6 +799,109 @@ pub async fn handle_nas_command(
                     println!("{:<36} {:<30} {:<50}", id, name, iqn);
                 }
             }
+        }
+
+        NasCommands::IscsiCreate { name } => {
+            let t: serde_json::Value = api
+                .post(
+                    "/api/nas/iscsi/targets",
+                    &serde_json::json!({ "name": name }),
+                )
+                .await?;
+            println!(
+                "Created iSCSI target {}",
+                t.get("iqn").and_then(|v| v.as_str()).unwrap_or("-")
+            );
+        }
+        NasCommands::IscsiDelete { target } => {
+            api.delete(&format!("/api/nas/iscsi/targets/{}", iscsi_enc(&target)))
+                .await?;
+            println!("Deleted iSCSI target {}", target);
+        }
+        NasCommands::IscsiLuns { target } => {
+            let luns: Vec<serde_json::Value> = api
+                .get(&format!(
+                    "/api/nas/iscsi/targets/{}/luns",
+                    iscsi_enc(&target)
+                ))
+                .await?;
+            if output_format == "json" {
+                println!("{}", serde_json::to_string_pretty(&luns)?);
+            } else if output_format == "yaml" {
+                println!("{}", serde_yaml::to_string(&luns)?);
+            } else {
+                println!("{:<6} {:<14} PATH", "LUN", "SIZE (bytes)");
+                for l in luns {
+                    println!(
+                        "{:<6} {:<14} {}",
+                        l.get("lun_id").and_then(|v| v.as_u64()).unwrap_or(0),
+                        l.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0),
+                        l.get("path").and_then(|v| v.as_str()).unwrap_or("-")
+                    );
+                }
+            }
+        }
+        NasCommands::IscsiLunAdd {
+            target,
+            lun_id,
+            path,
+        } => {
+            let _: serde_json::Value = api
+                .post(
+                    &format!("/api/nas/iscsi/targets/{}/luns", iscsi_enc(&target)),
+                    &serde_json::json!({ "lun_id": lun_id, "path": path }),
+                )
+                .await?;
+            println!("Added LUN {} to {}", lun_id, target);
+        }
+        NasCommands::IscsiLunDelete { target, lun_id } => {
+            api.delete(&format!(
+                "/api/nas/iscsi/targets/{}/luns/{}",
+                iscsi_enc(&target),
+                lun_id
+            ))
+            .await?;
+            println!("Removed LUN {} from {}", lun_id, target);
+        }
+        NasCommands::IscsiAcls { target } => {
+            let acls: Vec<serde_json::Value> = api
+                .get(&format!(
+                    "/api/nas/iscsi/targets/{}/acls",
+                    iscsi_enc(&target)
+                ))
+                .await?;
+            if output_format == "json" {
+                println!("{}", serde_json::to_string_pretty(&acls)?);
+            } else if output_format == "yaml" {
+                println!("{}", serde_yaml::to_string(&acls)?);
+            } else {
+                for a in acls {
+                    println!(
+                        "{}",
+                        a.get("initiator_pattern")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("-")
+                    );
+                }
+            }
+        }
+        NasCommands::IscsiAclAdd { target, initiator } => {
+            let _: serde_json::Value = api
+                .post(
+                    &format!("/api/nas/iscsi/targets/{}/acls", iscsi_enc(&target)),
+                    &serde_json::json!({ "initiator_pattern": initiator }),
+                )
+                .await?;
+            println!("{} may now connect to {}", initiator, target);
+        }
+        NasCommands::IscsiAclDelete { target, initiator } => {
+            api.delete(&format!(
+                "/api/nas/iscsi/targets/{}/acls/{}",
+                iscsi_enc(&target),
+                iscsi_enc(&initiator)
+            ))
+            .await?;
+            println!("{} removed from the access list of {}", initiator, target);
         }
 
         // S3
@@ -1483,328 +1572,15 @@ fn print_prereq_status(name: &str, status: bool) {
     );
 }
 
-// Scheduler Types
-
-#[derive(Debug, Serialize, Deserialize)]
-struct NasSchedulerStatus {
-    running: bool,
-    total_jobs: i64,
-    enabled_jobs: i64,
-    running_jobs: i64,
-    recent_failures_24h: i64,
-    next_scheduled: Option<NasNextScheduledJob>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct NasNextScheduledJob {
-    job_id: String,
-    job_name: String,
-    next_run: i64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct NasScheduledJob {
-    id: String,
-    name: String,
-    job_type: String,
-    schedule: String,
-    enabled: bool,
-    last_run: Option<i64>,
-    next_run: Option<i64>,
-    last_status: Option<String>,
-    created_at: i64,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct NasJobHistoryEntry {
-    id: String,
-    started_at: i64,
-    completed_at: Option<i64>,
-    status: String,
-    error_message: Option<String>,
-    output: Option<String>,
-}
-
-#[derive(Serialize)]
-struct NasCreateJobRequest {
-    name: String,
-    job_type: String,
-    schedule: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dataset: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pool: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    task_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    keep_count: Option<usize>,
-}
-
-pub async fn handle_scheduler_command(
-    command: &NasCommands,
-    api: &ApiClient,
-    output_format: &str,
-) -> Result<bool> {
-    use NasCommands::*;
-
-    match command {
-        SchedulerStatus => {
-            let status: NasSchedulerStatus = api.get("/api/nas/scheduler/status").await?;
-            if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&status)?);
-            } else if output_format == "yaml" {
-                println!("{}", serde_yaml::to_string(&status)?);
-            } else {
-                println!("Scheduler Status");
-                println!(
-                    "  Running:          {}",
-                    if status.running { "yes" } else { "no" }
-                );
-                println!("  Total Jobs:       {}", status.total_jobs);
-                println!("  Enabled Jobs:     {}", status.enabled_jobs);
-                println!("  Running Jobs:     {}", status.running_jobs);
-                println!("  Failures (24h):   {}", status.recent_failures_24h);
-                if let Some(next) = &status.next_scheduled {
-                    println!(
-                        "  Next Job:         {} ({})",
-                        next.job_name,
-                        format_timestamp(next.next_run)
-                    );
-                }
-            }
-            Ok(true)
-        }
-
-        JobList => {
-            let jobs: Vec<NasScheduledJob> = api.get("/api/nas/scheduler/jobs").await?;
-            if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&jobs)?);
-            } else if output_format == "yaml" {
-                println!("{}", serde_yaml::to_string(&jobs)?);
-            } else {
-                println!(
-                    "{:<36} {:<20} {:<12} {:<15} {:<8} {:<15}",
-                    "ID", "NAME", "TYPE", "SCHEDULE", "ENABLED", "LAST RUN"
-                );
-                println!("{}", "-".repeat(110));
-                for job in jobs {
-                    let job_type = parse_job_type(&job.job_type);
-                    let last_run = job
-                        .last_run
-                        .map(format_timestamp)
-                        .unwrap_or_else(|| "never".to_string());
-                    println!(
-                        "{:<36} {:<20} {:<12} {:<15} {:<8} {:<15}",
-                        job.id,
-                        truncate_str(&job.name, 18),
-                        job_type,
-                        truncate_str(&job.schedule, 13),
-                        if job.enabled { "yes" } else { "no" },
-                        last_run
-                    );
-                }
-            }
-            Ok(true)
-        }
-
-        JobShow { id } => {
-            let job: NasScheduledJob = api.get(&format!("/api/nas/scheduler/jobs/{}", id)).await?;
-            if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&job)?);
-            } else if output_format == "yaml" {
-                println!("{}", serde_yaml::to_string(&job)?);
-            } else {
-                println!("Job: {}", job.name);
-                println!("  ID:         {}", job.id);
-                println!("  Type:       {}", parse_job_type(&job.job_type));
-                println!("  Schedule:   {}", job.schedule);
-                println!("  Enabled:    {}", if job.enabled { "yes" } else { "no" });
-                println!(
-                    "  Last Run:   {}",
-                    job.last_run
-                        .map(format_timestamp)
-                        .unwrap_or_else(|| "never".to_string())
-                );
-                println!(
-                    "  Next Run:   {}",
-                    job.next_run
-                        .map(format_timestamp)
-                        .unwrap_or_else(|| "-".to_string())
-                );
-                if let Some(status) = &job.last_status {
-                    println!("  Last Status: {}", status);
-                }
-            }
-            Ok(true)
-        }
-
-        JobCreate {
-            name,
-            job_type,
-            schedule,
-            dataset,
-            pool,
-            task_id,
-            keep_count,
-        } => {
-            let request = NasCreateJobRequest {
-                name: name.clone(),
-                job_type: job_type.clone(),
-                schedule: schedule.clone(),
-                dataset: dataset.clone(),
-                pool: pool.clone(),
-                task_id: task_id.clone(),
-                keep_count: *keep_count,
-            };
-            let job: NasScheduledJob = api.post("/api/nas/scheduler/jobs", &request).await?;
-            output::print_success(&format!("Job '{}' created (ID: {})", name, job.id));
-            Ok(true)
-        }
-
-        JobDelete { id } => {
-            api.delete(&format!("/api/nas/scheduler/jobs/{}", id))
-                .await?;
-            output::print_success(&format!("Job {} deleted", id));
-            Ok(true)
-        }
-
-        JobRun { id } => {
-            let result: serde_json::Value = api
-                .post(
-                    &format!("/api/nas/scheduler/jobs/{}/run", id),
-                    &serde_json::json!({}),
-                )
-                .await?;
-            if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&result)?);
-            } else {
-                let history_id = result
-                    .get("history_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unknown");
-                output::print_success(&format!(
-                    "Job {} started (execution ID: {})",
-                    id, history_id
-                ));
-            }
-            Ok(true)
-        }
-
-        JobPause { id } => {
-            api.post_empty(&format!("/api/nas/scheduler/jobs/{}/pause", id), &())
-                .await?;
-            output::print_success(&format!("Job {} paused", id));
-            Ok(true)
-        }
-
-        JobResume { id } => {
-            api.post_empty(&format!("/api/nas/scheduler/jobs/{}/resume", id), &())
-                .await?;
-            output::print_success(&format!("Job {} resumed", id));
-            Ok(true)
-        }
-
-        JobHistory { id } => {
-            let history: Vec<NasJobHistoryEntry> = api
-                .get(&format!("/api/nas/scheduler/jobs/{}/history", id))
-                .await?;
-            if output_format == "json" {
-                println!("{}", serde_json::to_string_pretty(&history)?);
-            } else if output_format == "yaml" {
-                println!("{}", serde_yaml::to_string(&history)?);
-            } else {
-                println!(
-                    "{:<36} {:<20} {:<20} {:<10} {:<30}",
-                    "ID", "STARTED", "COMPLETED", "STATUS", "ERROR"
-                );
-                println!("{}", "-".repeat(120));
-                for entry in history {
-                    let started = format_timestamp(entry.started_at);
-                    let completed = entry
-                        .completed_at
-                        .map(format_timestamp)
-                        .unwrap_or_else(|| "-".to_string());
-                    let error = entry
-                        .error_message
-                        .as_ref()
-                        .map(|e| truncate_str(e, 28))
-                        .unwrap_or_else(|| "-".to_string());
-                    println!(
-                        "{:<36} {:<20} {:<20} {:<10} {:<30}",
-                        entry.id, started, completed, entry.status, error
-                    );
-                }
-            }
-            Ok(true)
-        }
-
-        _ => Ok(false),
-    }
-}
-
-fn format_timestamp(ts: i64) -> String {
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-
-    let diff = now - ts;
-
-    if diff < 0 {
-        // Future time
-        let abs_diff = -diff;
-        if abs_diff < 60 {
-            format!("in {}s", abs_diff)
-        } else if abs_diff < 3600 {
-            format!("in {}m", abs_diff / 60)
-        } else if abs_diff < 86400 {
-            format!("in {}h", abs_diff / 3600)
+/// Percent-encode one URL path segment (an IQN has `:`, an initiator may have `/`).
+fn iscsi_enc(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
         } else {
-            format!("in {}d", abs_diff / 86400)
-        }
-    } else if diff < 60 {
-        format!("{}s ago", diff)
-    } else if diff < 3600 {
-        format!("{}m ago", diff / 60)
-    } else if diff < 86400 {
-        format!("{}h ago", diff / 3600)
-    } else {
-        format!("{}d ago", diff / 86400)
-    }
-}
-
-fn parse_job_type(job_type: &str) -> String {
-    // Parse JSON job type if present
-    if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(job_type) {
-        if let Some(obj) = parsed.as_object() {
-            if obj.contains_key("Snapshot") {
-                return "snapshot".to_string();
-            } else if obj.contains_key("RetentionCleanup") {
-                return "retention".to_string();
-            } else if obj.contains_key("Replication") {
-                return "replication".to_string();
-            } else if obj.contains_key("Scrub") {
-                return "scrub".to_string();
-            } else if obj.contains_key("CustomScript") {
-                return "custom".to_string();
-            } else if obj.contains_key("HealthCheck") {
-                return "health".to_string();
-            } else if obj.contains_key("QuotaCheck") {
-                return "quota".to_string();
-            } else if obj.contains_key("SmartCheck") {
-                return "smart".to_string();
-            }
+            out.push_str(&format!("%{:02X}", b));
         }
     }
-    job_type.to_string()
-}
-
-fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        s.to_string()
-    } else {
-        format!("{}...", &s[..max_len.saturating_sub(3)])
-    }
+    out
 }

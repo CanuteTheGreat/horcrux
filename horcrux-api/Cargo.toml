@@ -220,6 +220,7 @@ criterion = { version = "0.5", features = ["html_reports", "async_tokio"] }
 # src/sql_schema_check.rs walks the workspace sources (already in Cargo.lock via
 # the proc-macro crates; "full" + "visit" are all it needs).
 syn = { version = "2", default-features = false, features = ["full", "visit", "parsing", "proc-macro", "clone-impls"] }
+proc-macro2 = { version = "1", default-features = false }
 
 [[bench]]
 name = "performance"

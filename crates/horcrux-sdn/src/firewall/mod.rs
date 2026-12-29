@@ -448,7 +448,7 @@ impl FirewallManager {
     ) -> Result<()> {
         let groups = self.security_groups.read().await;
         let group = groups.get(group_name).ok_or_else(|| {
-            horcrux_common::Error::System(format!("Security group {} not found", group_name))
+            horcrux_common::Error::NotFound(format!("There is no security group {group_name}. Check the name in the list of security groups."))
         })?;
 
         // Apply all rules from the security group
@@ -481,7 +481,9 @@ impl FirewallManager {
     pub async fn get_security_group(&self, name: &str) -> Result<SecurityGroup> {
         let groups = self.security_groups.read().await;
         groups.get(name).cloned().ok_or_else(|| {
-            horcrux_common::Error::System(format!("Security group {} not found", name))
+            horcrux_common::Error::NotFound(format!(
+                "There is no security group {name}. Check the name in the list of security groups."
+            ))
         })
     }
 

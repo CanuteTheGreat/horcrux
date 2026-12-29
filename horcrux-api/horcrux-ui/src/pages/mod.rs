@@ -150,6 +150,5 @@ pub use audit::AuditLogPage;
 #[allow(unused_imports)]
 pub use nas::{
     DirectoryPage, GroupsPage as NasGroupsPage, IscsiPage, NasDashboard, NasUsersPage, PoolsPage,
-    S3Page, SchedulerPage as NasSchedulerPage, ServicesPage as NasServicesPage,
-    SharesPage as NasSharesPage,
+    S3Page, ServicesPage as NasServicesPage, SharesPage as NasSharesPage,
 };

@@ -289,9 +289,11 @@ impl VaultManager {
         let config = self.config.read().await;
 
         if !config.enabled {
-            return Err(horcrux_common::Error::InvalidConfig(
-                "Vault is not enabled".to_string(),
-            ));
+            return Err(horcrux_common::Error::NodeLacks {
+                reason: "vault-not-enabled",
+                message: "HashiCorp Vault isn't turned on for this cluster, so there are no secrets to read or write.".into(),
+                hint: "Open Vault settings, enter the Vault address and token, and enable it.".into(),
+            });
         }
 
         let token = self.get_token().await?;
@@ -355,9 +357,11 @@ impl VaultManager {
         let config = self.config.read().await;
 
         if !config.enabled {
-            return Err(horcrux_common::Error::InvalidConfig(
-                "Vault is not enabled".to_string(),
-            ));
+            return Err(horcrux_common::Error::NodeLacks {
+                reason: "vault-not-enabled",
+                message: "HashiCorp Vault isn't turned on for this cluster, so there are no secrets to read or write.".into(),
+                hint: "Open Vault settings, enter the Vault address and token, and enable it.".into(),
+            });
         }
 
         let token = self.get_token().await?;
@@ -400,9 +404,11 @@ impl VaultManager {
         let config = self.config.read().await;
 
         if !config.enabled {
-            return Err(horcrux_common::Error::InvalidConfig(
-                "Vault is not enabled".to_string(),
-            ));
+            return Err(horcrux_common::Error::NodeLacks {
+                reason: "vault-not-enabled",
+                message: "HashiCorp Vault isn't turned on for this cluster, so there are no secrets to read or write.".into(),
+                hint: "Open Vault settings, enter the Vault address and token, and enable it.".into(),
+            });
         }
 
         let token = self.get_token().await?;
@@ -439,9 +445,11 @@ impl VaultManager {
         let config = self.config.read().await;
 
         if !config.enabled {
-            return Err(horcrux_common::Error::InvalidConfig(
-                "Vault is not enabled".to_string(),
-            ));
+            return Err(horcrux_common::Error::NodeLacks {
+                reason: "vault-not-enabled",
+                message: "HashiCorp Vault isn't turned on for this cluster, so there are no secrets to read or write.".into(),
+                hint: "Open Vault settings, enter the Vault address and token, and enable it.".into(),
+            });
         }
 
         let token = self.get_token().await?;
