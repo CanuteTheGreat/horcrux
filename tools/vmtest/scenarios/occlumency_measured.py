@@ -236,7 +236,23 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
         # ---------------------------------------------------------------- 5. a plain reboot
         m.phase("reboot: opens by itself")
         reboot()
-        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -b -u horcrux-measured-unlock --no-pager 2>&1 | tail -8; systemctl status horcrux-measured-unlock --no-pager 2>&1 | tail -12; findmnt -n /var/lib/horcrux/occlumency/vault; zfs get -H -o value keystatus,mounted rpool/horcrux-vault; cat /proc/self/mountinfo | grep -c vault", 60)[1])
+        up = wait_vault()
+        if not up and init == "systemd":
+            # which sandbox option hides the mount? lock the vault again and run the unlock in transient units with fewer and fewer options
+            diag = n.execute(r"""
+V=rpool/horcrux-vault; M=/var/lib/horcrux/occlumency/vault
+lock() { zfs unmount -f $V 2>/dev/null; zfs unload-key $V 2>/dev/null; }
+try() { lock; echo "== $1"; shift; systemd-run --wait --collect -q "$@" /usr/libexec/horcrux-measured/run unlock 2>&1 | tail -n 3; findmnt -n $M >/dev/null && echo MOUNTED-VISIBLE || echo not-visible; }
+try all-unit-options -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectKernelTunables=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p RestrictAddressFamilies=AF_UNIX -p MountFlags=shared
+try caps-only -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes
+try caps+tunables -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelTunables=yes -p MountFlags=shared
+try caps+modules-logs-cgroups-clock -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p MountFlags=shared
+try plain
+lock; systemctl show horcrux-measured-unlock -p MountFlags -p ProtectKernelTunables -p ProtectClock
+systemctl cat horcrux-measured-unlock | grep -n -E 'MountFlags|Protect'
+""", 600)[1]
+            open(os.path.join(out, "m7-sysd-diag.txt"), "w").write(diag)
+        m.check("vault-opens-by-itself-after-reboot", up, n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -b -u horcrux-measured-unlock --no-pager 2>&1 | tail -8; systemctl status horcrux-measured-unlock --no-pager 2>&1 | tail -12; findmnt -n /var/lib/horcrux/occlumency/vault; zfs get -H -o value keystatus,mounted rpool/horcrux-vault; cat /proc/self/mountinfo | grep -c vault", 60)[1])
         m.check("vault-data-intact-after-reboot", sig_vault() == sig0, str(sig_vault()))
         pcr_boot2 = pcrs()
         m.note("pcrs-after-plain-reboot", True, f"moved vs sealing boot: {moved(pcr_seal, pcr_boot2)}")
