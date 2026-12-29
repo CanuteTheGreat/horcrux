@@ -28,33 +28,56 @@ LOG = "/var/tmp/vmtest-update.log"
 def script():
     """one detached shell script: tree, config packages, three binary passes (a new slot appears only after the first)"""
     cfg = " ".join(CONFIG_FIRST)
-    return (UNCLAIM + "(emerge --sync -q gentoo || emerge-webrsync -q || true); "
+    mark = lambda w: f"echo \"== $(date +%T) {w}\"; "          # where the time went (run 67193 had no timestamps at all)
+    return (UNCLAIM + mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); " + mark("config packages") +
             f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
-            f"{EMERGE} @world; {EMERGE} @world; {EMERGE} @world")
+            + mark("world pass 1") + f"{EMERGE} @world; " + mark("world pass 2") + f"{EMERGE} @world; " + mark("world pass 3") + f"{EMERGE} @world; " + mark("end"))
 
 
-def bring_up_to_date(m, n, timeout=3600):
-    """run it detached (an updated openssh may restart sshd under a plain session) and poll with fresh sessions"""
+def bring_up_to_date(m, n, timeout=3600, stall=900, cap_factor=4):
+    """run it detached (an updated openssh may restart sshd under a plain session) and poll with fresh sessions.
+
+    The wait is by PROGRESS, not by the clock alone (run 67193: 481 binary merges, two machine builds by design (zfs, mutter) and a dry-run
+    pass were still going at 3600 s on a loaded CI host; the log was growing, nothing hung). `timeout` is the normal time; after it the update
+    is given more time only while its log keeps growing (a silent log for `stall` seconds = a hang, red at once), at most `cap_factor` times
+    `timeout`. The red line says which of the three it was: a hang, the cap, or an update that had not finished."""
     import base64
     b64 = base64.b64encode(script().encode()).decode()          # no quoting trouble: the script goes over as a file
     n.execute(f"rm -f {DONE}; echo {b64} | base64 -d > /var/tmp/vmtest-update.sh; nohup sh -c 'sh /var/tmp/vmtest-update.sh > {LOG} 2>&1; echo $? > {DONE}' >/dev/null 2>&1 &", 60)
-    end = time.time() + n.T(timeout)
+    t0 = time.time()
+    end, cap = t0 + n.T(timeout), t0 + n.T(timeout) * cap_factor
     rc = out = None
-    while time.time() < end:
+    last_size, last_growth, why = -1, time.time(), ""
+    while True:
+        now = time.time()
+        if now >= end:
+            if now >= cap:
+                why = f"still going after the cap of {int(cap - t0)} s"
+                break
+            if now - last_growth > stall:
+                why = f"HANG: the log did not grow for {int(now - last_growth)} s"
+                break
         time.sleep(15)
         r, o = n.execute(f"cat {DONE} 2>/dev/null && tail -5 {LOG}", 60)
         if r == 0 and o.strip():
             rc, out = o.split()[0], o
             break
-    full = save_log(m, n)
+        r, sz = n.execute(f"stat -c %s {LOG} 2>/dev/null", 30)
+        if r == 0 and sz.strip().isdigit() and int(sz) != last_size:
+            last_size, last_growth = int(sz), time.time()
     if rc == "0":
         detail = "binary packages only, nothing compiled"
     elif rc is None:
-        detail = f"no result in {timeout} s: the update did not finish (log: {n.name}-newest-packages.log)"
+        # what the hour was spent on: counts from the log, the last package, the cause if the log has one
+        full = save_log(m, n)
+        src = re.findall(r"^>>> Emerging \(\d+ of \d+\) (\S+?)(?:::\S+)?\s*$", full, re.M)
+        nbin = len(re.findall(r"^>>> Emerging binary \(", full, re.M))
+        last = re.findall(r"^>>> (?:Emerging|Installing)[^\n]*$", full, re.M)
+        detail = (f"no result in {int(time.time() - t0)} s ({why}); {nbin} binary merges, source builds: {', '.join(src[:8]) or 'none'}; "
+                  f"last: {last[-1][:90] if last else 'none'}; {explain(full) or 'no recognised cause'} [full log: {n.name}-newest-packages.log]")
     else:
-        # the cause first (package + why), then the last lines for the rest: the red line is read by people and by the daily summary
-        why = explain(full) or "no recognised cause"
-        detail = f"{why} [rc={rc}; full log: {n.name}-newest-packages.log] " + (out or "")[-120:].replace("\n", " | ")
+        full = save_log(m, n)
+        detail = f"{explain(full) or 'no recognised cause'} [rc={rc}; full log: {n.name}-newest-packages.log] " + (out or "")[-120:].replace("\n", " | ")
     m.check(f"{n.name}:newest-packages", rc == "0", detail)
     for unit in ("horcrux-api",):          # the daemon that was started from the image's package must run the new one
         if n.unit_active(unit):
