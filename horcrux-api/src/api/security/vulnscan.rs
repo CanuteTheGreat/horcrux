@@ -330,6 +330,27 @@ impl Store {
     }
 
     /// Every scan, newest first, without findings.
+    /// At manager start no scan can be running: a record still `queued` or `running` was cut off by a restart (its task died
+    /// with the old process). Mark it failed so the list does not show a scan that has been "running" for days.
+    pub fn fail_interrupted(&self) -> usize {
+        let mut n = 0;
+        for s in self.list() {
+            if !matches!(s.status, ScanStatus::Queued | ScanStatus::Running) {
+                continue;
+            }
+            if let Some(mut r) = self.get(&s.id) {
+                r.summary.status = ScanStatus::Failed;
+                r.summary.error =
+                    Some("interrupted: the manager restarted before this scan finished".into());
+                r.summary.finished = Some(chrono::Utc::now().timestamp());
+                if self.save(&r).is_ok() {
+                    n += 1;
+                }
+            }
+        }
+        n
+    }
+
     pub fn list(&self) -> Vec<ScanSummary> {
         let mut out = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&self.dir) {
@@ -354,7 +375,12 @@ impl Store {
         let done: Vec<ScanSummary> = self
             .list()
             .into_iter()
-            .filter(|s| matches!(s.status, ScanStatus::Done | ScanStatus::Failed))
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    ScanStatus::Done | ScanStatus::Failed | ScanStatus::Skipped
+                )
+            })
             .collect();
         let mut n = 0;
         for s in done.iter().skip(keep) {
@@ -370,7 +396,10 @@ impl Store {
 pub fn latest_by_target(scans: &[ScanSummary]) -> BTreeMap<(String, String), ScanSummary> {
     let mut m: BTreeMap<(String, String), ScanSummary> = BTreeMap::new();
     for s in scans {
-        if s.status != ScanStatus::Done && s.status != ScanStatus::Failed {
+        if !matches!(
+            s.status,
+            ScanStatus::Done | ScanStatus::Failed | ScanStatus::Skipped
+        ) {
             continue;
         }
         let k = (
@@ -541,5 +570,35 @@ mod tests {
         assert_eq!(st.list().len(), 2);
         assert!(st.get("../x").is_none());
         assert!(st.get("s4").is_some());
+    }
+    #[test]
+    fn restart_fails_scans_that_were_cut_off() {
+        let d = tempfile::tempdir().unwrap();
+        let st = Store::new(d.path());
+        let mk = |id: &str, status| ScanResult {
+            summary: ScanSummary {
+                id: id.into(),
+                target: "t".into(),
+                status,
+                created: 1,
+                ..Default::default()
+            },
+            findings: vec![],
+        };
+        for (id, status) in [
+            ("q", ScanStatus::Queued),
+            ("r", ScanStatus::Running),
+            ("d", ScanStatus::Done),
+            ("s", ScanStatus::Skipped),
+        ] {
+            st.save(&mk(id, status)).unwrap();
+        }
+        assert_eq!(st.fail_interrupted(), 2);
+        let get = |id: &str| st.get(id).unwrap().summary;
+        assert_eq!(get("q").status, ScanStatus::Failed);
+        assert!(get("r").error.unwrap().starts_with("interrupted"));
+        assert_eq!(get("d").status, ScanStatus::Done);
+        assert_eq!(get("s").status, ScanStatus::Skipped);
+        assert_eq!(st.fail_interrupted(), 0);
     }
 }

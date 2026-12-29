@@ -395,7 +395,7 @@ both are on.
 | `vuln_scan.schedule_kinds` | all | `podman`, `docker`, `lxc`, `incus`, `vm` |
 | `vuln_scan.max_concurrent` | `1` | scans at the same time (1-16) |
 | `vuln_scan.nice` | `15` | CPU niceness of the scanner (0-19) |
-| `vuln_scan.max_memory_mb` | `0` | resident-memory cap of one scanner in MiB (0 = 25% of RAM); above it the scanner is killed and the scan fails with "memory cap"; the scanner also runs with `oom_score_adj` 1000 and a Go `GOMEMLIMIT` |
+| `vuln_scan.max_memory_mb` | `0` | memory limit of one scanner in MiB. `0` = derived from what the host can spare: at most 5% of RAM and 2 GiB, and never more than half of what is free after a reserve of a tenth of RAM. A value only lowers it. The scanner runs in its own cgroup with this hard limit and no swap; above it the scan fails with "memory limit reached". A host that is short of memory (little available RAM, swap nearly full, memory pressure) does not start the scan at all: the result is `skipped` with "not scanned: too little memory ..." (shown in the target list, replacing an older good result) and is tried again within the hour. Only one scan runs at a time whatever `max_concurrent` says. The scanner also runs with `oom_score_adj` 1000, low CPU and IO weight and a Go `GOMEMLIMIT`. See docs/HELPER-MEMORY.md |
 | `vuln_scan.timeout_secs` | `1800` | a scan that runs longer is stopped |
 | `vuln_scan.keep_scans` | `200` | finished scans kept |
 | `vuln_scan.only_fixed` | `false` | leave out findings without a fix |

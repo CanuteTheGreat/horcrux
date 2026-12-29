@@ -10,13 +10,17 @@
 //!    initramfs loads zfs before modprobe.d is read);
 //!  * makes sure zram is the swap of a server (never a disk swap: the manager creates none) by starting the image's `zram-swap`
 //!    service when the host has no swap at all;
-//!  * protects the guests an operator named critical from the OOM killer (oom_score_adj) and makes lab guests go first.
+//!  * orders every guest for the OOM killer by priority (oom_score_adj): helpers (+1000, see `horcrux_common::helper_guard`),
+//!    expendable lab guests (+500), all other guests and containers (+100), host programs (0), critical guests (-900);
+//!    router and DNS guests are the last thing the kernel kills. Checked every 30 s, so a guest that just started is covered
+//!    within half a minute, also containers;
+//!  * puts a hard memory cap on the manager's own service cgroup, so any helper it starts is bounded (backstop).
 //!
 //! Override file `/etc/horcrux/memory.conf` (KEY=VALUE, `#` comments):
 //!   `arc_max_mb=N`            fixed ARC ceiling (0 or absent = derived), `arc_manage=no` leaves the ARC alone,
 //!   `zram_manage=no`          never start zram, `oom_manage=no` never touch oom_score_adj,
 //!   `critical_guests=a,b`     guest ids or names protected (oom_score_adj -900),
-//!   `expendable_guests=c,d`   guest ids or names the OOM killer takes first (+500).
+//!   `expendable_guests=c,d`   guest ids or names the OOM killer takes first (+500); every other guest gets +100.
 use crate::AppState;
 use axum::{extract::State, routing::get, Json, Router};
 use serde::Serialize;
@@ -426,15 +430,60 @@ fn guest_pids(id: &str) -> Vec<u32> {
         .collect()
 }
 
-pub fn adj_for(id: &str, name: &str, pol: &Policy) -> Option<i32> {
+pub const ADJ_CRITICAL: i32 = -900;
+pub const ADJ_EXPENDABLE: i32 = 500;
+/// Guests and containers nobody named: after the helpers and lab guests, before the host's own programs.
+pub const ADJ_NORMAL: i32 = 100;
+
+/// The OOM priority of one guest: critical (router, DNS) -900, expendable 500, everything else 100.
+pub fn adj_for(id: &str, name: &str, pol: &Policy) -> i32 {
     let hit = |l: &[String]| l.iter().any(|x| x == id || x == name);
     if hit(&pol.critical) {
-        Some(-900)
+        ADJ_CRITICAL
     } else if hit(&pol.expendable) {
-        Some(500)
+        ADJ_EXPENDABLE
     } else {
-        None
+        ADJ_NORMAL
     }
+}
+
+/// Every process below a cgroup directory (LXC keeps the payload in a sub-cgroup).
+fn procs_below(dir: &Path, depth: u8) -> Vec<u32> {
+    let mut v: Vec<u32> = read(&dir.join("cgroup.procs").to_string_lossy())
+        .lines()
+        .filter_map(|l| l.parse().ok())
+        .collect();
+    if depth > 0 {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    v.extend(procs_below(&e.path(), depth - 1));
+                }
+            }
+        }
+    }
+    v
+}
+
+/// Containers kept by the manager: `<cgroup root>/horcrux.lxc/<name>` -> (name, processes).
+fn container_procs(root: &Path) -> Vec<(String, Vec<u32>)> {
+    let Ok(rd) = std::fs::read_dir(root.join("horcrux.lxc")) else {
+        return Vec::new();
+    };
+    rd.flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().to_string(),
+                procs_below(&e.path(), 4),
+            )
+        })
+        .collect()
+}
+
+fn set_adj(pid: u32, adj: i32) -> bool {
+    let p = format!("/proc/{pid}/oom_score_adj");
+    read(&p).trim() != adj.to_string() && std::fs::write(&p, adj.to_string()).is_ok()
 }
 
 // Only the OpenRC subtree belongs to Horcrux. The root and systemd
@@ -458,7 +507,7 @@ fn delegate_guest_weights(root: &Path) {
 }
 
 pub async fn apply_oom(state: &Arc<AppState>, pol: &Policy) -> usize {
-    if !pol.oom_manage || (pol.critical.is_empty() && pol.expendable.is_empty()) {
+    if !pol.oom_manage {
         return 0;
     }
     if !pol.critical.is_empty() {
@@ -469,17 +518,22 @@ pub async fn apply_oom(state: &Arc<AppState>, pol: &Policy) -> usize {
         if vm.status != horcrux_common::VmStatus::Running {
             continue;
         }
-        let Some(adj) = adj_for(&vm.id, &vm.name, pol) else {
-            continue;
-        };
-        if adj == -900 {
+        let adj = adj_for(&vm.id, &vm.name, pol);
+        if adj == ADJ_CRITICAL {
             for dir in guest_dirs(&vm.id) {
                 prioritize_critical(&dir);
             }
         }
         for pid in guest_pids(&vm.id) {
-            let p = format!("/proc/{pid}/oom_score_adj");
-            if read(&p).trim() != adj.to_string() && std::fs::write(&p, adj.to_string()).is_ok() {
+            if set_adj(pid, adj) {
+                n += 1;
+            }
+        }
+    }
+    for (name, pids) in container_procs(Path::new("/sys/fs/cgroup")) {
+        let adj = adj_for(&name, &name, pol);
+        for pid in pids {
+            if set_adj(pid, adj) {
                 n += 1;
             }
         }
@@ -504,16 +558,47 @@ pub fn spawn(state: Arc<AppState>) {
                 }
             })
             .await;
-            let pol = policy();
-            let changed = apply_oom(&state, &pol).await;
-            if changed > 0 {
-                tracing::info!("memory guard: set oom_score_adj on {changed} guest process(es)");
-            }
             let h = snapshot(mb, n);
             for w in &h.warnings {
                 tracing::warn!("memory headroom: {w}");
             }
             tokio::time::sleep(Duration::from_secs(300)).await;
+        }
+    });
+}
+
+/// Every 30 s: OOM priorities of guests and containers (a guest that has just started is covered within half a minute) and
+/// the manager's own cgroup cap. Idempotent, never fails the manager.
+pub fn spawn_oom_guard(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let mut capped = false;
+        loop {
+            let pol = policy();
+            let changed = apply_oom(&state, &pol).await;
+            if changed > 0 {
+                tracing::info!("memory guard: set oom_score_adj on {changed} guest process(es)");
+            }
+            if pol.oom_manage {
+                let total_mb = parse_meminfo(&read("/proc/meminfo")).0 / MIB;
+                let own =
+                    horcrux_common::helper_guard::own_service_cgroup(&read("/proc/self/cgroup"));
+                if let Some(own) = own {
+                    if let Some(cap) = horcrux_common::helper_guard::limit_own_cgroup(
+                        Path::new("/sys/fs/cgroup"),
+                        &own,
+                        total_mb,
+                    ) {
+                        tracing::info!("memory guard: manager cgroup {own} limited to {cap} MB (backstop for helper programs)");
+                        capped = true;
+                    }
+                } else if !capped {
+                    tracing::debug!(
+                        "memory guard: manager is not in a cgroup of its own; no service cap"
+                    );
+                    capped = true;
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
         }
     });
 }
@@ -604,9 +689,13 @@ mod tests {
         assert_eq!(p.arc_max_mb, 6144);
         assert!(!p.arc_manage && p.zram_manage && p.oom_manage);
         assert_eq!(p.critical, vec!["r1", "dns-a"]);
-        assert_eq!(adj_for("x", "dns-a", &p), Some(-900));
-        assert_eq!(adj_for("lab", "y", &p), Some(500));
-        assert_eq!(adj_for("o", "o", &p), None);
+        assert_eq!(adj_for("x", "dns-a", &p), -900);
+        assert_eq!(adj_for("lab", "y", &p), 500);
+        assert_eq!(
+            adj_for("o", "o", &p),
+            100,
+            "unlisted guests are ordinary, ahead of host programs"
+        );
         assert!(parse_policy("").arc_manage);
     }
 

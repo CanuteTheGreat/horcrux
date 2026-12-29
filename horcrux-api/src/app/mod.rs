@@ -575,6 +575,7 @@ pub async fn run() -> anyhow::Result<()> {
     api::idle_power::spawn(state.clone());
     // Memory headroom guard: bounded ZFS ARC, zram swap, OOM protection of critical guests.
     api::node_memory::spawn(state.clone());
+    api::node_memory::spawn_oom_guard(state.clone());
     api::node_memory::spawn_history(state.clone());
     // Scheduled vulnerability scans and hardening baseline checks.
     api::security::spawn_scheduler(state.clone());

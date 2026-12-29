@@ -520,6 +520,7 @@ pub fn SecurityVulnsPage() -> impl IntoView {
                                         <td>{match last {
                                             None => view! { <span class="dash-meta">"-"</span> }.into_view(),
                                             Some(l) if l.status == ScanStatus::Failed => view! { <span class="sev-badge sev-high" title=l.error.clone().unwrap_or_default()>"scan failed"</span> }.into_view(),
+                                            Some(l) if l.status == ScanStatus::Skipped => view! { <span class="sev-badge sev-medium" title=l.error.clone().unwrap_or_default()>"not scanned"</span><div class="dash-meta">{l.error.clone().unwrap_or_default()}</div> }.into_view(),
                                             Some(l) => view! { <CountBadges counts=l.counts/> }.into_view(),
                                         }}</td>
                                         <td class="actions">

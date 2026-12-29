@@ -79,11 +79,20 @@ async fn run_low(
     nice: u8,
     secs: u64,
 ) -> Result<(i32, String, String), String> {
+    // Scan and detection tools (ClamAV, YARA, ...) load big rule sets: they do not start when the host is short of memory,
+    // and run in the probe cgroup with a hard limit and no swap.
+    let grant = tokio::task::spawn_blocking(|| {
+        horcrux_common::helper_guard::admit(horcrux_common::helper_guard::Class::Probe, 0)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("not run: {e}"))?;
     let mut cmd = tokio::process::Command::new(bin);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
     low_priority(&mut cmd, nice);
+    grant.apply(cmd.as_std_mut());
     let out = tokio::time::timeout(Duration::from_secs(secs), cmd.output())
         .await
         .map_err(|_| {
@@ -93,6 +102,13 @@ async fn run_low(
             )
         })?
         .map_err(|e| format!("{}: {e}", bin.display()))?;
+    if grant.hit_limit() {
+        return Err(format!(
+            "memory limit reached: {} needed more than {} MB and was stopped",
+            bin.display(),
+            grant.limit_mb
+        ));
+    }
     Ok((
         out.status.code().unwrap_or(-1),
         String::from_utf8_lossy(&out.stdout).to_string(),

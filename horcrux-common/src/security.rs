@@ -190,6 +190,9 @@ pub enum ScanStatus {
     Running,
     Done,
     Failed,
+    /// Not started: the host had too little memory (or the scanner is turned off). The old result of the target is
+    /// replaced by this one, so the list says "not scanned" instead of showing an out-of-date "ok".
+    Skipped,
 }
 
 /// One vulnerability in one package.
@@ -302,9 +305,13 @@ pub struct VulnScanSettings {
     /// A VM disk scan whose mount/export preparation runs longer than this is
     /// given up (separate from the scanner's own `timeout_secs`).
     pub vm_mount_timeout_secs: u32,
-    /// Resident-memory cap of one scanner process in MiB (0 = 25% of the
-    /// node's RAM). A scanner above it is killed and the scan fails with
-    /// "memory cap"; it is also the first process the kernel OOM killer picks.
+    /// Memory limit of one scanner in MiB. 0 = derived from what the host can
+    /// spare (a small share of RAM, at most 2 GiB). A value only lowers the
+    /// derived limit. The scanner runs in its own cgroup with this hard limit
+    /// and no swap; above it the scan fails cleanly ("memory limit reached"),
+    /// and it is also the first process the kernel OOM killer picks. A host
+    /// that is short of memory (little available RAM, swap nearly full, memory
+    /// pressure) does not start the scan: "not scanned: too little memory".
     pub max_memory_mb: u32,
 }
 
