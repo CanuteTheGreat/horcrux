@@ -29,6 +29,10 @@ KILL_RE = re.compile(
 # SIGABRT (signal 6) after Rust prints this: that is the tests catching the mutant, not the host. Only signal 9 / exit 137 and the allocator
 # messages are the host's. The same mutant was listed as a "host kill" on all 3 attempts and failed the shard although memory was fine.
 STACK_RE = re.compile(r"has overflowed its stack|fatal runtime error: stack overflow")
+# A mutant that makes the code recurse forever (build_tree_recursive `==` -> `!=`, horcrux-vm snapshot.rs:666, run 19634) ends the test binary with
+# "thread 'x' has overflowed its stack / fatal runtime error: stack overflow" and SIGABRT (signal 6). That is the mutant crashing the test,
+# a verdict (caught), reproducibly on every attempt - not the host. Only the signal 6 case is excused; signal 9 / exit 137 stay host kills.
+STACK_OVERFLOW_RE = re.compile(r"has overflowed its stack|fatal runtime error: stack overflow")
 CHECKED = ("CaughtMutant", "Unviable", "Timeout")
 
 
@@ -47,17 +51,22 @@ def killed_mutants(out_dir):
         sc = o.get("scenario")
         if not (isinstance(sc, dict) and "Mutant" in sc) or o.get("summary") not in CHECKED:
             continue
-        why = None
-        for ph in o.get("phase_results") or []:
-            if killed_status(ph.get("process_status")):
-                why = f"{ph.get('phase')} phase ended by signal {ph['process_status']['Signal']}"
-        if why is None and o.get("log_path"):
+        text = ""
+        if o.get("log_path"):
             try:
                 text = open(os.path.join(out_dir, o["log_path"]), errors="replace").read()
             except OSError:
                 text = ""
-            m = KILL_RE.search(text)
-            if m:
+        overflow = bool(STACK_OVERFLOW_RE.search(text))
+        why = None
+        for ph in o.get("phase_results") or []:
+            st = ph.get("process_status")
+            if killed_status(st) and not (overflow and st.get("Signal") == 6):
+                why = f"{ph.get('phase')} phase ended by signal {st['Signal']}"
+        if why is None:
+            for m in KILL_RE.finditer(text):
+                if overflow and re.search(r"\(signal: 6\b", m.group(0)):
+                    continue
                 tail = text[m.end() - 60:m.end()].replace("\n", " ")
                 why = f"log says {m.group(0)[:50]!r} ... {tail!r}"
         if why and o.get("log_path"):
@@ -67,6 +76,7 @@ def killed_mutants(out_dir):
                 text = ""
             if STACK_RE.search(text) and "signal: 9" not in text and "exit status: 137" not in text and "out of memory" not in text:
                 why = None
+                break
         if why:
             m = sc["Mutant"]
             found.append(f"{m.get('name') or m.get('file')} [{o['summary']}]: {why}")

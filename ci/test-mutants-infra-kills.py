@@ -93,6 +93,25 @@ class Kills(unittest.TestCase):
         r = self.run_script(o, {})
         self.assertEqual(r.returncode, 3)
 
+    def test_stack_overflow_abort_is_a_catch_not_a_host_kill(self):
+        # run 19634: build_tree_recursive `==` -> `!=` recurses forever; the test binary aborts with signal 6
+        o = [outcome("m8", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Signal": 6})])]
+        o[0]["log_path"] = "log/m8.log"
+        r = self.run_script(o, {"log/m8.log": "thread 'vm::snapshot::t' has overflowed its stack\nfatal runtime error: stack overflow\nerror: test failed, process didn't exit successfully: `/tmp/x/horcrux_vm-6b` (signal: 6, SIGABRT: process abort signal)"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_signal_6_without_overflow_is_still_found(self):
+        o = [outcome("m9", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Signal": 6})])]
+        o[0]["log_path"] = "log/m9.log"
+        r = self.run_script(o, {"log/m9.log": "LLVM ERROR: out of memory\n(signal: 6, SIGABRT)"})
+        self.assertEqual(r.returncode, 3)
+
+    def test_overflow_does_not_excuse_a_sigkill(self):
+        o = [outcome("m10", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Signal": 9})])]
+        o[0]["log_path"] = "log/m10.log"
+        r = self.run_script(o, {"log/m10.log": "has overflowed its stack"})
+        self.assertEqual(r.returncode, 3)
+
     def test_missed_mutant_is_never_listed(self):
         o = [outcome("m4", "MissedMutant", None, [("Test", "Success")])]
         self.assertEqual(self.run_script(o, {}).returncode, 0)
