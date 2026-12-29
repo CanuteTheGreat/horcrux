@@ -2,7 +2,7 @@
 
 One declarative file decides what a domain may reach. **Everything not named is denied.** The file is compiled to
 nftables rules on the host-side domain bridges and to an allow-list for the services between domains (copy text, send a
-file, open a link). Opt-in: on a host without domains nothing is created, loaded or changed (`horcrux policy status`
+file, open a link). Opt-in: on a host without domains nothing is created, loaded or changed (`horcrux secure policy status`
 says "no domains: nothing is enforced").
 
 Design: [section 6 of the design](design/occlumency-and-patronus-vm.md) (without the Tor gateway). Honest status of the whole
@@ -38,15 +38,15 @@ the network VM start connections, a duplicate or contradicting rule, a file over
 ## Commands (local, root on the host; no manager needed)
 
 ```
-horcrux policy status [--json]            domains, active version and sha256
-horcrux policy check FILE                 validate against the current domains
-horcrux policy preview FILE               what changes (+ allows more, - allows less); nothing is applied
-horcrux policy apply FILE [--confirm-loosening] [--expect-sha256 SHA]
-horcrux policy undo [--confirm-loosening] back to the previous version (the undo is itself a version)
-horcrux policy reapply                    active policy again, for the current domains (boot, domain created/removed)
-horcrux policy explain FROM TO            what is allowed and by which rule line
-horcrux policy audit [-n N] [--verify]    the decision log; --verify checks the hash chain
-horcrux policy remove                     delete the enforcement table (the files stay)
+horcrux secure policy status [--json]            domains, active version and sha256
+horcrux secure policy check FILE                 validate against the current domains
+horcrux secure policy preview FILE               what changes (+ allows more, - allows less); nothing is applied
+horcrux secure policy apply FILE [--confirm-loosening] [--expect-sha256 SHA]
+horcrux secure policy undo [--confirm-loosening] back to the previous version (the undo is itself a version)
+horcrux secure policy reapply                    active policy again, for the current domains (boot, domain created/removed)
+horcrux secure policy explain FROM TO            what is allowed and by which rule line
+horcrux secure policy audit [-n N] [--verify]    the decision log; --verify checks the hash chain
+horcrux secure policy remove                     delete the enforcement table (the files stay)
 ```
 
 **Apply is atomic and a wrong file changes nothing.** Order: parse, compile against today's domains, preview, `nft -c`
@@ -90,12 +90,12 @@ the sha256 must match the bytes; 30 requests a minute per domain; at most 4 unan
 
 * **API** (`/api/occlumency/policy/...`, area `occlumency`: read for GET, `SysModify` for changes): `status`, `preview`, `apply`, `undo`, `history`, `explain`, `audit`, `asks`, `asks/:id` (answer `allow` or `deny`).
   On a host that did not choose the Occlumency role every route answers **424 `role-not-occlumency`** and nothing is started. A refused file answers 422 with the diagnostics and the old policy stays active.
-  Loosening a red domain answers 409: only `horcrux policy apply --confirm-loosening` on the host console confirms it.
+  Loosening a red domain answers 409: only `horcrux secure policy apply --confirm-loosening` on the host console confirms it.
 * **Web page** "Domain policy" (System menu): the file with preview, apply and undo, the requests waiting for the user (drawn from the host's records: both domain ids and trust colours, plus the colour **as text**), and the audit table.
 * **Web page "Domain rules"** (System menu, `/system/domain-rules`): the same policy the way an owner asks it, "what may WORK do?". Pick a domain; for the network and for every other domain it shows one plain sentence per rule ("WORK may open TCP port 8081 on PERSONAL, and only that." / "WORK may send copied text to PERSONAL only after you answer a question on this host." / "WORK may not pass a link to PERSONAL."). The sentences are built from the host's own answers (`/api/occlumency/policy/explain`), not from a copy of the policy text, and the page changes nothing (the policy is edited on "Domain policy"). The page says the rules are not loaded when they are not.
 * **Broker**: `horcrux-api` listens on vsock ports 4100, 4101, 4102 only when the role is on; the peer CID and the allow-list are checked at `accept()`. Without a vsock kernel the listener logs one line and the services stay unavailable.
 * **Delivery** reuses the console's guest tools port (see "Connected to the domains" below for what it needs and what is delivered).
-* **Boot units**: `gentoo/sys-apps/horcrux-occlumency-policy` ships an OpenRC script and a systemd unit; both run `horcrux policy reapply`, which does nothing on a host without the role or without domains. Stopping them keeps the rules (stop must never open the bridges). The systemd unit has `CapabilityBoundingSet=CAP_NET_ADMIN` and a read-only system apart from its own state and log directories (`PRIVILEGES.md`).
+* **Boot units**: `gentoo/sys-apps/horcrux-occlumency-policy` ships an OpenRC script and a systemd unit; both run `horcrux secure policy reapply`, which does nothing on a host without the role or without domains. Stopping them keeps the rules (stop must never open the bridges). The systemd unit has `CapabilityBoundingSet=CAP_NET_ADMIN` and a read-only system apart from its own state and log directories (`PRIVILEGES.md`).
 * **Fail closed for a new port**: a port on an `hxz-*` bridge that is not in the compiled port list is dropped on the way in and on the way out, so a domain started a moment ago has no network until the next refresh (5 s) puts it in the list.
 * **Domain list**: there is exactly one, and it belongs to the domains component (see below). The former `/run/horcrux/occlumency/domains.json` is gone; a file of that name is ignored.
 
@@ -104,7 +104,7 @@ the sha256 must match the bytes; 30 requests a minute per domain; at most 4 unan
 **One domain list.** `horcrux-api` builds the list for the policy from the domains component's signed records every time it is
 needed (a policy call, a domain start, the 5 s watchdog and every create/rename/delete/relabel event). A domain's name is its
 policy id; its port is its one tap on its zone bridge; its vsock CID is the signed one. A record that does not verify is left
-out (its port stays dropped). `horcrux policy` on the console asks the running manager over its root-only admin socket for the
+out (its port stays dropped). `horcrux secure policy` on the console asks the running manager over its root-only admin socket for the
 same list; when the manager is not running there are no domains, so nothing is allowed between ports (fail closed). The domain
 name `net` is refused, because it is the policy's name for the network VM.
 
@@ -123,7 +123,7 @@ what `nft list table bridge hx_policy` shows (packet and byte counters removed) 
 table with that record. A difference loads the rules again and writes a `kernel-edited` line. This is a comparison with what **we loaded**, not a
 proof that the loaded rules are right (the hostile tests do that), and it sees only a changed table: a rule in another table of the kernel (for example one
 with a lower priority number that accepts first) is not ours to compare. The window is one watchdog round (at most 5 s); frames pass by the edited rule until then.
-A change made with `horcrux policy apply` or `undo` on the console is in the broker's decision at once: before each decision the broker reads the active
+A change made with `horcrux secure policy apply` or `undo` on the console is in the broker's decision at once: before each decision the broker reads the active
 policy's version (one small file) and compiles the new file when it differs.
 
 **A vsock device only where the policy needs it.** The start ticket carries the domain's CID only when the compiled vsock allow-list
@@ -163,7 +163,7 @@ the run (`occ-connect-evidence.json`, key `compromised_qemu_can_reach`). Known, 
 `/var/log/horcrux/occlumency-policy.audit.jsonl`: one JSON object per decision (apply, undo, refusal, each service decision,
 each prompt and its answer, each refused vsock connection). Each line carries the sha256 of the previous line.
 * **Anchor.** The head of the log (sequence number and hash of the last line) is also kept in `<log>.anchor`, signed with HMAC-SHA256 under a random key in `<log>.key` (both mode 0600).
-  `horcrux policy audit --verify` reports an edited or removed line, **dropped last lines, a missing log file, a replaced log, a missing or edited anchor** and lines that cannot be read.
+  `horcrux secure policy audit --verify` reports an edited or removed line, **dropped last lines, a missing log file, a replaced log, a missing or edited anchor** and lines that cannot be read.
   The next append writes an `audit-integrity` line into the log itself when it finds such a difference, so the finding is part of the record.
 * **Rate limit before writing.** Refusals (malformed requests, unknown peers, rate-limited requests, refused connections) are written once per 10 s per CID and kind, with a count;
   a request is counted against the 30 per minute **before** its header is parsed. A guest cannot make the host write at the rate it sends.

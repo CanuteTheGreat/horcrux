@@ -10,9 +10,9 @@ function with `vfio-pci` (`vfio-claim`, the same script as for the network card)
   that is plugged in is *enumerated* but no driver binds to it. The agent lists the devices (vsock port 4300, JSON lines, size-capped; the VM is untrusted and the
   host validates every field), and the **host** decides, then tells the agent to authorize exactly the interfaces it approved.
 * **Audio VM** (CID 12): owns the HDA controller and plays with ALSA (`aplay`). It has no capture node in use at all.
-* **Supervisors** (`horcrux svcvm run`, `crates/horcrux-svcvm`): modelled on the net VM: fail closed, QEMU as its own unprivileged account under seccomp with an empty
+* **Supervisors** (`horcrux secure svcvm run`, `crates/horcrux-svcvm`): modelled on the net VM: fail closed, QEMU as its own unprivileged account under seccomp with an empty
   capability set, the VFIO group handed over as an fd, no disk, no network, no display, restart with back-off, a hung VM (no answer) is killed, a boot loop ends
-  `failed` and **stays down** (no device for anybody) until `horcrux svcvm restart`. A restart of the service or an update of the package does not stop the VMs.
+  `failed` and **stays down** (no device for anybody) until `horcrux secure svcvm restart`. A restart of the service or an update of the package does not stop the VMs.
 * **State** `/var/lib/horcrux/migrate/m7/svcvm/state.json` (`schema_version` 1, a newer version is refused) with `audit.jsonl` (rotated at 4 MiB): it is in the
   dataset that survives a boot-environment rollback.
 
@@ -20,7 +20,7 @@ function with `vfio-pci` (`vfio-claim`, the same script as for the network card)
 
 | Device | What happens |
 |---|---|
-| **new keyboard or pointer** (key = `vid:pid:serial@port`) | **Held.** A prompt appears (`horcrux svcvm pending`, the UI page "USB and sound"). Nothing binds before you answer. |
+| **new keyboard or pointer** (key = `vid:pid:serial@port`) | **Held.** A prompt appears (`horcrux secure svcvm pending`, the UI page "USB and sound"). Nothing binds before you answer. |
 | no answer within `prompt_timeout_secs` (default 120) | **Denied** (timeout = deny), audited, and it asks again the next time it is plugged in. |
 | keyboard you approved | typed text goes to the **console**, never to a domain. Approving a keyboard "for a domain" is refused. |
 | **storage** | Held. You choose **one** domain (and read-only or not). Never two domains at once, never the host; a second grant needs `revoke` first. |
@@ -30,7 +30,7 @@ function with `vfio-pci` (`vfio-claim`, the same script as for the network card)
 | anything else (printers, audio, video, wireless, unknown, vendor-specific) | Denied. |
 | more than `max_devices` devices, or an invalid report | The whole report is dropped, an error is shown, nothing is authorized. At most 64 prompts are ever pending. |
 
-CLI: `horcrux svcvm status|pending|allow ID [--domain NAME] [--read-only]|deny ID|forget KEY|revoke KEY|audio list|audio set DOMAIN --play true|false|audit`.
+CLI: `horcrux secure svcvm status|pending|allow ID [--domain NAME] [--read-only]|deny ID|forget KEY|revoke KEY|audio list|audio set DOMAIN --play true|false|audit`.
 API: `/api/occlumency/svcvm` (GET, `POST restart`, `POST usb/pending/:id/allow|deny`, `DELETE usb/devices/:key`, `POST usb/devices/:key/revoke`, `PUT audio/:domain`),
 RBAC area `occlumency` (read = Sys.Audit, change = Sys.Modify), answer 424 when svcvm is not configured.
 

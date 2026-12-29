@@ -10,7 +10,7 @@ only saves what cannot move.
 
 UI: **Infrastructure > Guest Power (Save State)** (`/system/power`) and
 **Infrastructure > High Availability > Maintenance & Rebalance**
-(`/ha/maintenance`). CLI: `horcrux power ...`. API: below.
+(`/ha/maintenance`). CLI: `horcrux guest-power ...`. API: below.
 
 ## Policy
 
@@ -24,7 +24,7 @@ Per guest, overriding a **node default**:
 | Start order | lower starts first (default 1000) |
 | Save states to | a directory on the storage of your choice (default `<data dir>/saved-state/data`) |
 
-Node-only (all of them settable in the UI, the API, `horcrux power node-default`
+Node-only (all of them settable in the UI, the API, `horcrux guest-power node-default`
 and the declarative `guest_power.node` section; nothing is built in):
 
 | Setting | Default |
@@ -135,7 +135,7 @@ false` in the guest's `guest-tools.conf` turns that off, and `--hibernate-enable
 does the same by hand. A Linux guest needs **one restart** after the setup before it
 can resume (the new boot configuration); until then the readiness check says "restart
 the guest once to finish enabling it". `horcrux-guest-agent --hibernate-status` prints
-the guest's own readiness report. Manual: `horcrux power hibernate <vm>` /
+the guest's own readiness report. Manual: `horcrux guest-power hibernate <vm>` /
 `POST /api/vms/:id/hibernate` hibernates a running VM now (start it to resume);
 `GET /api/vms/:id/hibernate-status` asks the guest.
 
@@ -374,7 +374,7 @@ whatever was running (as a normal start - there is nothing to resume).
 | `GET/PUT /api/cluster/rebalance`, `POST .../run`, `GET /api/cluster/moves` | rebalance, history |
 | `GET/PUT /api/vms/:id/placement` | pin / affinity / anti-affinity / never migrate |
 
-CLI: `horcrux power status|save|resume|hibernate|discard|policy|node-default`.
+CLI: `horcrux guest-power status|save|resume|hibernate|discard|policy|node-default`.
 
 ## Limits
 

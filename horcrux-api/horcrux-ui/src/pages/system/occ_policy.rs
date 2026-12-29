@@ -294,7 +294,7 @@ pub fn DomainPolicyPage() -> impl IntoView {
                     <button class="btn btn-primary" id="policy-apply" on:click=apply>"Apply"</button>" "
                     <button class="btn" id="policy-undo" on:click=undo>"Undo last change"</button>
                 </p>
-                <p class="help">"A wrong file is refused and the old policy stays. Loosening something for a red (untrusted) domain is confirmed on the host console with "<code>"horcrux policy apply --confirm-loosening"</code>"."</p>
+                <p class="help">"A wrong file is refused and the old policy stays. Loosening something for a red (untrusted) domain is confirmed on the host console with "<code>"horcrux secure policy apply --confirm-loosening"</code>"."</p>
                 {move || prev.get().map(|p| view! {
                     <div id="policy-preview-out">
                         <h3>"What would change"</h3>

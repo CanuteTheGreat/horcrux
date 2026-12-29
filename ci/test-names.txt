@@ -1,7 +1,9 @@
 it a_cid_of_a_domain_that_is_not_running_gets_nothing
+it a_command_typed_bare_shows_its_help_and_exits_2
 it a_policy_that_names_a_deleted_domain_becomes_default_deny_not_old_rules_and_not_no_rules
 it a_question_is_dropped_when_a_domain_it_names_changes
 it a_refused_connection_loop_is_one_audit_line_not_thousands
+it a_typo_gets_a_did_you_mean_with_the_new_path
 it access_log_tests::requests_are_logged_filtered_counted_and_kept_over_a_restart
 it addr::tests::a_certificate_error_still_counts_as_an_answer
 it addr::tests::an_explicit_port_is_not_probed
@@ -510,6 +512,7 @@ it commands::vm::tests::exec_body_carries_args_env_timeout_and_binary_stdin
 it commands::vm::tests::exec_exit_status_maps_exit_signal_and_timeout
 it commands::vm::tests::list_row_shows_memory_in_mb
 it commands::vm::tests::merge_keeps_unset_members_and_zero_clears
+it completions_are_for_horcrux_and_offer_the_new_names
 it components::oci_runtime::tests::falls_back_to_podman_when_nothing_answers
 it components::oci_runtime::tests::prefers_podman_when_both_work
 it components::oci_runtime::tests::starts_on_docker_when_podman_is_missing
@@ -546,6 +549,7 @@ it config::tests::unknown_keys_and_bad_values_are_refused
 it config::tests::xdg_user_dirs
 it conn::tests::input_messages_are_framed_like_the_data_channels
 it conn::tests::ring_init_then_map
+it connection_options_after_the_command_say_where_they_go
 it console::hxc::abr::tests::a_still_picture_is_app_limited_not_link_limited
 it console::hxc::abr::tests::client_cap_limits_the_bitrate_until_lifted
 it console::hxc::abr::tests::display_refresh_caps_fps
@@ -830,6 +834,7 @@ it error::tests::test_json_serialization
 it esxi_import_tests::esxi_vm_is_listed_previewed_imported_and_unsafe_ones_refused
 it eui64_matches_kernel_rule
 it event_webhooks_mask_secrets_and_deliver_signed
+it every_old_command_and_option_is_still_there
 it failed_rollback_stage_is_retryable
 it failure_at_each_stage_leaves_rollback_available_and_restores_the_original
 it features::tests::expressions_match_any_alternative
@@ -990,6 +995,10 @@ it kubernetes::helm::repos::tests::values_yaml_becomes_json
 it kubernetes::kubeconfig_encryption_tests::kubeconfig_is_encrypted_at_rest_and_plaintext_rows_get_reencrypted
 it label_selectors
 it labels_default_untrusted_and_trusted_only_by_the_owners_word
+it layout::tests::a_moved_command_is_found_under_both_paths_and_the_old_one_is_hidden
+it layout::tests::every_example_parses_against_the_tree_people_see
+it layout::tests::every_top_level_command_is_in_a_group_or_a_hidden_old_name
+it layout::tests::new_words_become_the_old_words
 it linux::drm::tests::holders_ignore_us_our_children_and_other_files
 it linux::drm::tests::ppid_parses_comm_with_parens
 it linux::drm::tests::yields_only_after_the_gap
@@ -1138,6 +1147,7 @@ it monitoring::tests::recorded_vm_metrics_are_keyed_by_vm_id_with_capped_history
 it monitoring::tests::retain_vm_metrics_drops_vms_that_are_no_longer_running
 it monitoring::tests::test_monitoring_manager
 it monitoring::tests::test_read_memory_info
+it moved_commands_answer_under_their_new_path_with_the_same_options
 it nas::auth::kerberos::injection_guard_tests::add_keytab_entry_rejects_malicious_principal
 it nas::auth::kerberos::injection_guard_tests::create_keytab_rejects_malicious_password
 it nas::auth::kerberos::injection_guard_tests::rejects_carriage_return_and_nul
@@ -1217,6 +1227,7 @@ it nft::tests::only_our_tables_are_named
 it nft::tests::priority_is_before_policy
 it nft::tests::the_ruleset_entry_point_is_the_same_text
 it nft::tests::the_ruleset_is_accepted_by_the_real_nft
+it no_colour_is_respected_and_nothing_needs_it
 it no_go_and_stale_plans_are_refused
 it no_iommu_is_no_go
 it node_maintenance_tests::per_node_maintenance_routes_settings_and_rbac
@@ -1268,6 +1279,7 @@ it oidc_integration_tests::tests::test_generate_mock_jwks
 it oidc_integration_tests::tests::test_invalid_token_structure
 it oidc_integration_tests::tests::test_nonce_in_token
 it oidc_integration_tests::tests::test_token_structure
+it old_and_new_words_run_the_same_command
 it only_one_active_conversion
 it ops::image::tests::snapshot_clone_reads_the_named_internal_snapshot
 it ops::san::tests::lvmlocal
@@ -1808,6 +1820,8 @@ it tests::user_changed_key_is_kept_and_counted
 it tests::vm_config_without_hardware_still_parses
 it tests::vm_hardware_validation
 it the_audit_log_appends_without_rereading_it_and_the_chain_still_verifies
+it the_help_of_every_command_follows_the_standard
+it the_root_help_has_groups_start_block_and_connection_options
 it titles::tests::every_route_has_its_own_title
 it titles::tests::titles_are_per_page
 it tls::acme::tests::config_validation

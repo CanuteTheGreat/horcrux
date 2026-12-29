@@ -26,7 +26,7 @@ initramfs, RAM only), no login, no secrets. A restart is a fresh machine.
 
 ## Who starts it
 
-`horcrux-netvmd` (`horcrux netvm run`, OpenRC service or systemd unit
+`horcrux-netvmd` (`horcrux secure netvm run`, OpenRC service or systemd unit
 `horcrux-netvm`) is a small supervisor. It starts the VM through the existing
 per-guest isolation (`horcrux_vm::vm::isolation`: own uid, ACLs, `-sandbox on`,
 empty capabilities) and **fails closed**: if it cannot launch unprivileged and
@@ -34,7 +34,7 @@ empty capabilities) and **fails closed**: if it cannot launch unprivileged and
 
 Restart policy: back-off 1, 2, 5, 15, 30 s; more than `max_per_hour` (6)
 restarts in an hour puts it in `failed` and it stays down until
-`horcrux netvm restart`. A hang (no answer to the vsock ping for `hang_secs`
+`horcrux secure netvm restart`. A hang (no answer to the vsock ping for `hang_secs`
 once it has answered, or for `boot_secs` (default 120) while it is still booting)
 counts as a crash. After a supervisor restart a running QEMU is adopted, not
 killed. Restarting the net VM never touches a domain: domains are separate
@@ -67,7 +67,7 @@ verifier (SHA-256, SHA-384 or SHA-512 digests; gpg signs with SHA-512 by default
 `5439354939B9C0552A68E9BBE323A6A3AC0A6506`). It then checks caps, file names,
 and replay (`created` must grow, `state.json`), streams each file into
 `incoming/` while hashing, renames atomically into `verified/` and prunes to
-`keep`. `horcrux netvm update list|path|fetch` and `/api/occlumency/netvm/update`
+`keep`. `horcrux secure netvm update list|path|fetch` and `/api/occlumency/netvm/update`
 expose it.
 
 Why not `gpgv`: the net VM is hostile, and the attacker-controlled OpenPGP
@@ -96,7 +96,7 @@ net VM boots the new image at its next start (`horcrux netvm restart`), after th
 during a key change; remove the old one afterwards): signature present and valid over the manifest bytes, then the manifest, then every file's
 size and SHA-256, then its age (`created` may not be older than the newest image this host accepted). Only a verified image is copied (and checked
 again after the copy) into the host's own store `/var/lib/horcrux/occlumency/netvm/images/<created>/`, and the supervisor verifies the active one
-again at every start. With `image_source = "package"` in `netvm.toml` that is what boots; `horcrux netvm image status|adopt|rollback` shows it,
+again at every start. With `image_source = "package"` in `netvm.toml` that is what boots; `horcrux secure netvm image status|adopt|rollback` shows it,
 adopts a newly installed one, and goes back to the previous one (kept; the image rolled back from is not taken again until a newer one exists).
 
 A refusal says why: `missing signature`, `signature: ...`, `older: ... replay or downgrade`, `changed: file initrd.img: sha256 ... is not the signed ...`.

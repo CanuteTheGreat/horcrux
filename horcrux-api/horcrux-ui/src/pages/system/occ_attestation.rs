@@ -146,7 +146,7 @@ pub fn MeasuredBootPage() -> impl IntoView {
                             </tr>
                         }).collect_view()}
                         </tbody></table>
-                        <p class="help">"The baseline is taken when you enable the sealed unlock; after an update you made, accept the new one with "<code>"horcrux measured attest accept"</code>" on the host."</p>
+                        <p class="help">"The baseline is taken when you enable the sealed unlock; after an update you made, accept the new one with "<code>"horcrux secure measured attest accept"</code>" on the host."</p>
                     </section>
                     <section class="card" id="attest-limits">
                         <h2>"What this shows, and what it does not"</h2>
@@ -159,7 +159,7 @@ pub fn MeasuredBootPage() -> impl IntoView {
             {move || seal.get().map(|s| view! {
                 <section class="card" id="seal-state">
                     <h2>"Disk unlock"</h2>
-                    {if !s.enabled { view! { <p>"Not enabled. Nothing was changed by installing the package. On the host console: "<code>"horcrux measured seal enable --dataset POOL/NAME"</code></p> }.into_view() } else {
+                    {if !s.enabled { view! { <p>"Not enabled. Nothing was changed by installing the package. On the host console: "<code>"horcrux secure measured seal enable --dataset POOL/NAME"</code></p> }.into_view() } else {
                         view! {
                             <p>"Vault "<code>{s.dataset.clone()}</code>" is "<strong>{if s.mounted { "open" } else { "LOCKED" }}</strong>" (key "{s.keystatus.clone()}"). Sealed to "<code>{s.pcr.clone()}</code>", sealed again "{s.reseals}" times."</p>
                             <p id="seal-unseals">{match s.unseals_now { Some(true) => "The TPM would release the key right now: the next boot unlocks by itself.", Some(false) => "The TPM would NOT release the key now: the next boot leaves the vault locked until you give the recovery key.", None => "Not checked." }}</p>

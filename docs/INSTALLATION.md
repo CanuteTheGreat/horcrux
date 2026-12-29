@@ -297,7 +297,7 @@ curl -k https://localhost/api/tls/ca.pem -o horcrux-ca.pem
 
 ```bash
 # Login via CLI
-horcrux auth login
+horcrux login
 
 # Or via API
 curl --cacert horcrux-ca.pem -X POST https://localhost/api/auth/login \

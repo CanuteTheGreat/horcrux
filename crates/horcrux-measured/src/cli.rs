@@ -7,30 +7,53 @@ use crate::{err, Error, Result};
 use std::io::Read;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "horcrux measured: TPM-sealed unlock of an encrypted vault dataset, and attestation of the boot
+pub const USAGE: &str = "horcrux measured: unlock an encrypted vault with the TPM, attest the boot
 
-  status [--json]                          what is enabled, whether the key still unseals, whether the vault is open
-  preflight [--json]                       read-only: TPM, tools, ZFS, Secure Boot
-  seal enable --dataset POOL/NAME [--mountpoint DIR] [--pcrs 7] [--accept-no-secureboot] [--no-service]
-                                           create the encrypted vault dataset, seal its key to the TPM, print the recovery key ONCE
-  seal disable                             remove the sealed copies and the boot service (the dataset stays; only the recovery key opens it after a reboot)
-  unlock [--recovery-key-file FILE|-]      what the boot service runs; with a recovery key it opens the vault when the TPM refuses
+  status [--json]
+      what is enabled, whether the key still unseals, whether the vault is
+      open
+  preflight [--json]
+      read-only: TPM, tools, ZFS, Secure Boot
+  seal enable --dataset POOL/NAME [--mountpoint DIR] [--pcrs 7]
+      [--accept-no-secureboot] [--no-service]
+      create the encrypted vault dataset, seal its key to the TPM, print the
+      recovery key ONCE
+  seal disable
+      remove the sealed copies and the boot service (the dataset stays; only
+      the recovery key opens it after a reboot)
+  unlock [--recovery-key-file FILE|-]
+      what the boot service runs; with a recovery key it opens the vault when
+      the TPM refuses
   reseal [--pcrs 7,11] [--recovery-key-file FILE|-] [--force]
-                                           seal again (new policy, or after Secure Boot keys changed on purpose)
-  recovery-key                             print the recovery key again (needs the TPM to unseal it)
+      seal again (new policy, or after Secure Boot keys changed on purpose)
+  recovery-key
+      print the recovery key again (needs the TPM to unseal it)
   pcr-events [--pcr 7] [--log FILE] [--diff FILE]
-                                           the firmware's event log for one PCR in words, the value replayed from it (and the live PCR when it can be read);
-                                           with --diff the events that only one of the two logs has (names the event a boot-loader rewrite moved)
-  boot-files                               the files on the EFI partition, the SBAT levels a shim among them would write, and whether one of them is the SbatLevel
-                                           event of this boot's log (a check that the prediction reads real shims right)
-  prepare-reboot                           run before a reboot (the init system does at shutdown): when the boot files on the EFI partition changed since this
-                                           boot, seal the vault key to what the next boot will measure, short-lived, so the vault still opens by itself
-  hook post-update                         run after package updates: checks the unlock still works and says so when it will not; never fails
-  attest quote [--nonce HEX] [--event-log] a signed quote of the boot PCRs as JSON (hand it to a verifier)
+      the firmware's event log for one PCR in words, the value replayed from
+      it (and the live PCR when it can be read); with --diff the events that
+      only one of the two logs has (names the event a boot-loader rewrite
+      moved)
+  boot-files
+      the files on the EFI partition, the SBAT levels a shim among them would
+      write, and whether one of them is the SbatLevel event of this boot's log
+      (a check that the prediction reads real shims right)
+  prepare-reboot
+      run before a reboot (the init system does at shutdown): when the boot
+      files on the EFI partition changed since this boot, seal the vault key
+      to what the next boot will measure, short-lived, so the vault still
+      opens by itself
+  hook post-update
+      run after package updates: checks the unlock still works and says so
+      when it will not; never fails
+  attest quote [--nonce HEX] [--event-log]
+      a signed quote of the boot PCRs as JSON (hand it to a verifier)
   attest verify FILE --nonce HEX [--pinned-ak HEX]
-  attest status [--json]                   quote now, verify it here, compare with the baseline
-  attest accept                            take the current boot as the new baseline
-exit codes: 0 fine, 1 error, 2 needs your attention (vault locked, key will not unseal, boot chain differs, quote not verified)";
+  attest status [--json]
+      quote now, verify it here, compare with the baseline
+  attest accept
+      take the current boot as the new baseline
+exit codes: 0 fine, 1 error, 2 needs your attention (vault locked, key will
+  not unseal, boot chain differs, quote not verified)";
 
 struct Args(Vec<String>);
 

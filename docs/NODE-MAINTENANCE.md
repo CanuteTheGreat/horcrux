@@ -69,10 +69,10 @@ default needs `Sys.Modify` on `/cluster`.
 ## CLI
 
 ```
-horcrux node maintenance <node> status
-horcrux node maintenance <node> plan [--return origin|rebalance|none]
-horcrux node maintenance <node> on [--force] [--no-drain]
-horcrux node maintenance <node> off [--return origin|rebalance|none]
+horcrux cluster node maintenance <node> status
+horcrux cluster node maintenance <node> plan [--return origin|rebalance|none]
+horcrux cluster node maintenance <node> on [--force] [--no-drain]
+horcrux cluster node maintenance <node> off [--return origin|rebalance|none]
 ```
 
 ## Declarative config
@@ -88,8 +88,8 @@ nodes:
       return_policy: none        # optional, overrides the cluster default for node-b
 ```
 
-`horcrux export` writes both sections, `horcrux plan` shows the change and
-`horcrux apply` enters or leaves maintenance through the same code path as the API
+`horcrux spec export` writes both sections, `horcrux spec plan` shows the change and
+`horcrux spec apply` enters or leaves maintenance through the same code path as the API
 (a member that cannot be reached is reported, not skipped silently).
 
 ## Tests

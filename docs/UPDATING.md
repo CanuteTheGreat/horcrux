@@ -74,13 +74,13 @@ are removed. On the first run of a system that predates this mechanism nothing w
 the base: nothing is added or commented out.
 
 When it runs, without anyone asking: `horcrux-bin`'s `pkg_postinst` (OpenRC and systemd alike; skipped for image builds with `ROOT` set),
-Packages > Upgrade / Upgrade all in the web UI (the task ends with the merge), `horcrux-autoupdate` (before `etc-update`), and `horcrux update`.
+Packages > Upgrade / Upgrade all in the web UI (the task ends with the merge), `horcrux-autoupdate` (before `etc-update`), and `horcrux host update`.
 
 ```
-horcrux config merge --dry-run   # report + diff, writes nothing
-horcrux config merge             # merge now (what the update paths run)
-horcrux config merge --status    # the report of the last merge (--json for scripts)
-horcrux config merge --revert    # restore the backup the last merge took (the current file is kept as ...pre-revert.bak)
+horcrux host config merge --dry-run   # report + diff, writes nothing
+horcrux host config merge             # merge now (what the update paths run)
+horcrux host config merge --status    # the report of the last merge (--json for scripts)
+horcrux host config merge --revert    # restore the backup the last merge took (the current file is kept as ...pre-revert.bak)
 ```
 
 Settings > Node Configuration shows the result: "configuration updated: N keys added, M kept, K conflicts", the diff, the conflicts and

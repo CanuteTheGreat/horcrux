@@ -1,5 +1,5 @@
 //! System > Security role > Move guests to domains (GET /api/system/role/migrate, POST .../start, POST .../back). Route: `/system/role/migrate`.
-//! The owner chooses here (or with `horcrux role migrate` on the console); a normal update never does. Plain words, no jargon first.
+//! The owner chooses here (or with `horcrux secure role migrate` on the console); a normal update never does. Plain words, no jargon first.
 use crate::api;
 use leptos::*;
 use serde::{Deserialize, Serialize};
@@ -272,7 +272,7 @@ pub fn RoleMigratePage() -> impl IntoView {
                     </section>
                     <section class="card" id="migrate-actions">
                         <h2>{format!("State: {}", match phase.as_str() { "adopted" => "moved", "back" => "moved back", "prepared" => "prepared", _ => "not moved" })}</h2>
-                        {busy.then(|| view! { <p class="notice" id="migrate-busy">"A run is in progress. If the machine lost power, run `horcrux role migrate resume` on the console."</p> })}
+                        {busy.then(|| view! { <p class="notice" id="migrate-busy">"A run is in progress. If the machine lost power, run `horcrux secure role migrate resume` on the console."</p> })}
                         <button class="btn btn-primary" id="migrate-start" disabled=blocked || busy || adopted on:click=start>"Start: move my guests"</button>
                         " "
                         <button class="btn" id="migrate-back" disabled=!adopted || busy on:click=back>"Go back to ordinary guests"</button>

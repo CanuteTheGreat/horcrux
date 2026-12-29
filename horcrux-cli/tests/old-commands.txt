@@ -1,0 +1,308 @@
+# Every command of the last release's `horcrux --help` tree (generated from that binary
+# by walking --help: `PATH | OPTIONS`). tests/old_commands.rs checks that each still
+# parses (--help exits 0) and still offers its options. NEVER delete a line: a command
+# that moves keeps its old name as a hidden alias.
+ | -s --server --ca-cert --insecure --api-key --api-key-file -o --output
+datastore | 
+datastore list | 
+datastore show | 
+datastore edit | --compression --comment
+datastore remove | 
+datastore create | --compression --comment
+datastore backup | --mode --protected
+api | 
+api ls | 
+api usage | 
+api get | 
+api create | --data
+api set | --data
+api delete | 
+ceph | 
+ceph releases | 
+ceph install | --new-cluster --cluster-network --join --join-user --join-password --mon-ip
+ceph upgrade-status | 
+ceph upgrade | --steps
+kernel | 
+kernel status | 
+kernel set | 
+kernel apply | 
+versions | 
+version | 
+doctor | 
+role | 
+role status | --json
+role preflight | --json --claim --host-owned --accept-network-loss
+role plan | --json --claim --host-owned --accept-network-loss
+role apply | --fresh-install --emerge --claim --host-owned --accept-network-loss
+role resume | 
+role rollback | 
+role migrate | 
+role migrate check | --json --claim --host-owned --accept-network-loss
+role migrate start | --label --keep-server --move-card --vlan --confirm-within --claim --host-owned --accept-network-loss
+role migrate resume | 
+role migrate rollback | 
+role migrate back | 
+role migrate status | --json
+policy | 
+policy status | --json
+policy check | 
+policy preview | --json
+policy apply | --confirm-loosening --expect-sha256
+policy undo | --confirm-loosening
+policy reapply | 
+policy explain | 
+policy audit | -n --count --verify
+policy remove | 
+netvm | 
+netvm status | --json
+netvm check-config | 
+netvm setup | --nic --zone --admin --vlan --update-proxy
+netvm run | --config
+netvm restart | 
+netvm stop | 
+netvm image | 
+netvm image status | 
+netvm image adopt | 
+netvm image verify | --key --newest
+netvm image rollback | 
+netvm update | 
+netvm update list | 
+netvm update path | 
+netvm update fetch | --name
+measured | 
+svcvm | 
+svcvm status | --json
+svcvm check-config | 
+svcvm setup | --usb --audio
+svcvm run | --config
+svcvm restart | 
+svcvm stop | 
+svcvm pending | 
+svcvm allow | --domain --read-only
+svcvm deny | 
+svcvm forget | 
+svcvm revoke | 
+svcvm audio | 
+svcvm audio list | 
+svcvm audio set | --play --capture
+svcvm audit | -n
+power | 
+power status | 
+power save-location | 
+power save | 
+power resume | 
+power hibernate | 
+power discard | 
+power policy | --stop --start --delay --order --guest-hibernate --critical --depends-on --health-check --clear
+power node-default | --stop --start --delay --dir --fallback --encryption --guest-hibernate --hibernate-timeout
+domain | 
+domain list | 
+domain new | --class --template --trust --text --zone --memory-mb --cpus --home-gb
+domain start | 
+domain stop | 
+domain rm | 
+domain label | --trust --text
+domain show-label | 
+domain template | 
+domain template list | 
+domain template add | 
+domain template update | 
+sandbox | 
+sandbox start | --preset --memory-mb --cpus --network --clipboard --share --time-limit-secs --startup-command
+sandbox list | 
+sandbox keep | 
+sandbox stop | 
+vm | 
+vm list | 
+vm show | 
+vm create | -n --name -m --memory -c --cpus -d --disk -s --storage
+vm add-disk | --size-gb -s --storage
+vm resize-disk | --size-gb
+vm set-disk-limits | --read-mib --write-mib --read-iops --write-iops --clear
+vm start | --discard-state
+vm stop | 
+vm shutdown | --timeout --force
+vm restart | --timeout --force
+vm reset | 
+vm exec | -t --timeout -e --env --stdin
+vm delete | 
+vm set | --name --cpus --memory --remove-hostpci
+vm clone | -n --name
+storage | 
+storage list | 
+storage show | 
+storage create | -n --name -t --storage-type -p --path
+storage delete | 
+storage create-volume | 
+backup | 
+backup list | -t --target
+backup show | 
+backup create | -m --mode -c --compression -s --storage -n --notes --protected
+backup restore | -t --target -n --name --force --start
+backup verify | 
+backup delete | 
+backup prune | --keep-last --keep-hourly --keep-daily --keep-weekly --keep-monthly --keep-yearly --storage --dry-run
+backup schedule | -n --name -s --schedule -v --vms --storage -m --mode -c --compression --keep-last --keep-hourly --keep-daily --keep-weekly --keep-monthly --keep-yearly
+backup jobs | 
+backup run-job | 
+backup delete-job | 
+node | 
+node maintenance | --return --force --no-drain
+cluster | 
+cluster list | 
+cluster status | 
+cluster add | 
+cluster remove | 
+cluster set-priority | 
+cluster architecture | 
+user | 
+user list | 
+user create | -p --password -r --role
+user delete | 
+user passwd | 
+user roles | 
+user grant | 
+ha | 
+ha list | 
+ha add | -g --group -p --priority
+ha remove | 
+ha status | 
+ha create-group | -n --nodes
+migrate | -m --migration-type
+console | --serial
+monitor | 
+monitor node | 
+monitor vm | 
+monitor storage | 
+monitor cluster | 
+monitor watch | -i --interval
+audit | 
+audit query | -t --event-type -u --user -s --severity -l --limit
+audit failed-logins | -u --user -l --limit
+audit security | -l --limit
+audit export | 
+auth | 
+auth login | -u --username -p --password -r --realm --code
+auth register | -u --username -e --email -p --password
+auth logout | 
+auth status | 
+auth change-password | --old-password --new-password
+import | 
+import proxmox | 
+import proxmox plan | --dir --ssh --ssh-port --identity --vzdump --adopt --snapshot --target --allow-no-snapshot --node --showcmd --storage-map --bridge --io-device --guest --details
+import proxmox run | --dir --ssh --ssh-port --identity --vzdump --adopt --snapshot --target --allow-no-snapshot --node --showcmd --storage-map --bridge --io-device --guest --id --storage --start-onboot --no-wait
+import proxmox status | 
+container | 
+container list | 
+container show | 
+container create | -n --name -r --runtime -i --image -m --memory -c --cpus --privileged --disk --swap --cpu-limit --hostname --net --mp --features --onboot --nameserver --ssh-key
+container start | 
+container stop | 
+container shutdown | --timeout --force
+container reboot | --timeout --force
+container delete | 
+container exec | 
+container config | 
+container set | --memory --cpus --swap --cpu-limit --hostname --net --mp --features --onboot
+container resize | 
+container snapshot | --comment
+container snapshots | 
+container rollback | 
+container del-snapshot | 
+container clone | 
+container template | 
+container template list | 
+container template available | --distro --arch
+container template download | 
+container template delete | 
+snapshot | 
+snapshot list | 
+snapshot show | 
+snapshot create | -n --name -d --description -m --include-memory
+snapshot restore | 
+snapshot delete | 
+snapshot tree | 
+clone | 
+clone create | -n --name -f --full --linked -s --start
+clone list | 
+clone status | 
+clone cancel | 
+replication | 
+replication list | 
+replication show | 
+replication create | -t --target-node -s --schedule
+replication execute | 
+replication delete | 
+replication status | 
+nas | 
+nas health | 
+nas share-list | 
+nas share-create | -n --name -p --path --smb --nfs
+nas share-delete | 
+nas share-enable | 
+nas share-disable | 
+nas user-list | 
+nas user-create | -u --username -p --password -f --full-name
+nas user-delete | 
+nas user-password | -p --password
+nas group-list | 
+nas group-create | -n --name -d --description
+nas group-delete | 
+nas pool-list | 
+nas pool-show | 
+nas pool-scrub | 
+nas snapshot-list | 
+nas snapshot-create | -n --name
+nas snapshot-delete | 
+nas snapshot-rollback | 
+nas service-list | 
+nas service-start | 
+nas service-stop | 
+nas service-restart | 
+nas smb-status | 
+nas nfs-clients | 
+nas iscsi-list | 
+nas s3-status | 
+nas s3-buckets | 
+nas ldap-status | 
+nas ldap-configure | -u --uri -b --base-dn --bind-dn --bind-password
+nas ldap-sync | 
+nas ldap-search-users | -f --filter
+nas ldap-search-groups | -f --filter
+nas ldap-test | --port
+nas kerberos-status | 
+nas kerberos-configure | -r --realm -k --kdc --admin-server
+nas kerberos-kinit | -p --principal --keytab
+nas kerberos-klist | 
+nas kerberos-kdestroy | 
+nas kerberos-keytab-list | -k --keytab
+nas kerberos-keytab-create | -p --principal -k --keytab
+nas ad-status | 
+nas ad-join | -d --domain -u --username --ou --register-dns
+nas ad-leave | -u --username
+nas ad-users | 
+nas ad-groups | 
+nas ad-user-groups | 
+nas ad-test-trust | 
+nas ad-ping-dc | 
+nas ad-verify-prereqs | -d --domain
+nas scheduler-status | 
+nas job-list | 
+nas job-show | 
+nas job-create | -n --name -t --job-type -s --schedule --dataset --pool --task-id --keep-count
+nas job-delete | 
+nas job-run | 
+nas job-pause | 
+nas job-resume | 
+nas job-history | 
+plan | -f --file --prune
+apply | -f --file --prune --dry-run
+export | -f --file
+config | 
+config merge | --dry-run --revert --status --json
+update | --no-config-merge
+updates | 
+updates status | --json
+updates set | --track --updates
+updates check | 
+completions | 

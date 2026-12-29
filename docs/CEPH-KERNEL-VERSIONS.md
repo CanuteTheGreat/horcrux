@@ -2,7 +2,7 @@
 
 ## Ceph: choose the release, install, create or join, upgrade
 
-Storage > Ceph > *Ceph release* (API `GET /api/ceph/releases`, `POST /api/ceph/install`, CLI `horcrux ceph releases|install|upgrade`,
+Storage > Ceph > *Ceph release* (API `GET /api/ceph/releases`, `POST /api/ceph/install`, CLI `horcrux storage ceph releases|install|upgrade`,
 declarative `ceph.release`).
 
 - The catalog lists every Ceph major release (Squid 19, Tentacle 20, Umbrella 21, ...) that this node's package repositories
@@ -29,7 +29,7 @@ release than the installed one is reported and never planned; creating or joinin
 ## Kernel line
 
 System > Packages > *Kernel line* (API `GET|PUT /api/system/kernel-line`, `POST /api/system/kernel-line/apply`, CLI
-`horcrux kernel status|set|apply`, declarative `system.kernel_line`, installer page *Kernel* and answer file `[system] kernel_line`).
+`horcrux host kernel status|set|apply`, declarative `system.kernel_line`, installer page *Kernel* and answer file `[system] kernel_line`).
 
 | key | default | meaning |
 | --- | --- | --- |
@@ -46,6 +46,6 @@ System > Packages > *Kernel line* (API `GET|PUT /api/system/kernel-line`, `POST 
 
 ## Platform versions
 
-System > About > *This node* (API `GET /api/system/versions`, CLI `horcrux versions`): the installed versions of the kernel
+System > About > *This node* (API `GET /api/system/versions`, CLI `horcrux host versions`): the installed versions of the kernel
 (and the running one), QEMU, libvirt, Incus, LXC, LXD, Podman, Docker, OpenZFS (and the loaded module) and Ceph, read from the
 node's package database.

@@ -1,6 +1,6 @@
 //! System > Updates: the update track and the update policy of this node (docs/UPDATE-POLICY.md, SPEC update-policy-20261223).
 //!
-//! Two settings, same names and order as Patronus and the CLI (`horcrux updates`):
+//! Two settings, same names and order as Patronus and the CLI (`horcrux host update-policy`):
 //!   Track:   Stable (releases) / Testing (release candidates) / Daily (main). Only tracks that really have a build are offered, each with its
 //!            newest version and date. Choosing one that is older than what is installed never downgrades; the page says so.
 //!   Updates: None / In-series / All.

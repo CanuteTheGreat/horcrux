@@ -77,7 +77,7 @@ Missing or malformed values become the text `unknown`. Who sets them:
 
 | Place | How |
 |---|---|
-| CLI | `horcrux --version` (one line), `horcrux version` (report; `-o json`), `horcrux versions` (also the manager's build) |
+| CLI | `horcrux --version` (one line), `horcrux version` (report; `-o json`), `horcrux host versions` (also the manager's build) |
 | API | `GET /api/system/version` (running build + the installed package record), `GET /api/system/versions` (`build` field), `GET /api/health/detailed` (`version` = compact `0.2.1-dev+<commit>.daily`, plus `build`) |
 | Web UI (classic and new look) | System > About: a build table for the manager and for the web UI bundle, build time in the browser's time zone with UTC beside it |
 | Support bundle | `version.txt` and `build` in `summary.json` ([SUPPORT-BUNDLE.md](SUPPORT-BUNDLE.md)) |

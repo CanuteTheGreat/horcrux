@@ -320,22 +320,22 @@ horcrux container exec <id> bash
 
 #### Snapshot Management
 ```bash
-horcrux snapshot list <vm-id>
-horcrux snapshot create <vm-id> --name backup --include-memory
-horcrux snapshot restore <vm-id> <snapshot-id>
-horcrux snapshot tree <vm-id>
+horcrux vm snapshot list <vm-id>
+horcrux vm snapshot create <vm-id> --name backup --include-memory
+horcrux vm snapshot restore <vm-id> <snapshot-id>
+horcrux vm snapshot tree <vm-id>
 ```
 
 #### Clone Operations
 ```bash
-horcrux clone create <vm-id> --name clone1 --full --start
-horcrux clone status <job-id>
+horcrux vm copy create <vm-id> --name clone1 --full --start
+horcrux vm copy status <job-id>
 ```
 
 #### Replication
 ```bash
-horcrux replication create <vm-id> --target-node node2 --schedule daily
-horcrux replication execute <job-id>
+horcrux vm replication create <vm-id> --target-node node2 --schedule daily
+horcrux vm replication execute <job-id>
 ```
 
 ### Shell Completion

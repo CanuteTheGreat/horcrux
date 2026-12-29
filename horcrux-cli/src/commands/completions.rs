@@ -26,12 +26,11 @@ impl crate::commands::Area for Cmd {
 
 /// Generate shell completions
 fn generate_completions(shell: clap_complete::Shell) {
-    use clap::CommandFactory;
     use clap_complete::generate;
     use std::io;
 
-    let mut cmd = crate::Cli::command();
-    let name = cmd.get_name().to_string();
-
-    generate(shell, &mut cmd, name, &mut io::stdout());
+    // The tree people see (new names; the old names are hidden, so they are not
+    // offered but still work), registered for the command people type.
+    let mut cmd = crate::layout::tree();
+    generate(shell, &mut cmd, "horcrux", &mut io::stdout());
 }

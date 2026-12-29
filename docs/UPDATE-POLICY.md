@@ -20,7 +20,7 @@ Before 1.0 a minor release may break compatibility; the CHANGELOG says so under 
 
 ## Tracks and the update policy (owner's choice)
 
-Two independent settings, the same names and order in the web UI (System > Updates), the CLI (`horcrux updates`), the API
+Two independent settings, the same names and order in the web UI (System > Updates), the CLI (`horcrux host update-policy`), the API
 (`/api/system/updates/policy`), the installer and the configuration export, and the same as Patronus:
 
 | Setting | Values | Meaning |
@@ -58,14 +58,14 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
   and the installed one as vulnerable) is never held. The Update-now button / `horcrux-autoupdate run` lifts every hold. New packages, rebuilds for changed USE and our own
   ebuilds are not held.
 * **None is silent.** The scheduled run (cron or the systemd timer, hourly trigger) does no sync, no snapshot, no emerge and contacts nothing; it only
-  keeps the mask current from local data. Pressing Check (`horcrux updates check`) syncs the overlay once; pressing Update
-  (`horcrux update`) installs what In-series would.
+  keeps the mask current from local data. Pressing Check (`horcrux host update-policy check`) syncs the overlay once; pressing Update
+  (`horcrux host update`) installs what In-series would.
 * **Where it is kept.** In the database (`config_objects`, kind `update_policy`); changing it needs admin rights (Sys.Modify) and is logged
   (audit log, task list, syslog, the page's history). `/etc/horcrux/autoupdate.conf` keeps working: a system with no stored setting is
   migrated from it, and a key edited by hand later (`ENABLED=`, `UPDATES=`, `TRACK=`) is imported once, so a hand-set value is never lost and
   never fights the page. The installer writes its choice as `/etc/horcrux/autoupdate.conf.d/10-installer.conf`, imported the same way.
-* **No web service (laptop, desktop).** `horcrux updates` (status), `horcrux updates set --track stable --updates in-series`,
-  `horcrux updates check` work as root with nothing running; the same code and database as the web page.
+* **No web service (laptop, desktop).** `horcrux host update-policy` (status), `horcrux host update-policy set --track stable --updates in-series`,
+  `horcrux host update-policy check` work as root with nothing running; the same code and database as the web page.
 * **Clusters.** One node at a time: a node does not start while another is updating, failed its last update or finished one less than
   10 minutes ago. A new series is installed only after the mixed state is checked: the series being installed must declare, in
   `profiles/horcrux-cluster-compat.json` of the overlay (`{"0.4": {"mixed_with": ["0.3"]}}`), that it runs beside the series every other node has, and every
@@ -108,7 +108,7 @@ restart the API service (`rc-service horcrux-api restart` on OpenRC, `systemctl 
 on systemd) to run the new version; guests are not affected by the restart.
 
 Status of the last run: `horcrux-autoupdate check` (exit 0 ok, 1 stale, 2 failed) and
-`/var/lib/horcrux-autoupdate/status.json`. Turn unattended updates off with Updates = None (System > Updates, `horcrux updates set --updates none`; the old
+`/var/lib/horcrux-autoupdate/status.json`. Turn unattended updates off with Updates = None (System > Updates, `horcrux host update-policy set --updates none`; the old
 `ENABLED=no` in `/etc/horcrux/autoupdate.conf` is imported as None) and update by hand with `emerge -uDN @world` or from the web UI
 (System > Packages); the boot-environment snapshot is taken the same way (a Portage hook), whichever
 way the update is started.

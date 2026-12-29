@@ -1,5 +1,5 @@
 //! System > Security role (GET /api/system/role, read only). Route: `/system/role`.
-//! The role is applied at install time or with `horcrux role` on the console: there is deliberately no apply button here.
+//! The role is applied at install time or with `horcrux secure role` on the console: there is deliberately no apply button here.
 use crate::api;
 use leptos::*;
 use serde::Deserialize;
@@ -95,7 +95,7 @@ pub fn RolePage() -> impl IntoView {
             <p class="help">
                 "The host role decides what runs on the host itself. Server is the default. The Occlumency role gives the host no network, "
                 "no login and no apps: network, USB and audio devices are claimed by vfio-pci at boot and handed to service VMs behind the IOMMU. "
-                "It is chosen at install time or with "<code>"horcrux role"</code>" on the console. A machine that already runs guests can move them to domains, and back, "
+                "It is chosen at install time or with "<code>"horcrux secure role"</code>" on the console. A machine that already runs guests can move them to domains, and back, "
                 <a href="/system/role/migrate">"on this page"</a>"; a normal update never does it."
             </p>
             {move || err.get().map(|m| view! { <div class="alert alert-error" id="role-error">{m}</div> })}
@@ -122,7 +122,7 @@ pub fn RolePage() -> impl IntoView {
                         <section class="card" id="role-claims">
                             <h2>"Claimed devices"</h2>
                             {if claims.is_empty() {
-                                view! { <p class="empty">"No devices are claimed yet. Run "<code>"horcrux role apply"</code>" on the console."</p> }.into_view()
+                                view! { <p class="empty">"No devices are claimed yet. Run "<code>"horcrux secure role apply"</code>" on the console."</p> }.into_view()
                             } else {
                                 view! {
                                     <table class="table">

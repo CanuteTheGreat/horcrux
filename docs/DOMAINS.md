@@ -60,8 +60,8 @@ console keep working.
 `<dataset>/templates/<name>`, domains under `<dataset>/domains/<id>`). The source of a template must be an absolute path of a regular qcow2 or raw file without a
 backing file or external data file.
 
-CLI: `horcrux domain list | new NAME --class work --template T [--trust blue --text WORK --zone work] | start ID | stop ID | rm ID | label ID --trust T --text X | show-label ID`,
-`horcrux domain template list | add NAME PATH | update NAME PATH`.
+CLI: `horcrux secure domain list | new NAME --class work --template T [--trust blue --text WORK --zone work] | start ID | stop ID | rm ID | label ID --trust T --text X | show-label ID`,
+`horcrux secure domain template list | add NAME PATH | update NAME PATH`.
 
 Other lanes read domains through `horcrux_vm::domain` (`list`, `events`, `label_for_viewer`).
 

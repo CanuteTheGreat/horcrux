@@ -40,22 +40,81 @@ horcrux -o json vm list
 horcrux -s https://192.168.1.100 vm list
 ```
 
+## Command layout
+
+`horcrux --help` groups the commands by what you want to do, most used first:
+
+| Group | Commands |
+|---|---|
+| Virtual machines and containers | `vm`, `container`, `sandbox`, `import`, `guest-power` |
+| Storage and backup | `storage`, `backup`, `datastore`, `nas` |
+| Cluster and monitoring | `cluster`, `ha`, `monitor` |
+| Users and security | `login`, `logout`, `whoami`, `user`, `audit`, `secure` |
+| This machine | `host`, `doctor`, `version` |
+| Automation | `api`, `spec`, `completions` |
+
+`horcrux -h` is the short form; `horcrux --help` and `horcrux <command> --help` add the
+long explanations and an example for every command. A command typed without its
+arguments shows its help and exits 2. A mistyped command gets a "Did you mean" with the
+new path. The options for the server, the certificate and the key (`-s`, `--ca-cert`,
+`--insecure`, `--api-key`, `--api-key-file`) go **before** the command; they have their
+own block in `--help`. `NO_COLOR` is respected and nothing depends on colour.
+
+### Names that moved
+
+Commands that only concern one area moved into it, and the ones that were easy to
+mix up got clearer names. **Every old name keeps working, with the same options, output
+and exit code** (hidden from `--help`), so scripts, units and packages need no change.
+
+| Old (still works) | New (shown in help) |
+|---|---|
+| `horcrux snapshot` | `horcrux vm snapshot` |
+| `horcrux console` | `horcrux vm console` |
+| `horcrux migrate` | `horcrux vm migrate` |
+| `horcrux replication` | `horcrux vm replication` |
+| `horcrux clone` | `horcrux vm copy` |
+| `horcrux auth login` | `horcrux login` |
+| `horcrux auth logout` | `horcrux logout` |
+| `horcrux auth status` | `horcrux whoami` |
+| `horcrux auth register` | `horcrux user register` |
+| `horcrux auth change-password` | `horcrux user change-password` |
+| `horcrux role` | `horcrux secure role` |
+| `horcrux policy` | `horcrux secure policy` |
+| `horcrux netvm` | `horcrux secure netvm` |
+| `horcrux svcvm` | `horcrux secure svcvm` |
+| `horcrux measured` | `horcrux secure measured` |
+| `horcrux domain` | `horcrux secure domain` |
+| `horcrux power` | `horcrux guest-power` |
+| `horcrux update` | `horcrux host update` |
+| `horcrux updates` | `horcrux host update-policy` |
+| `horcrux kernel` | `horcrux host kernel` |
+| `horcrux versions` | `horcrux host versions` |
+| `horcrux config` | `horcrux host config` |
+| `horcrux ceph` | `horcrux storage ceph` |
+| `horcrux plan` | `horcrux spec plan` |
+| `horcrux apply` | `horcrux spec apply` |
+| `horcrux export` | `horcrux spec export` |
+| `horcrux node` | `horcrux cluster node` |
+
+Not in the command line yet (use the web page, or `horcrux api`): networks, firewall
+rules, ISO and disk images, templates.
+
 ## Authentication
 
 Before using most commands, you need to authenticate:
 
 ```bash
 # Register a new user (only when the administrator has enabled self-registration; off by default)
-horcrux auth register
+horcrux user register
 
 # Login
-horcrux auth login
+horcrux login
 
 # Check auth status
-horcrux auth status
+horcrux whoami
 
 # Logout
-horcrux auth logout
+horcrux logout
 ```
 
 Authentication tokens are stored in `~/.config/horcrux/config.toml` and used automatically for subsequent commands.
@@ -168,29 +227,29 @@ Manage VM snapshots:
 
 ```bash
 # List snapshots for a VM
-horcrux snapshot list <vm-id>
+horcrux vm snapshot list <vm-id>
 
 # Show snapshot details
-horcrux snapshot show <vm-id> <snapshot-id>
+horcrux vm snapshot show <vm-id> <snapshot-id>
 
 # Create a snapshot
-horcrux snapshot create <vm-id> \
+horcrux vm snapshot create <vm-id> \
   --name "before-upgrade" \
   --description "Snapshot before system upgrade"
 
 # Create snapshot with memory (for running VMs)
-horcrux snapshot create <vm-id> \
+horcrux vm snapshot create <vm-id> \
   --name "running-state" \
   --include-memory
 
 # Restore a snapshot
-horcrux snapshot restore <vm-id> <snapshot-id>
+horcrux vm snapshot restore <vm-id> <snapshot-id>
 
 # Delete a snapshot
-horcrux snapshot delete <vm-id> <snapshot-id>
+horcrux vm snapshot delete <vm-id> <snapshot-id>
 
 # Show snapshot tree
-horcrux snapshot tree <vm-id>
+horcrux vm snapshot tree <vm-id>
 ```
 
 ### Cloning (`clone`)
@@ -199,19 +258,19 @@ VM cloning operations:
 
 ```bash
 # Clone a VM
-horcrux clone create <source-vm-id> \
+horcrux vm copy create <source-vm-id> \
   --name cloned-vm \
   --full \
   --start
 
 # List clone jobs
-horcrux clone list
+horcrux vm copy list
 
 # Check clone job status
-horcrux clone status <job-id>
+horcrux vm copy status <job-id>
 
 # Cancel a clone job
-horcrux clone cancel <job-id>
+horcrux vm copy cancel <job-id>
 ```
 
 **Clone Types:**
@@ -224,24 +283,24 @@ ZFS replication for disaster recovery:
 
 ```bash
 # List replication jobs
-horcrux replication list
+horcrux vm replication list
 
 # Show replication job details
-horcrux replication show <job-id>
+horcrux vm replication show <job-id>
 
 # Create replication job
-horcrux replication create <vm-id> \
+horcrux vm replication create <vm-id> \
   --target-node node2 \
   --schedule daily
 
 # Execute replication now
-horcrux replication execute <job-id>
+horcrux vm replication execute <job-id>
 
 # Show replication status
-horcrux replication status <job-id>
+horcrux vm replication status <job-id>
 
 # Delete replication job
-horcrux replication delete <job-id>
+horcrux vm replication delete <job-id>
 ```
 
 **Schedules:**
@@ -342,12 +401,12 @@ Any cluster member, asked through whichever node the CLI talks to
 (details: [NODE-MAINTENANCE.md](NODE-MAINTENANCE.md)).
 
 ```bash
-horcrux node maintenance node-b status
-horcrux node maintenance node-b plan                    # what entering would move
-horcrux node maintenance node-b plan --return origin    # what leaving would bring back
-horcrux node maintenance node-b on                      # drain: refuses while a guest cannot move
-horcrux node maintenance node-b on --force              # ...or keep those guests on node-b
-horcrux node maintenance node-b off --return origin     # origin | rebalance | none
+horcrux cluster node maintenance node-b status
+horcrux cluster node maintenance node-b plan                    # what entering would move
+horcrux cluster node maintenance node-b plan --return origin    # what leaving would bring back
+horcrux cluster node maintenance node-b on                      # drain: refuses while a guest cannot move
+horcrux cluster node maintenance node-b on --force              # ...or keep those guests on node-b
+horcrux cluster node maintenance node-b off --return origin     # origin | rebalance | none
 ```
 
 ### High Availability (`ha`)
@@ -377,10 +436,10 @@ Live VM migration:
 
 ```bash
 # Migrate VM to another node
-horcrux migrate <vm-id> <target-node>
+horcrux vm migrate <vm-id> <target-node>
 
 # Specify migration type
-horcrux migrate <vm-id> <target-node> --migration-type online
+horcrux vm migrate <vm-id> <target-node> --migration-type online
 ```
 
 **Migration Types:**
@@ -587,7 +646,7 @@ horcrux vm delete vm-100
 Long-running operations show progress:
 
 ```bash
-horcrux snapshot create vm-100 --name backup
+horcrux vm snapshot create vm-100 --name backup
 # Shows: ⠋ Creating snapshot 'backup'...
 ```
 
@@ -627,7 +686,7 @@ horcrux vm create --name testvm --memory 2048 --cpus 2 --disk 20
 horcrux vm start testvm
 
 # Create a snapshot
-horcrux snapshot create testvm --name "initial-state"
+horcrux vm snapshot create testvm --name "initial-state"
 
 # Monitor the VM
 horcrux monitor vm testvm
@@ -636,7 +695,7 @@ horcrux monitor vm testvm
 horcrux vm stop testvm
 
 # Clone the VM
-horcrux clone create testvm --name testvm-clone
+horcrux vm copy create testvm --name testvm-clone
 
 # Delete the VM
 horcrux vm delete testvm
@@ -684,15 +743,15 @@ horcrux backup restore backup-12345 --target vm-200
 
 ```bash
 # Set up replication to secondary node
-horcrux replication create vm-100 \
+horcrux vm replication create vm-100 \
   --target-node node2 \
   --schedule daily
 
 # Check replication status
-horcrux replication status <job-id>
+horcrux vm replication status <job-id>
 
 # Force immediate replication
-horcrux replication execute <job-id>
+horcrux vm replication execute <job-id>
 
 # In case of disaster, VMs can be started on node2
 ```
@@ -713,10 +772,10 @@ If authentication fails:
 
 ```bash
 # Check current auth status
-horcrux auth status
+horcrux whoami
 
 # Re-login
-horcrux auth login
+horcrux login
 
 # Verify token in config
 cat ~/.config/horcrux/config.toml

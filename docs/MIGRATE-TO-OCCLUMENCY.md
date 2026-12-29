@@ -14,7 +14,7 @@ Whether to move to domains is **your** choice, in the web page or with one comma
 Web page: **System > Security role > "on this page"** (`/system/role/migrate`). Console:
 
 ```
-horcrux role migrate check
+horcrux secure role migrate check
 ```
 
 It answers in plain words:
@@ -40,7 +40,7 @@ Things it says "not possible" for, and why:
 Every guest gets a **label**. The default is **UNTRUSTED** (red). Nothing is ever made trusted unless you say so, per guest:
 
 ```
-horcrux role migrate start --label db=work --label tv=personal --keep-server grafana
+horcrux secure role migrate start --label db=work --label tv=personal --keep-server grafana
 ```
 
 `work`, `personal`, `vault` (no network at all) and `untrusted` are the choices. `--keep-server` leaves a guest an ordinary
@@ -60,10 +60,10 @@ counts and every guest's data rows are identical to before.
 yourself to confirm:
 
 ```
-horcrux role migrate start --move-card 0000:00:1f.6 --confirm-within 300 [--vlan 20]
+horcrux secure role migrate start --move-card 0000:00:1f.6 --confirm-within 300 [--vlan 20]
 ```
 
-(The command is `horcrux role migrate`; the plain `horcrux migrate` already means "move a VM to another node".) What happens, in order:
+(The command is `horcrux secure role migrate`; the plain `horcrux vm migrate` already means "move a VM to another node".) What happens, in order:
 
 1. **Checks first, nothing moves if one fails:** the tools and devices the network VM needs (`setpriv`, `/dev/kvm`, `/dev/vhost-vsock`, `/dev/net/tun`,
    nft, qemu), the network VM image, a working IOMMU for the card (`intel_iommu=on` or `amd_iommu=on` on the kernel line; a changed kernel
@@ -81,13 +81,13 @@ horcrux role migrate start --move-card 0000:00:1f.6 --confirm-within 300 [--vlan
 The way back also happens by itself when: the network VM does not start (it gives up early when it crashes three times), the path through
 it does not answer, the machine loses power or is reset in the middle of the move (the next boot gives the card back before the network
 starts), or you pick the boot menu entry **"handover off"** (`horcrux.handover=off`: the card is never claimed on that boot).
-`horcrux-handover status` says what the state is; `horcrux role migrate back` also gives the card back.
+`horcrux-handover status` says what the state is; `horcrux secure role migrate back` also gives the card back.
 
 ## 4. Power cut or stopped half-way
 
 ```
-horcrux role migrate resume      # finishes where it stopped
-horcrux role migrate rollback    # or undoes what the run did so far
+horcrux secure role migrate resume      # finishes where it stopped
+horcrux secure role migrate rollback    # or undoes what the run did so far
 ```
 
 Both are safe to run again. The record is written after each guest, so a cut resumes at the next one.
@@ -95,7 +95,7 @@ Both are safe to run again. The record is written after each guest, so a cut res
 ## 5. The way back
 
 ```
-horcrux role migrate back
+horcrux secure role migrate back
 ```
 
 or the button **Go back to ordinary guests**. Every guest is an ordinary guest again: same disks, same MAC, same everything.

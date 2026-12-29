@@ -145,7 +145,7 @@ Weight 4-5 (345 functions): works 124, partial 149, broken 8, missing 63, not-ap
 - **Kernel line choice with OpenZFS compatibility cap**: PVE lets you install an opt-in kernel but does not stop a kernel newer than the ZFS module supports
 - **Management network self-check (horcrux doctor) with last-known-good record and PASS/FAIL per layer**: PVE has no built-in diagnostic that verifies management link, DNS and web UI reachability with fixes
 - **Host hardening score and vulnerability scanner overview**: PVE ships no CIS-style host baseline report or integrated CVE scan of guests
-- **Declarative export/plan/apply of the whole node (horcrux export -f spec.yaml)**: PVE has no built-in declarative desired-state export/apply for the node
+- **Declarative export/plan/apply of the whole node (horcrux spec export -f spec.yaml)**: PVE has no built-in declarative desired-state export/apply for the node
 - **Per-realm mandatory 2FA with forced enrollment session**: Forced first-login 2FA enrollment per realm without admin intervention
 - **Session list and revoke per user**: PVE tickets cannot be listed or revoked centrally
 - **Firewall log viewer over API with parsed fields**: PVE offers raw log lines only
@@ -387,7 +387,7 @@ Sorted by weight within each area.
 | Ansible proxmox_pct_remote and proxmox_qemu_api connection plugins | ansible-connection | missing | 2 | No ansible connection plugin using guest exec / container exec |
 | Cluster API provider for Proxmox (CAPMOX) | capi | missing | 2 | No CAPI infrastructure provider |
 | Proxmox CSI plugin and cloud controller manager for Kubernetes | k8s-csi | missing | 2 | No Kubernetes CSI for Horcrux storage |
-| Proxmox Offline Mirror | offline-mirror | not-applicable | 2 | Debian apt mirror tool; Gentoo equivalent is the portage binhost/autoupdate (/etc/horcrux/autoupdate.conf, horcrux update); not exercised here (update... |
+| Proxmox Offline Mirror | offline-mirror | not-applicable | 2 | Debian apt mirror tool; Gentoo equivalent is the portage binhost/autoupdate (/etc/horcrux/autoupdate.conf, horcrux host update); not exercised here (update... |
 | OpenTofu compatible provider use | opentofu | broken | 2 | Provider cannot be used with Terraform/OpenTofu |
 | ProxLB VM load balancer | proxlb | partial | 2 |  |
 | Backup job hook scripts and notification | vzdump-hooks | partial | 2 | No pre/post backup hook scripts per job; notification via webhooks/channels only |
@@ -488,12 +488,12 @@ Sorted by weight within each area.
 | pvenode: config, cert, task list, wakeonlan, startall/stopall, migrateall | PVE | partial | 4 | missing: task list, cert, wakeonlan, startall/stopall, migrateall, config |
 | pvecm | PVE | partial | 4 | create/join/qdevice/expected-votes missing in CLI (API has /api/cluster/create and /join) |
 | pvesm | PVE | partial | 4 | no status/scan/alloc/free/path, no volume list/move |
-| pveum | PVE | partial | 4 | no group/role create/api-token/realm/TFA CLI (horcrux role is the host security role, not RBAC) |
+| pveum | PVE | partial | 4 | no group/role create/api-token/realm/TFA CLI (horcrux secure role is the host security role, not RBAC) |
 | qm importovf / importdisk | PVE | partial | 4 | no CLI OVF/disk-image import |
 | pve-firewall CLI | PVE | missing | 3 | no CLI to status/compile/localnet |
 | pveam | PVE | missing | 3 | templates only via API/UI |
 | pveceph | PVE | partial | 3 | no pool/osd/mon/status in CLI (API /api/ceph/* has them) |
-| pvesr | PVE | broken | 3 | CLI model expects vm_id, API sends source_vm_id; repro: create any replication job then 'horcrux replication list' |
+| pvesr | PVE | broken | 3 | CLI model expects vm_id, API sends source_vm_id; repro: create any replication job then 'horcrux vm replication list' |
 | pveversion -v | PVE | works | 3 |  |
 | CLI output format options (text, json, json-pretty, yaml, table borders) across pve tools | PVE | partial | 2 | horcrux -o |
 | pvesubscription | PVE | not-applicable | 2 | no subscriptions in Horcrux |
@@ -780,7 +780,7 @@ Sorted by weight within each area.
 | List/search available TurnKey and system container templates (pveam available) | PVE | partial | 5 | no TurnKey (application appliance) templates; no server-side search parameter (client lists all 110 entries) |
 | Download container template to storage (pveam download, GUI Templates) | PVE | works | 5 | downloads always to the node-local template dir (no choice of storage) |
 | Edit host kernel command line (GRUB or systemd-boot, proxmox-boot-tool) and apply | PVE | missing | 4 | can't edit GRUB cmdline from UI/API/CLI (needs SSH + grub-mkconfig) |
-| Host config files (/etc/pve/*.cfg, storage.cfg, user.cfg, datacenter.cfg, corosync.conf...)  | PVE | partial | 4 | no human-editable per-feature cfg files (storage.cfg, user.cfg); /etc/horcrux/config.toml absent although 'horcrux config merge' and docs refer to it |
+| Host config files (/etc/pve/*.cfg, storage.cfg, user.cfg, datacenter.cfg, corosync.conf...)  | PVE | partial | 4 | no human-editable per-feature cfg files (storage.cfg, user.cfg); /etc/horcrux/config.toml absent although 'horcrux host config merge' and docs refer to it |
 | Resource mapping PCI devices (cluster-wide) | PVE | missing | 4 | no named cluster-wide PCI mappings (live migration/HA with passthrough is refused unless same device bound on target) |
 | Bulk migrate all guests | PVE | works | 4 | no on-demand 'migrate all' button on a node that stays up besides the maintenance plan; drain happens only on shutdown (or maintenance plan) |
 | Bulk start all guests on node | PVE | missing | 4 | No admin 'start all guests on node' action |
@@ -1275,7 +1275,7 @@ Sorted by weight within each area.
 
 | function | in | Horcrux | w | note |
 |---|---|---|---|---|
-| Package versions of all nodes of a remote and version drift within a cluster | PDM | missing | 3 | no version drift view across nodes (horcrux versions CLI is per node) |
+| Package versions of all nodes of a remote and version drift within a cluster | PDM | missing | 3 | no version drift view across nodes (horcrux host versions CLI is per node) |
 | Per-remote-node APT: refresh package DB, list updates, changelogs, history, repositories (PVE and PBS remotes) | PDM | missing | 3 | absent |
 | Refresh update summary of all remotes and cached per-remote update info | PDM | missing | 3 | absent |
 

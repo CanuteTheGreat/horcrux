@@ -4,54 +4,86 @@
 mod api;
 mod commands;
 mod config;
+mod errors;
+mod layout;
 mod output;
 
 use anyhow::Result;
+#[allow(unused_imports)]
+use clap::CommandFactory as _;
 use clap::Parser;
 use commands::Commands;
 
 #[derive(Parser)]
-#[command(author, about, long_about = None)]
+#[command(about = "Work with virtual machines, containers, storage and backups on a Horcrux server", long_about = None)]
+#[command(disable_help_subcommand = false)]
 #[command(version = commands::platform::version_line(), long_version = commands::platform::version_report())]
 #[command(propagate_version = true)]
 pub(crate) struct Cli {
-    /// API server address (HTTPS; plain http:// is redirected)
+    /// Server to talk to (default: this machine)
+    ///
+    /// The address of the Horcrux server, e.g. https://horcrux.example.com.
+    /// Plain http:// is redirected to HTTPS. Environment: HORCRUX_SERVER.
     #[arg(
         short,
         long,
         env = "HORCRUX_SERVER",
-        default_value = "https://localhost"
+        default_value = "https://localhost",
+        value_name = "URL",
+        hide_env = true,
+        hide_default_value = true
     )]
     server: String,
 
-    /// CA certificate (PEM) to verify the server with. Defaults to the
-    /// local node's CA (/etc/horcrux/ssl/ca.pem) when that file is readable.
-    #[arg(long, env = "HORCRUX_CA_CERT")]
+    /// CA certificate that proves the server (PEM file)
+    ///
+    /// Defaults to this node's own CA (/etc/horcrux/ssl/ca.pem) when that
+    /// file is readable. Environment: HORCRUX_CA_CERT.
+    #[arg(long, env = "HORCRUX_CA_CERT", value_name = "FILE", hide_env = true)]
     ca_cert: Option<std::path::PathBuf>,
 
-    /// Don't verify the server's TLS certificate. HORCRUX_INSECURE accepts
-    /// 1/0, true/false, yes/no, on/off.
+    /// Skip the certificate check (test machines only)
+    ///
+    /// Environment: HORCRUX_INSECURE, which accepts 1/0, true/false, yes/no,
+    /// on/off.
     #[arg(
         long,
         env = "HORCRUX_INSECURE",
+        hide_env = true,
         action = clap::ArgAction::SetTrue,
         value_parser = clap::builder::BoolishValueParser::new()
     )]
     insecure: bool,
 
-    /// API key (`hx_...`) of a service account: sent with every request, so
-    /// scripts and host jobs need no login. Create one with
-    /// `POST /api/users/<name>/api-keys`; see docs/SERVICE-ACCOUNTS.md.
-    #[arg(long, env = "HORCRUX_API_KEY", hide_env_values = true)]
+    /// Service-account key (hx_...) for scripts and jobs
+    ///
+    /// Sent with every request, so scripts and host jobs need no login. Create
+    /// one with `POST /api/users/<name>/api-keys`; see docs/SERVICE-ACCOUNTS.md.
+    /// Environment: HORCRUX_API_KEY. Prefer --api-key-file: a key on the
+    /// command line shows in the process list.
+    #[arg(
+        long,
+        env = "HORCRUX_API_KEY",
+        hide_env_values = true,
+        hide_env = true,
+        value_name = "KEY"
+    )]
     api_key: Option<String>,
 
-    /// Read the API key from this file (first line), so it stays out of the
-    /// process list and the environment.
-    #[arg(long, env = "HORCRUX_API_KEY_FILE")]
+    /// Read the service-account key from a file
+    ///
+    /// The first line of the file is the key, so it stays out of the process
+    /// list and the environment. Environment: HORCRUX_API_KEY_FILE.
+    #[arg(
+        long,
+        env = "HORCRUX_API_KEY_FILE",
+        value_name = "FILE",
+        hide_env = true
+    )]
     api_key_file: Option<std::path::PathBuf>,
 
-    /// Output format (table, json, yaml)
-    #[arg(short, long, default_value = "table")]
+    /// Result format: table, json or yaml
+    #[arg(short, long, default_value = "table", value_name = "FORMAT")]
     output: String,
 
     #[command(subcommand)]
@@ -59,8 +91,20 @@ pub(crate) struct Cli {
 }
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+async fn main() {
+    // What anyhow's own `main` result would print (`Error: ...`, exit 1), and
+    // then, for the failures a person can fix, what to do.
+    if let Err(e) = real_main().await {
+        eprintln!("Error: {e:?}");
+        if let Some(hint) = errors::explain(&format!("{e:#}")) {
+            eprintln!("\nWhat to do: {hint}");
+        }
+        std::process::exit(1);
+    }
+}
+
+async fn real_main() -> Result<()> {
+    let cli = layout::parse(std::env::args().collect());
 
     // Host-local commands (version, doctor, role, policy, netvm, measured, config, update,
     // updates): root on the node, no API and no login; each area decides in `local`.

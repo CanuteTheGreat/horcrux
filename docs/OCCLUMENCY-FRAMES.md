@@ -61,7 +61,7 @@ clipboard = "allow"
   click into the guest, never an answer.
 * Files: list, download and upload are each a request; an upload waits (the page sends no data) until the answer; a print job
   that the guest pushes needs an explicit `allow` (nobody is there to be asked).
-* The audit chain (`horcrux policy audit --verify`) gets one line per decision and per question; **never the content**.
+* The audit chain (`horcrux secure policy audit --verify`) gets one line per decision and per question; **never the content**.
 
 Not covered here: copying between two domains (OCCLUMENCY-POLICY.md, the vsock services).
 
@@ -74,7 +74,7 @@ What leaves a domain is that domain's data, so only the owner of the domain (the
 ## Existing installations
 
 Everything arrives with the normal update of `horcrux-api`; nothing needs a new image or a recreated guest. A host without
-domains is unchanged (no gate, no grey bar). The first domain turns the gate on. `horcrux role migrate` does not yet write a signed
+domains is unchanged (no gate, no grey bar). The first domain turns the gate on. `horcrux secure role migrate` does not yet write a signed
 domain record for an adopted guest (`domain::adopt` does not exist), so until it does the viewer reads the owner's choice of class and
 label from the migrate manifest (`/var/lib/horcrux/migrate/manifest.json`, root-only, read-only for the viewer) and draws that; a signed
 record, when there is one, wins. After `migrate back` the label is gone.

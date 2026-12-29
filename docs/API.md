@@ -1038,7 +1038,7 @@ N periods not already covered. Protected backups are always kept.
 ("ok"/"failed"), `last_error` and `next_run`. `schedule` is a 5-field cron
 expression in local time (`*/15 9-17 * * mon-fri`) or `hourly`, `daily`,
 `weekly`, `monthly`, `yearly`. The server's scheduler runs due jobs. Jobs can
-also be declared in a spec (`backup_jobs:` in `horcrux apply`, same fields,
+also be declared in a spec (`backup_jobs:` in `horcrux spec apply`, same fields,
 matched by `id`; see docs/design/declarative-config.md). After
 each run the job's retention is applied per guest and storage, and the result
 goes to the configured notification channels as `notify` says.

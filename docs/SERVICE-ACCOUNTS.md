@@ -76,7 +76,7 @@ first). Revoke everything for an account by disabling the user.
 | snapshots | `VM.Snapshot` |
 | backup jobs (`/api/backup-jobs`, declarative `backup_jobs`) | `Sys.Audit` to read, `Sys.Modify` (`/`) to change |
 | backup storages (`GET /api/backup-storages`, needed to resolve a job's target) | `Datastore.Audit` (`/storage`) |
-| `horcrux apply` (declarative config) | the privileges of every kind it changes |
+| `horcrux spec apply` (declarative config) | the privileges of every kind it changes |
 
 Administrators can mint a key for any user; other users can mint keys only for
 themselves, and nobody can mint one for an administrator without administrator

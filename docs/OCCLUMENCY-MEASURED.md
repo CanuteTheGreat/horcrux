@@ -1,7 +1,7 @@
 # Occlumency M7: measured boot, TPM-sealed unlock, attestation
 
-Package `sys-apps/horcrux-measured` (in the set `horcrux-occlumency`) + `horcrux measured ...` (crate `crates/horcrux-measured`, part of the normal
-`horcrux` package, so an ordinary update delivers it). **Nothing changes until the owner runs `horcrux measured seal enable`.**
+Package `sys-apps/horcrux-measured` (in the set `horcrux-occlumency`) + `horcrux secure measured ...` (crate `crates/horcrux-measured`, part of the normal
+`horcrux` package, so an ordinary update delivers it). **Nothing changes until the owner runs `horcrux secure measured seal enable`.**
 State: `/var/lib/horcrux/m7/measured/state.json` (`schema_version` 2; version 1 is read and upgraded; a newer one is refused, not guessed at) and
 `blobs/<generation>/key.{pub,priv}`, mode 0600 / dir 0700. Deliberately not under `/var/lib/horcrux/migrate`: `role migrate start` creates a ZFS dataset
 there, which fails on a non-empty directory.
@@ -44,14 +44,14 @@ What the product does now (`crates/horcrux-measured/src/{chain,predict,eventlog}
 
 1. Every boot, the unlock service records a fingerprint of the files under `EFI/` of the EFI partition.
 2. **Before the reboot** (the unlock service's stop action at shutdown, which also catches a manual `grub-install`; the kernel hook and the package's `pkg_postinst`
-   at once after an update; `horcrux measured prepare-reboot` by hand) the files are compared with the fingerprint. If they changed, the program reads this boot's event log,
+   at once after an update; `horcrux secure measured prepare-reboot` by hand) the files are compared with the fingerprint. If they changed, the program reads this boot's event log,
    checks that replaying it gives the live PCR 7, keeps the firmware configuration events as they are, and works out the values PCR 7 can have at the next boot:
    no shim (configuration only), and a shim carrying each SBAT level found in the new files. Each value gets a **short-lived second sealed copy** of the key.
 3. At the next boot the normal copy is tried first, then the prepared ones. The first good unlock seals the key to the new boot (a new generation) and **removes the prepared copies**.
 4. **A changed Secure Boot key still locks the vault.** The prepared copies contain the firmware configuration events of this boot; with other keys PCR 7 is another value and no copy opens.
    The protection is the same as before: PCR 7 accepts any boot chain the Secure Boot keys allow.
 5. When it cannot predict (no event log, a log that is not this boot's, the key no longer unseals, no copy could be made) it says so in plain words, before the reboot, and says where the recovery key is:
-   it was shown once at enrolment; `horcrux measured recovery-key` prints it again while the system runs (not after a reboot that locks the vault).
+   it was shown once at enrolment; `horcrux secure measured recovery-key` prints it again while the system runs (not after a reboot that locks the vault).
 
 Not covered, said plainly: the firmware's own authority events when Secure Boot is ON and the new loader is signed by a different certificate than the old one (the nested VM has no
 enrolled keys, so these events do not exist there; the program keeps the ones of this boot), a shim whose SBAT level is not written in its own file, and

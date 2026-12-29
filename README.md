@@ -231,8 +231,8 @@ curl --cacert horcrux-ca.pem -H "Authorization: Bearer $TOKEN" https://localhost
 horcrux vm list
 horcrux vm create --name myvm --memory 2048 --cpus 2 --disk 20
 horcrux vm start vm-100
-horcrux snapshot create vm-100 --name "before-upgrade" --include-memory
-horcrux clone create vm-100 --name clone1 --full --start
+horcrux vm snapshot create vm-100 --name "before-upgrade" --include-memory
+horcrux vm copy create vm-100 --name clone1 --full --start
 horcrux completions bash > /etc/bash_completion.d/horcrux
 ```
 
