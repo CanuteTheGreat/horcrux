@@ -196,6 +196,33 @@ class Runs(Base):
         self.m.root_zfs = conf.pop("zfs", lambda: None)
         return self.m.do_run(self.conf(**conf), "test", runner=self.fake_sh)
 
+    def test_a_failed_compile_is_replaced_by_its_binary_and_the_world_runs_again(self):
+        """run 67582: x11-wm/mutter-50.6 was rebuilt only because libinput changed its subslot, compiled on a stripped image and failed; everything after it was skipped"""
+        self.m.root_zfs = lambda: None
+        worlds = []
+        base = self.fake_sh
+
+        def sh(argv, log=None, timeout=None, env=None, full=False, stall=None):
+            a = [x for x in argv if x not in ("nice", "-n", "19", "ionice", "-c", "3")]
+            if a[:1] == ["emerge"] and "@world" in a and "--pretend" not in a:
+                worlds.append(1)
+                if len(worlds) == 1:
+                    base(argv, log, timeout, env, full, stall)
+                    return 1, [">>> Failed to emerge x11-wm/mutter-50.6, Log file:", " * ERROR: x11-wm/mutter-50.6::gentoo failed (compile phase):"]
+            if "--usepkgonly" in a:
+                self.binary_env = env
+            return base(argv, log, timeout, env, full, stall)
+        st = self.m.do_run(self.conf(SYNC="no", DEPCLEAN="no", PRESERVED_REBUILD="no", ETC_UPDATE="off"), "test", runner=sh)
+        retry = [c for c in self.calls if "--usepkgonly" in c]
+        self.assertEqual(len(retry), 1); self.assertIn("=x11-wm/mutter-50.6", retry[0])
+        self.assertNotIn("usepkg-exclude", self.binary_env["EMERGE_DEFAULT_OPTS"])
+        self.assertEqual(len(worlds), 2)
+        self.assertEqual(st["result"], "ok", st)
+        self.assertIn("x11-wm/mutter-50.6", st["steps"]["recovered_builds"])
+
+    def test_failed_builds_parses_the_emerge_line(self):
+        self.assertEqual(self.m.failed_builds([">>> Failed to emerge dev-libs/a-1-r2, Log file:", "x", ">>> Failed to emerge dev-libs/a-1-r2, Log file:"]), ["=dev-libs/a-1-r2"])
+
     def test_marker_is_up_during_the_run_and_a_library_gap_is_repaired_and_recorded(self):
         """2026-12-27: qemu-img lost libnghttp3.so.9 for minutes during the background update: the run tells horcrux-api (marker file) and checks
         every program's libraries after the configuration step and after the world update; a gap is repaired at once"""

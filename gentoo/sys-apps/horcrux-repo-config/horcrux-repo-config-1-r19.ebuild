@@ -33,7 +33,7 @@ src_install() {
 	newins "${FILESDIR}/horcrux-roles.mask" horcrux-roles
 	# Mutter's ScreenCast frame limiter capped every monitor stream at 30-40 fps on a 60 Hz display (remote desktop, screen
 	# sharing): backport of the upstream fix (mutter >= 51.2). Portage applies it to every source build of x11-wm/mutter;
-	# binary packages ignore it, so images and `make.conf` carry --usepkg-exclude=x11-wm/mutter. Drop it once mutter >= 51.2 is stable.
+	# binary packages ignore it, so the binhost builds mutter with this directory too (gentoo-binhost scripts/repo-config-patches.py).
 	insinto /etc/portage/patches/x11-wm/mutter
 	newins "${FILESDIR}/mutter-screencast-nearest-interval.patch" 0001-screencast-round-to-nearest-interval.patch
 }
@@ -63,9 +63,12 @@ pkg_postinst() {
 		fi
 		rm -f "${dc}/live.conf" && elog "removed the live-ISO dracut config ${dc}/live.conf (dmsquash-live); the next kernel update builds a normal initramfs"
 	fi
-	if has_version "<x11-wm/mutter-51.2"; then
-		elog "The Mutter ScreenCast frame-limiter patch is installed. It takes effect when x11-wm/mutter is next built from source:"
-		elog "  emerge -1 --usepkg-exclude=x11-wm/mutter x11-wm/mutter   (then log out and back in)"
+	# x11-wm/mutter was excluded from binary packages so that the ScreenCast patch above applied. The desktop images strip /usr/include, so every rebuild of mutter
+	# that a library subslot bump forces (libinput, harfbuzz ...) failed there, half way through the update (run 67582). The binhost's mutter carries the same patch:
+	# the exclude goes (takes effect from the next emerge; the one that installs this package still reads the old make.conf).
+	local mc=${EROOT}/etc/portage/make.conf
+	if [[ -f ${mc} ]] && grep -q -- '--usepkg-exclude=x11-wm/mutter' "${mc}"; then
+		sed -i -E 's# ?--usepkg-exclude=x11-wm/mutter( |")#\1#g' "${mc}" && elog "make.conf: x11-wm/mutter is no longer built from source; the binhost's build has the ScreenCast patch"
 	fi
 	if [[ -d ${EROOT}/var/db/repos/horcrux && ! -d ${EROOT}/var/db/repos/horcrux/.git ]]; then
 		ewarn "${EROOT}/var/db/repos/horcrux is a frozen copy from the installer, not a git checkout. Portage refuses to clone into it:"

@@ -3,6 +3,7 @@ sys-apps/horcrux-repo-config (installed machines), applied to source builds only
 
 Reads the Horcrux repo tree; skipped in the vendored copy of common/ in Patronus.
 """
+import glob
 import os
 import re
 import unittest
@@ -38,9 +39,13 @@ class MutterPatch(unittest.TestCase):
         self.assertIn("mutter-screencast-nearest-interval.patch", text)
         self.assertEqual(len(ebs), 1, "only the newest repo-config revision stays: %s" % ebs)
 
-    def test_binary_mutter_is_excluded_everywhere_the_patch_matters(self):
+    def test_mutter_is_not_excluded_from_binaries_and_the_postinst_removes_the_old_exclude(self):
+        """the desktop images strip /usr/include: a forced rebuild of mutter (subslot bump) can only fail (run 67582). The binhost builds mutter with the same patch."""
         mk = open(os.path.join(LIVE, "common", "portage", "make.conf")).read()
-        self.assertRegex(mk, r"EMERGE_DEFAULT_OPTS=.*--usepkg-exclude=x11-wm/mutter")
+        self.assertNotRegex(mk, r"EMERGE_DEFAULT_OPTS=.*--usepkg-exclude=x11-wm/mutter")
+        text = open(ebs[-1] if (ebs := sorted(glob.glob(os.path.join(PKG_DIR, "*.ebuild")))) else "").read()
+        self.assertIn("--usepkg-exclude=x11-wm/mutter", text)       # the sed that removes it from an installed machine's make.conf
+        self.assertIn("sed -i -E", text)
 
     def test_image_build_fails_when_the_patch_is_not_applied(self):
         d = open(os.path.join(LIVE, "project", "variants", "gnome-light", "Dockerfile")).read()

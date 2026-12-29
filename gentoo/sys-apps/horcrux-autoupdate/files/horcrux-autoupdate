@@ -379,6 +379,38 @@ def world_args(conf):
     return emerge_opts(conf) + resolve_opts(conf) + ["--keep-going", "@world"]
 
 
+FAILED_BUILD_RE = re.compile(r">>> Failed to emerge (\S+?),")
+
+
+def failed_builds(lines):
+    """`=cat/pn-ver` of every package whose build failed in an emerge run (">>> Failed to emerge x11-wm/mutter-50.6, Log file:")"""
+    return list(dict.fromkeys("=" + m.group(1) for ln in lines for m in [FAILED_BUILD_RE.search(ln)] if m))
+
+
+def recover_failed_builds(conf, log, runner, lines):
+    """A package that failed to COMPILE must not leave the update half done: the packages that depend on it were skipped, and the installed copy of it is
+    linked against libraries this very run replaced (run 67582: x11-wm/mutter-50.6 rebuilt only because libinput/harfbuzz changed their subslot, compiled
+    on a stripped image without /usr/include and failed: GNOME could not start afterwards). Take the ready-made package instead, whatever
+    EMERGE_DEFAULT_OPTS says (--usepkg-exclude entries of an older image are the reason it was compiled), then run the world again once for what was
+    skipped. Returns (rc of the final world pass or None when nothing was retried, note)."""
+    failed = failed_builds(lines)
+    if not failed:
+        return None, ""
+    env = dict(os.environ, EMERGE_DEFAULT_OPTS="--binpkg-respect-use=y")
+    got, missing = [], []
+    for a in failed:
+        rc, _ = runner(prio(["emerge", "--ask=n", "--color=n", "--nospinner", "--quiet-build=y", "--getbinpkg", "--usepkgonly", "--oneshot", a]), log, env=env)
+        (got if rc == 0 else missing).append(a[1:])
+    note = ("compile failed, installed from the binary package instead: " + " ".join(got)) if got else ""
+    if missing:
+        note += ("; " if note else "") + "compile failed and no binary package exists: " + " ".join(missing)
+    if not got:
+        return None, note
+    log.write("horcrux-autoupdate: " + note + "; running the world update again for what was skipped\n")
+    rc, _ = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
+    return rc, note
+
+
 # The packages that carry the Portage configuration the world resolution depends on (masks, USE, keywords of the Horcrux roles, the hooks).
 # A system installed from an old image can fail to resolve @world (slot conflict, REQUIRED_USE) only because its copy of that configuration is
 # old, and the package that would fix it cannot be installed while the world does not resolve. Updating just these first breaks the knot.
@@ -1404,7 +1436,14 @@ def _do_run(conf, reason="manual", runner=None):
             if not lc_ok or "repaired" in lc:
                 st["steps"]["libcheck"] = lc
             off = size_of(EMERGE_LOG)
-            rc, tail = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60))
+            rc, tail = runner(prio(["emerge"] + world_args(conf)), log, stall=int(float(conf["STALL_MINUTES"]) * 60), full=True)
+            if rc != 0:
+                rc2, note = recover_failed_builds(conf, log, runner, tail)
+                if note:
+                    st["steps"]["recovered_builds"] = note
+                if rc2 is not None:
+                    rc = rc2
+                tail = tail[-25:]
             st["steps"]["update"] = rc
             lc_ok, lc = libcheck(log, runner, "the world update")
             if not lc_ok or "repaired" in lc:
