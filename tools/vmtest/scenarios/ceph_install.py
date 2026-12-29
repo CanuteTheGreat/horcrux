@@ -62,7 +62,7 @@ def define(args):
         answers, key = make_answers("horcrux")
         keys[name] = key
         nodes.append(NodeSpec(name=name, mem=mem + (1024 if i == 1 else 0), cpus=2, iso=isos[inits[i - 1]], iso_media="usb", firmware="uefi",
-                              disks=[Disk("24G"), Disk("12G")], extra_drives=[(answers, "usb")],
+                              disks=[Disk("34G"), Disk("12G")], extra_drives=[(answers, "usb")],
                               nics=[Nic("user", forwards={"ssh": 22, "web": 8006, "web443": 443}), Nic("ceph", mac=f"52:54:00:0c:00:0{i}", speed=10000, duplex="full")],
                               ssh_key=key, console="none", boot_timeout=600, cpu="host"))
 
