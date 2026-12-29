@@ -254,7 +254,10 @@ fn sql(h: &Host, q: &str) {
         let mut c = SqliteConnection::connect(&format!("sqlite://{}", h.db.display()))
             .await
             .unwrap();
-        sqlx::query(q).execute(&mut c).await.unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(q))
+            .execute(&mut c)
+            .await
+            .unwrap();
     })
 }
 

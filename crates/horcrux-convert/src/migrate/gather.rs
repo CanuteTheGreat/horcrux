@@ -340,7 +340,7 @@ impl super::db::Db for SqliteDb {
         );
         blocking(move || async move {
             let mut c = self.conn(true).await?;
-            sqlx::query(&q)
+            sqlx::query(sqlx::AssertSqlSafe(q.to_string()))
                 .execute(&mut c)
                 .await
                 .map_err(|e| format!("snapshot: {e}"))?;

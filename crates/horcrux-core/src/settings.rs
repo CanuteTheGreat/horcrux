@@ -662,10 +662,13 @@ mod tests {
         let s = SettingsStore::new(dir.path());
         s.load(db.pool(), &cfg()).await.unwrap();
         let copy = dir.path().join("restore.db");
-        sqlx::query(&format!("VACUUM INTO '{}'", copy.display()))
-            .execute(db.pool())
-            .await
-            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "VACUUM INTO '{}'",
+            copy.display()
+        )))
+        .execute(db.pool())
+        .await
+        .unwrap();
         let scratch = SqlitePool::connect(&format!("sqlite:{}", copy.display()))
             .await
             .unwrap();
