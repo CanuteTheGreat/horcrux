@@ -3803,7 +3803,7 @@ async fn pull_image(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(PullImageResponse { lines }))
 }
 
@@ -3823,7 +3823,7 @@ async fn inspect_image(
         }
         _ => state.image_manager.docker.inspect_image(&id).await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(value))
 }
 
@@ -3843,7 +3843,7 @@ async fn remove_image(
         }
         _ => state.image_manager.docker.remove_image(&id, true).await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3882,7 +3882,7 @@ async fn tag_image(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3901,7 +3901,7 @@ async fn list_volumes(
         }
         _ => state.volume_manager.docker.list_volumes().await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(volumes))
 }
 
@@ -3940,7 +3940,7 @@ async fn create_container_volume(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(v))
 }
 
@@ -3960,7 +3960,7 @@ async fn inspect_volume(
         }
         _ => state.volume_manager.docker.inspect_volume(&name).await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(value))
 }
 
@@ -3980,7 +3980,7 @@ async fn remove_volume(
         }
         _ => state.volume_manager.docker.remove_volume(&name, true).await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -3999,7 +3999,7 @@ async fn list_container_networks(
         }
         _ => state.container_network_manager.docker.list_networks().await,
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(nets))
 }
 
@@ -4038,7 +4038,7 @@ async fn create_container_network(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(id))
 }
 
@@ -4068,7 +4068,7 @@ async fn inspect_container_network(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(Json(value))
 }
 
@@ -4098,7 +4098,7 @@ async fn remove_container_network(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4138,7 +4138,7 @@ async fn connect_container_network(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -4168,7 +4168,7 @@ async fn disconnect_container_network(
                 .await
         }
     }
-    .map_err(ApiError::from)?;
+    .map_err(crate::api::unavailable::engine_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

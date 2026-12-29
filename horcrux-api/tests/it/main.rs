@@ -23,6 +23,7 @@ mod backup_tests;
 mod cluster_tests;
 mod console_right_tests;
 mod console_tests;
+mod container_engine_errors_tests;
 mod declarative_e2e;
 mod depth_restart_crash;
 mod depth_upgrade;

@@ -20,6 +20,89 @@ fn docker_socket_present() -> bool {
     }
 }
 
+/// An error of the container engine as an API answer: when the engine says the image, container,
+/// network or volume does not exist (Docker's own 404, Podman's "no such ..."), that is a 404 with
+/// a sentence saying what to do, not an internal error; anything else keeps its usual mapping.
+pub fn engine_error(e: horcrux_common::Error) -> ApiError {
+    if let horcrux_common::Error::System(m) = &e {
+        if let Some(sentence) = engine_not_found(m) {
+            return ApiError::NotFound(sentence);
+        }
+    }
+    ApiError::from(e)
+}
+
+/// The sentence for an engine message that means "it does not exist", if it does.
+pub fn engine_not_found(msg: &str) -> Option<String> {
+    let l = msg.to_lowercase();
+    let named =
+        |w: &str| l.contains(&format!("no such {w}")) || (l.contains(w) && l.contains("not found"));
+    let what = if l.contains("pull access denied")
+        || l.contains("manifest unknown")
+        || l.contains("repository does not exist")
+        || l.contains("name unknown")
+    {
+        return Some(
+            "The image to pull does not exist or is private. Check the name and tag (for example nginx:1.27), or log in to the registry first."
+                .into(),
+        );
+    } else if named("image") || l.contains("unknown image") || l.contains("image not known") {
+        "image"
+    } else if named("network") {
+        "network"
+    } else if named("volume") {
+        "volume"
+    } else if named("container") {
+        "container"
+    } else {
+        return None;
+    };
+    Some(format!(
+        "The container engine has no such {what}. Reload the list to see what exists, then pick one of those. (Engine said: {})",
+        msg.trim()
+    ))
+}
+
+#[cfg(test)]
+mod engine_error_tests {
+    use super::*;
+
+    #[test]
+    fn the_engines_not_found_answers_become_404_sentences() {
+        for (m, word) in [
+            (
+                "docker inspect: Docker responded with status code 404: No such image: rbac-probe",
+                "image",
+            ),
+            (
+                "docker network inspect: Error response from daemon: network rbac-probe not found",
+                "network",
+            ),
+            (
+                "docker: Error response from daemon: get rbac-probe: no such volume",
+                "volume",
+            ),
+            ("Error: rbac-probe: image not known", "image"),
+        ] {
+            let s = engine_not_found(m).unwrap_or_else(|| panic!("not recognised: {m}"));
+            assert!(s.contains(word), "{s}");
+        }
+        let pull = engine_not_found("docker pull: Docker responded with status code 404: pull access denied for rbac-probe, repository does not exist").unwrap();
+        assert!(pull.contains("image to pull"), "{pull}");
+        assert!(
+            engine_not_found("docker rmi: permission denied on /var/run/docker.sock").is_none()
+        );
+        assert!(matches!(
+            engine_error(horcrux_common::Error::System("No such image: x".into())),
+            ApiError::NotFound(_)
+        ));
+        assert!(matches!(
+            engine_error(horcrux_common::Error::System("disk full".into())),
+            ApiError::Internal(_)
+        ));
+    }
+}
+
 /// Why `runtime` (`docker` / `podman`) cannot be used on this node, if it cannot.
 pub fn container_engine(runtime: &str) -> Result<(), ApiError> {
     engine_check(
