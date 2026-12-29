@@ -303,6 +303,14 @@ jobs:
         run: python3 positioning/gen.py check
       - name: The Page.goto retry for net::ERR_NETWORK_CHANGED is identical in every browser test that starts a VM
         run: python3 horcrux-api/tests/hx_goto_check.py
+      - name: The site builds and its claims pass the audit gate (site/check.py: run 67048 failed only at deploy, after landing)
+        run: |
+          set -e
+          apt-get update -qq
+          apt-get install -y -qq python3-markdown gnupg jq rsync
+          python3 site/build.py
+          python3 site/check.py
+          python3 ci/ux-qa/check_site_claims.py site/dist
       - run: python3 ci/ux-qa/check_ascii_icons.py
       - run: python3 ci/ux-qa/check_owner_findings.py
       - name: "Shared map component (ui-kit/map: budget, scoped classes, layout + Mermaid tests)"
