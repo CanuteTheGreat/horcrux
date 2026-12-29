@@ -11,8 +11,9 @@
 //!
 //! A VM that cannot run unprivileged (`scan` blockers: a Ceph keyring, a 9p share, a vhost-net...) is refused with `needs_root`:
 //! the helper has no root fallback, the unprivileged API reports the reason.
-use super::{Ctx, OpError, OpResult};
+use super::{own, Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
+use crate::policy::DiskOwnerMode;
 use crate::proto::{AbsPath, Access, VmId};
 use horcrux_isolate as iso;
 use std::collections::BTreeSet;
@@ -119,6 +120,16 @@ fn listed_binary(ctx: &Ctx, binary: &Path) -> Option<PathBuf> {
 
 /// The whole command-line check (see the module comment). `Ok(needs)` is what `scan` found, for the grants.
 fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso::Needs, OpError> {
+    verify_claims(ctx, vm, binary, args).map(|(n, _)| n)
+}
+
+/// `verify`, and the disks this start would make the VM's own (no owner record yet, policy `claim`).
+fn verify_claims(
+    ctx: &Ctx,
+    vm: &VmId,
+    binary: &AbsPath,
+    args: &[String],
+) -> Result<(iso::Needs, Vec<PathBuf>), OpError> {
     if listed_binary(ctx, binary.as_path()).is_none() {
         return Err(OpError::refused(format!(
             "{} is not a QEMU binary the policy lists",
@@ -152,6 +163,7 @@ fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso
         .collect();
     let held_by_other = |p: &Path| others.contains(p);
     let mut known: BTreeSet<String> = BTreeSet::new();
+    let mut disks: Vec<PathBuf> = Vec::new();
     for (p, a) in &needs.files {
         let want = if *a == iso::Access::Rw {
             Want::Rw
@@ -176,6 +188,9 @@ fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso
             )));
         }
         known.insert(p.to_string_lossy().into());
+        if want == Want::Rw && !socket_path(p) {
+            disks.push(p.clone());
+        }
     }
     for (p, a) in &needs.devices {
         let want = if *a == iso::Access::Rw {
@@ -185,6 +200,29 @@ fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso
         };
         paths::check(&ctx.policy, p, Kind::File, want).map_err(OpError::refused)?;
         known.insert(p.to_string_lossy().into());
+        if want == Want::Rw {
+            disks.push(p.clone());
+        }
+    }
+    let mut claims = Vec::new();
+    for d in &disks {
+        match own::owner_of(ctx, d) {
+            Some(o) if o == vm.as_str() => {}
+            Some(o) => {
+                return Err(OpError::refused(format!(
+                    "{} was made for VM {o}, not for {}: the helper does not start a VM on another VM's disk",
+                    d.display(),
+                    vm.as_str()
+                )))
+            }
+            None if ctx.policy.disk_owner == DiskOwnerMode::Require => {
+                return Err(OpError::refused(format!(
+                    "{} has no owner record (policy disk_owner = \"require\": disks are made for their VM through the helper)",
+                    d.display()
+                )))
+            }
+            None => claims.push(d.clone()),
+        }
     }
     for p in &needs.chains {
         paths::check(&ctx.policy, p, Kind::File, Want::Ro).map_err(OpError::refused)?;
@@ -235,7 +273,13 @@ fn verify(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> Result<iso
             )));
         }
     }
-    Ok(needs)
+    Ok((needs, claims))
+}
+
+fn socket_path(p: &Path) -> bool {
+    std::fs::symlink_metadata(p)
+        .map(|m| std::os::unix::fs::FileTypeExt::is_socket(&m.file_type()))
+        .unwrap_or(false)
 }
 
 /// The command-line check on its own (fuzz entry point): `true` = the helper would go on to grant and start.
@@ -252,8 +296,9 @@ fn api_owner(ctx: &Ctx) -> Option<(u32, u32)> {
 }
 
 pub fn launch(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> OpResult {
+    let mut claims = Vec::new();
     if ctx.enforce {
-        verify(ctx, vm, binary, args)?;
+        claims = verify_claims(ctx, vm, binary, args)?.1;
     }
     // the sockets and files below are made by `prepare`; QEMU's runtime files go to this VM's names only
     let prep = iso::prepare_as(vm.as_str(), args, api_owner(ctx)).map_err(|e| {
@@ -281,7 +326,13 @@ pub fn launch(ctx: &Ctx, vm: &VmId, binary: &AbsPath, args: &[String]) -> OpResu
         binary.as_str().to_string()
     };
     match spawn(ctx, vm, &exe, &prep) {
-        Ok(()) => Ok(serde_json::json!({"uid": prep.account.uid, "gid": prep.account.gid})),
+        Ok(()) => {
+            // the disks nobody had claimed are this VM's from now on
+            for d in &claims {
+                let _ = own::record_owner(ctx, d, vm.as_str());
+            }
+            Ok(serde_json::json!({"uid": prep.account.uid, "gid": prep.account.gid}))
+        }
         Err(e) => {
             undo(ctx, vm);
             Err(OpError::failed(e))
@@ -476,6 +527,26 @@ pub fn forget(ctx: &Ctx, vm: &VmId) -> OpResult {
         return Err(OpError::refused("the VM is running"));
     }
     iso::forget(vm.as_str());
+    // a VM that is gone for good frees the disks that were made for it
+    own::forget_all_of(ctx, vm.as_str());
+    Ok(serde_json::Value::Null)
+}
+
+/// Give a disk up: the owner record goes, the next VM to start on it claims it. Refused while the owner VM runs.
+pub fn disk_owner_release(ctx: &Ctx, path: &AbsPath) -> OpResult {
+    let p = Path::new(path.as_str());
+    crate::paths::plain(p).map_err(OpError::refused)?;
+    if ctx.enforce {
+        if let Some(o) = own::owner_of(ctx, p) {
+            if own::vm_is_running(&o) {
+                return Err(OpError::refused(format!(
+                    "{} belongs to VM {o}, which is running",
+                    path.as_str()
+                )));
+            }
+        }
+    }
+    own::forget_owner(ctx, p);
     Ok(serde_json::Value::Null)
 }
 
@@ -760,5 +831,59 @@ mod tests {
         .err()
         .unwrap();
         assert_eq!(e.code, crate::proto::Code::Refused);
+    }
+
+    fn owner_ctx(r: &Path, mode: DiskOwnerMode) -> Ctx {
+        let mut c = ctx(r);
+        c.policy.sidecar_dir = r.join("sidecars");
+        c.policy.disk_owner = mode;
+        c
+    }
+
+    #[test]
+    fn a_disk_made_for_one_vm_is_not_started_by_another() {
+        let (_d, r) = lab();
+        let c = owner_ctx(&r, DiskOwnerMode::Claim);
+        let disk = r.join("vms/a.qcow2");
+        own::record_owner(&c, &disk, "vm-7").unwrap();
+        // vm-1 asks for vm-7's disk
+        let e = verify_claims(&c, &vmid("vm-1"), &bin(), &good(&r)).expect_err("refused");
+        assert!(e.msg.contains("made for VM vm-7"), "{}", e.msg);
+        // the VM it was made for may (its own runtime file names are vm-1's)
+        own::record_owner(&c, &disk, "vm-1").unwrap();
+        let claims = match verify_claims(&c, &vmid("vm-1"), &bin(), &good(&r)) {
+            Ok((_, claims)) => claims,
+            Err(e) => panic!("refused: {}", e.msg),
+        };
+        assert!(claims.is_empty());
+    }
+
+    #[test]
+    fn an_unrecorded_disk_is_claimed_or_refused_by_policy() {
+        let (_d, r) = lab();
+        let disk = r.join("vms/a.qcow2");
+        let c = owner_ctx(&r, DiskOwnerMode::Claim);
+        let (_, claims) = verify_claims(&c, &vmid("vm-1"), &bin(), &good(&r)).expect("accepted");
+        assert_eq!(claims, vec![disk.clone()]);
+        let c = owner_ctx(&r, DiskOwnerMode::Require);
+        let e = verify_claims(&c, &vmid("vm-1"), &bin(), &good(&r)).expect_err("refused");
+        assert!(e.msg.contains("no owner record"), "{}", e.msg);
+        // the ISO (read-only) and the VM's own sockets never need an owner
+        own::record_owner(&c, &disk, "vm-1").unwrap();
+        assert!(verify_claims(&c, &vmid("vm-1"), &bin(), &good(&r)).is_ok());
+    }
+
+    #[test]
+    fn release_and_forget_free_a_disk() {
+        let (_d, r) = lab();
+        let c = owner_ctx(&r, DiskOwnerMode::Claim);
+        let disk = r.join("vms/a.qcow2");
+        let p = AbsPath::new(disk.to_str().unwrap()).unwrap();
+        own::record_owner(&c, &disk, "vm-7").unwrap();
+        disk_owner_release(&c, &p).expect("released");
+        assert!(own::owner_of(&c, &disk).is_none());
+        own::record_owner(&c, &disk, "vm-7").unwrap();
+        forget(&c, &vmid("vm-7")).expect("forgotten");
+        assert!(own::owner_of(&c, &disk).is_none());
     }
 }
