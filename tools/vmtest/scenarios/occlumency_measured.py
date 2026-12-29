@@ -236,7 +236,7 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
         # ---------------------------------------------------------------- 5. a plain reboot
         m.phase("reboot: opens by itself")
         reboot()
-        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -u horcrux-measured-unlock --no-pager 2>/dev/null | tail -8", 60)[1])
+        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -b -u horcrux-measured-unlock --no-pager 2>&1 | tail -8; systemctl status horcrux-measured-unlock --no-pager 2>&1 | tail -12; findmnt -n /var/lib/horcrux/occlumency/vault; zfs get -H -o value keystatus,mounted rpool/horcrux-vault; cat /proc/self/mountinfo | grep -c vault", 60)[1])
         m.check("vault-data-intact-after-reboot", sig_vault() == sig0, str(sig_vault()))
         pcr_boot2 = pcrs()
         m.note("pcrs-after-plain-reboot", True, f"moved vs sealing boot: {moved(pcr_seal, pcr_boot2)}")
