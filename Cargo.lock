@@ -3126,6 +3126,7 @@ dependencies = [
  "horcrux-convert",
  "horcrux-core",
  "horcrux-guest-proto",
+ "horcrux-helper",
  "horcrux-k8s",
  "horcrux-measured",
  "horcrux-monitoring",
@@ -3647,6 +3648,7 @@ version = "0.2.0-dev"
 dependencies = [
  "hex",
  "hmac 0.12.1",
+ "horcrux-helper",
  "libc",
  "serde",
  "serde_json",
