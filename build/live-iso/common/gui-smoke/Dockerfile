@@ -17,7 +17,7 @@ COPY common/portage/ /etc/portage/
 RUN case "${ARCH}" in x86_64) A=amd64;; aarch64) A=arm64;; esac; \
     curl -fsSL --retry 3 https://binhost.errant.solutions/ctg-binhost-setup.sh | sh -s -- --arch "$A" --init "${INIT}"
 COPY project/portage/ /etc/portage/
-COPY common/portage-local/ /var/db/repos/live-local/
+COPY --chmod=a+rX common/portage-local/ /var/db/repos/live-local/
 COPY common/portage-gui/package.use /etc/portage/package.use/gui
 COPY common/packages-gui.txt /tmp/packages-gui.txt
 COPY common/pkglist.sh /usr/local/sbin/live-pkglist
