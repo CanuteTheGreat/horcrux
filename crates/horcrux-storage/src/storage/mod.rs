@@ -641,10 +641,11 @@ impl StorageManager {
     pub async fn get_pool(&self, id: &str) -> Result<StoragePool> {
         self.refresh_pools(Some(id)).await;
         let pools = self.pools.read().await;
-        pools
-            .get(id)
-            .cloned()
-            .ok_or_else(|| horcrux_common::Error::System(format!("Storage pool {} not found", id)))
+        pools.get(id).cloned().ok_or_else(|| {
+            horcrux_common::Error::NotFound(format!(
+                "There is no storage pool {id}. Reload the list and pick one that exists."
+            ))
+        })
     }
 
     /// Add a storage pool
@@ -793,9 +794,8 @@ impl StorageManager {
         let mut pools = self.pools.write().await;
 
         if !pools.contains_key(id) {
-            return Err(horcrux_common::Error::System(format!(
-                "Storage pool {} not found",
-                id
+            return Err(horcrux_common::Error::NotFound(format!(
+                "There is no storage pool {id}. Reload the list and pick one that exists."
             )));
         }
         config_store::delete_opt(&self.store, kinds::STORAGE_POOL, id).await?;
@@ -1276,7 +1276,7 @@ impl StorageManager {
         check_names(&[volume_name, snapshot_name])?;
         let pools = self.pools.read().await;
         let pool = pools.get(pool_id).ok_or_else(|| {
-            horcrux_common::Error::System(format!("Storage pool {} not found", pool_id))
+            horcrux_common::Error::NotFound(format!("Storage pool {} not found", pool_id))
         })?;
 
         match pool.storage_type {
@@ -1401,7 +1401,7 @@ impl StorageManager {
         check_names(&[volume_name, snapshot_name])?;
         let pools = self.pools.read().await;
         let pool = pools.get(pool_id).ok_or_else(|| {
-            horcrux_common::Error::System(format!("Storage pool {} not found", pool_id))
+            horcrux_common::Error::NotFound(format!("Storage pool {} not found", pool_id))
         })?;
 
         match pool.storage_type {

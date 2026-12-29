@@ -955,6 +955,7 @@ async fn create(
         .filter(|a| !a.is_empty());
     b.ports.retain(|p| !p.trim().is_empty());
     validate(&b).map_err(ApiError::BadRequest)?;
+    crate::api::unavailable::tool("ip", "sys-apps/iproute2")?;
     if std::path::Path::new("/sys/class/net")
         .join(&b.name)
         .exists()

@@ -787,7 +787,7 @@ async fn clear(
             .open(&f)
             .map(|_| format!("{} truncated", f.display()))
             .map_err(|e| format!("{}: {e}", f.display())),
-        None => Err("no system log source".into()),
+        None => return Err(crate::api::unavailable::no_log_source("")),
     };
     tasks::record_done("log-clear", "system-logs", &who, &r);
     r.map_err(ApiError::Internal)?;

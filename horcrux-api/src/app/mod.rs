@@ -2302,7 +2302,7 @@ async fn cancel_clone_job(
         .clone_job_manager
         .request_cancellation(&job_id)
         .await
-        .map_err(|e| ApiError::Internal(format!("Failed to cancel clone job: {}", e)))?;
+        .map_err(ApiError::from)?;
 
     Ok(Json(serde_json::json!({
         "status": "cancellation_requested",
@@ -3348,8 +3348,8 @@ fn parse_firewall_scope(scope: &str) -> Result<FirewallScope, ApiError> {
     } else if let Some(container_id) = scope.strip_prefix("container-") {
         Ok(FirewallScope::Container(container_id.to_string()))
     } else {
-        Err(ApiError::Internal(format!(
-            "Invalid firewall scope: {}",
+        Err(ApiError::BadRequest(format!(
+            "Invalid firewall scope '{}'. Use datacenter, node-<name>, vm-<id> or container-<id>.",
             scope
         )))
     }
@@ -3782,6 +3782,10 @@ async fn pull_image(
     State(state): State<Arc<AppState>>,
     Json(req): Json<PullImageRequest>,
 ) -> Result<Json<PullImageResponse>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let mut lines = Vec::new();
     match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
@@ -3809,6 +3813,10 @@ async fn inspect_image(
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let value = match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state.image_manager.podman.inspect_image(&id).await
@@ -3825,6 +3833,10 @@ async fn remove_image(
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state.image_manager.podman.remove_image(&id, true).await
@@ -3850,6 +3862,10 @@ async fn tag_image(
     Path(id): Path<String>,
     Json(req): Json<TagImageRequest>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -3904,6 +3920,10 @@ async fn create_container_volume(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateContainerVolumeRequest>,
 ) -> Result<Json<container::volume::VolumeInfo>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let v = match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -3930,6 +3950,10 @@ async fn inspect_volume(
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let value = match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state.volume_manager.podman.inspect_volume(&name).await
@@ -3946,6 +3970,10 @@ async fn remove_volume(
     Path(name): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state.volume_manager.podman.remove_volume(&name, true).await
@@ -3990,6 +4018,10 @@ async fn create_container_network(
     State(state): State<Arc<AppState>>,
     Json(req): Json<CreateContainerNetworkRequest>,
 ) -> Result<Json<String>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let id = match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -4016,6 +4048,10 @@ async fn inspect_container_network(
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     let value = match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -4042,6 +4078,10 @@ async fn remove_container_network(
     Path(id): Path<String>,
     axum::extract::Query(q): axum::extract::Query<RuntimeQuery>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&q.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&q.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -4078,6 +4118,10 @@ async fn connect_container_network(
     Path(id): Path<String>,
     Json(req): Json<NetworkContainerRequest>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -4104,6 +4148,10 @@ async fn disconnect_container_network(
     Path(id): Path<String>,
     Json(req): Json<NetworkContainerRequest>,
 ) -> Result<StatusCode, ApiError> {
+    crate::api::unavailable::container_engine(match parse_runtime(&req.runtime) {
+        horcrux_common::ContainerRuntime::Podman => "podman",
+        _ => "docker",
+    })?;
     match parse_runtime(&req.runtime) {
         horcrux_common::ContainerRuntime::Podman => {
             state
@@ -4583,8 +4631,8 @@ async fn find_best_node_for_vm(
         "riscv64" => cluster::node::Architecture::Riscv64,
         "ppc64le" => cluster::node::Architecture::Ppc64le,
         _ => {
-            return Err(ApiError::Internal(format!(
-                "Unknown architecture: {}",
+            return Err(ApiError::BadRequest(format!(
+                "Unknown architecture '{}'. Use x86_64, aarch64, riscv64 or ppc64le.",
                 request.architecture
             )))
         }
@@ -5160,7 +5208,7 @@ async fn read_vault_secret(
         .vault_manager
         .read_secret(&path)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(Json(secret))
 }
 
@@ -5178,7 +5226,7 @@ async fn write_vault_secret(
         .vault_manager
         .write_secret(&path, req.data)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(StatusCode::OK)
 }
 
@@ -5190,7 +5238,7 @@ async fn delete_vault_secret(
         .vault_manager
         .delete_secret(&path)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -5202,7 +5250,7 @@ async fn list_vault_secrets(
         .vault_manager
         .list_secrets(&path)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(Json(secrets))
 }
 
@@ -5266,8 +5314,8 @@ async fn add_storage_pool(
         "btrfs" => storage::StorageType::BtrFs,
         "s3" => storage::StorageType::S3,
         _ => {
-            return Err(ApiError::Internal(format!(
-                "Unknown storage type: {}",
+            return Err(ApiError::BadRequest(format!(
+                "Unknown storage type '{}'. Use one of: directory, nfs, cifs, lvm, zfs, btrfs, ceph, cephfs, glusterfs, iscsi, s3.",
                 req.storage_type
             )))
         }
@@ -5711,7 +5759,7 @@ async fn scan_gpu_devices(
         .gpu_manager
         .scan_devices()
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(Json(devices))
 }
 
@@ -5735,7 +5783,7 @@ async fn bind_gpu_to_vfio(
         .gpu_manager
         .bind_to_vfio(&pci_address)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
 
     info!("Bound GPU {} to vfio-pci", pci_address);
     Ok(Json("GPU bound to vfio-pci driver"))
@@ -5749,7 +5797,7 @@ async fn unbind_gpu_from_vfio(
         .gpu_manager
         .unbind_from_vfio(&pci_address)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
 
     info!("Unbound GPU {} from vfio-pci", pci_address);
     Ok(Json("GPU unbound from vfio-pci driver"))
@@ -5763,7 +5811,7 @@ async fn get_gpu_iommu_group(
         .gpu_manager
         .get_iommu_group_devices(&pci_address)
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(ApiError::from)?;
     Ok(Json(devices))
 }
 

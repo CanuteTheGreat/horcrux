@@ -418,6 +418,11 @@ pub async fn nas_enable_user(
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
     let manager = AuthManager::new();
+    manager.get_system_user(&id).await.map_err(|_| {
+        ApiError::NotFound(format!(
+            "There is no user {id} on this node. Reload the user list and pick one that exists."
+        ))
+    })?;
     manager
         .enable_user(&id)
         .await
@@ -428,6 +433,11 @@ pub async fn nas_disable_user(
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
     let manager = AuthManager::new();
+    manager.get_system_user(&id).await.map_err(|_| {
+        ApiError::NotFound(format!(
+            "There is no user {id} on this node. Reload the user list and pick one that exists."
+        ))
+    })?;
     manager
         .disable_user(&id)
         .await
@@ -482,12 +492,22 @@ pub async fn nas_get_group(
 }
 pub async fn nas_update_group(
     State(_state): State<Arc<AppState>>,
-    Path(_id): Path<String>,
+    Path(id): Path<String>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    // Group updates are limited - groupmod mainly supports GID changes
-    Err(ApiError::Internal(
-        "Group modification not supported".to_string(),
+    AuthManager::new()
+        .get_system_group(&id)
+        .await
+        .map_err(|_| {
+            ApiError::NotFound(format!(
+            "There is no group {id} on this node. Reload the group list and pick one that exists."
+        ))
+        })?;
+    // A group has only a name, a number and its members; the name and number are
+    // referenced by file ownership, so they are not edited in place.
+    Err(ApiError::BadRequest(
+        "A group's name and number can't be changed. Add or remove its members instead, or create a new group and delete this one."
+            .to_string(),
     ))
 }
 pub async fn nas_delete_group(
@@ -542,6 +562,16 @@ pub async fn nas_remove_group_member(
     Path((group_id, user_id)): Path<(String, String)>,
 ) -> Result<(), ApiError> {
     let manager = AuthManager::new();
+    let group = manager.get_system_group(&group_id).await.map_err(|_| {
+        ApiError::NotFound(format!(
+            "There is no group {group_id} on this node. Reload the group list and pick one that exists."
+        ))
+    })?;
+    if !group.members.iter().any(|m| m == &user_id) {
+        return Err(ApiError::NotFound(format!(
+            "{user_id} is not a member of {group_id}. Reload the member list."
+        )));
+    }
     manager
         .remove_user_from_group(&user_id, &group_id)
         .await
@@ -620,6 +650,7 @@ pub async fn nas_get_pool(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::zfs()?;
     let manager = StorageManager::new();
     match manager.list_zfs_pools().await {
         Ok(pools) => {
@@ -644,6 +675,7 @@ pub async fn nas_delete_pool(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
+    crate::api::unavailable::zfs()?;
     let manager = StorageManager::new();
     manager
         .destroy_zfs_pool(&id)
@@ -662,6 +694,7 @@ pub async fn nas_scrub_pool(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::zfs()?;
     let manager = StorageManager::new();
     manager
         .scrub_pool(&id)
@@ -683,6 +716,7 @@ pub async fn nas_get_pool_status(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::zfs()?;
     let manager = StorageManager::new();
     match manager.list_zfs_pools().await {
         Ok(pools) => {
@@ -717,6 +751,7 @@ pub async fn nas_list_datasets(
     State(_state): State<Arc<AppState>>,
     Path(pool_id): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    crate::api::unavailable::zfs()?;
     let manager = StorageManager::new();
     match manager.list_datasets(&pool_id).await {
         Ok(datasets) => {
@@ -754,6 +789,7 @@ pub async fn nas_get_dataset(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::zfs()?;
     // Extract pool from dataset name (pool/dataset format)
     let pool = id.split('/').next().unwrap_or(&id);
     let manager = StorageManager::new();
@@ -817,6 +853,7 @@ pub async fn nas_delete_dataset(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
+    crate::api::unavailable::zfs()?;
     use crate::nas::storage::datasets;
     datasets::destroy_dataset(&id)
         .await
@@ -902,6 +939,7 @@ pub async fn nas_delete_snapshot(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
+    crate::api::unavailable::zfs()?;
     use crate::nas::storage::snapshots;
     snapshots::delete_snapshot(&id)
         .await
@@ -911,6 +949,7 @@ pub async fn nas_rollback_snapshot(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::zfs()?;
     use crate::nas::storage::snapshots;
     snapshots::rollback_snapshot(&id)
         .await
@@ -1030,6 +1069,7 @@ pub async fn nas_update_smb_config(
     State(_state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::tool("smbcontrol", "net-fs/samba")?;
     use crate::nas::shares::smb::SmbGlobalConfig;
     use std::collections::HashMap;
 
@@ -1122,6 +1162,7 @@ pub async fn nas_update_smb_config(
 pub async fn nas_list_smb_connections(
     State(_state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    crate::api::unavailable::tool("smbstatus", "net-fs/samba")?;
     let manager = SmbManager::new();
     match manager.get_connections().await {
         Ok(connections) => {
@@ -1194,6 +1235,8 @@ pub async fn nas_update_nfs_config(
     State(_state): State<Arc<AppState>>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    #[cfg(feature = "nfs-server")]
+    crate::api::unavailable::tool("exportfs", "net-fs/nfs-utils")?;
     #[cfg(feature = "nfs-server")]
     {
         let manager = NfsServerManager::new();
@@ -1279,8 +1322,19 @@ pub async fn nas_create_iscsi_target(
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
 
+    crate::api::unavailable::iscsi_target()?;
     // Generate IQN from name
     let iqn = IscsiTargetManager::generate_iqn(name);
+    IscsiTargetManager::validate_iqn(&iqn).map_err(|e| {
+        ApiError::BadRequest(format!(
+            "This name makes an invalid target name: {e}. Use letters, digits and dashes."
+        ))
+    })?;
+    if IscsiTargetManager::new().get_target(&iqn).await.is_ok() {
+        return Err(ApiError::Conflict(format!(
+            "A target named {iqn} already exists. Pick another name, or delete that one first."
+        )));
+    }
 
     // Parse LUNs if provided
     let luns: Vec<IscsiLun> = if let Some(luns_arr) = body.get("luns").and_then(|v| v.as_array()) {
@@ -1356,7 +1410,7 @@ pub async fn nas_create_iscsi_target(
     State(_state): State<Arc<AppState>>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_get_iscsi_target(
@@ -1492,14 +1546,16 @@ pub async fn nas_update_iscsi_target(
     Path(_id): Path<String>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_delete_iscsi_target(
     State(_state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<(), ApiError> {
+    crate::api::unavailable::iscsi_target()?;
     let manager = IscsiTargetManager::new();
+    iscsi_target_or_404(&manager, &id).await?;
     manager
         .delete_target(&id)
         .await
@@ -1510,25 +1566,51 @@ pub async fn nas_delete_iscsi_target(
     State(_state): State<Arc<AppState>>,
     Path(_id): Path<String>,
 ) -> Result<(), ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
+/// The node was built without the iSCSI target feature: 424 with what to do, not a 500.
+#[cfg(not(feature = "iscsi-target"))]
+fn iscsi_feature_off() -> ApiError {
+    ApiError::NotAvailable {
+        reason: "iscsi-feature-off",
+        message: "This Horcrux build has no iSCSI target support.".into(),
+        hint: "Install the Horcrux package built with the iscsi-target feature, then reload."
+            .into(),
+    }
+}
+
+/// The target with this IQN, or a 404 that says what to do.
+#[cfg(feature = "iscsi-target")]
+async fn iscsi_target_or_404(
+    manager: &IscsiTargetManager,
+    iqn: &str,
+) -> Result<crate::nas::services::iscsi::IscsiTargetInfo, ApiError> {
+    match manager.get_target(iqn).await {
+        Ok(t) => Ok(t),
+        Err(horcrux_common::Error::NotFound(_)) => Err(ApiError::NotFound(format!(
+            "There is no iSCSI target {iqn}. Reload the list and pick one that exists."
+        ))),
+        Err(e) => Err(ApiError::Internal(format!(
+            "Failed to read target {iqn}: {e}"
+        ))),
+    }
+}
+
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_list_iscsi_luns(
     State(_state): State<Arc<AppState>>,
     Path(target_id): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    crate::api::unavailable::iscsi_target()?;
     let manager = IscsiTargetManager::new();
-    match manager.get_target(&target_id).await {
-        Ok(target) => {
-            let json_luns: Vec<serde_json::Value> = target
-                .luns
-                .iter()
-                .map(|l| serde_json::to_value(l).unwrap_or_default())
-                .collect();
-            Ok(Json(json_luns))
-        }
-        Err(_) => Ok(Json(vec![])),
-    }
+    let target = iscsi_target_or_404(&manager, &target_id).await?;
+    Ok(Json(
+        target
+            .luns
+            .iter()
+            .map(|l| serde_json::to_value(l).unwrap_or_default())
+            .collect(),
+    ))
 }
 #[cfg(not(feature = "iscsi-target"))]
 pub async fn nas_list_iscsi_luns(
@@ -1545,15 +1627,35 @@ pub async fn nas_create_iscsi_lun(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     use crate::nas::services::iscsi::{IscsiLun, LunType};
 
+    crate::api::unavailable::iscsi_target()?;
     let path = body
         .get("path")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| ApiError::BadRequest("Missing 'path' field".to_string()))?;
-    let lun_id = body
-        .get("lun_id")
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| ApiError::BadRequest("Missing 'lun_id' field".to_string()))?
-        as u32;
+        .filter(|p| !p.trim().is_empty())
+        .ok_or_else(|| {
+            ApiError::BadRequest(
+                "Say what the LUN is stored on: send 'path' (a file or a block device)."
+                    .to_string(),
+            )
+        })?;
+    let lun_id = body.get("lun_id").and_then(|v| v.as_u64()).ok_or_else(|| {
+        ApiError::BadRequest(
+            "Give the LUN a number: send 'lun_id' (1 is the first free one).".to_string(),
+        )
+    })?;
+    let lun_id = u32::try_from(lun_id).map_err(|_| {
+        ApiError::BadRequest("'lun_id' is too large; use a small number such as 1.".to_string())
+    })?;
+    if lun_id == 0 {
+        return Err(ApiError::BadRequest(
+            "LUN 0 belongs to the target itself (its controller). Use 1 or higher.".to_string(),
+        ));
+    }
+    if !std::path::Path::new(path).exists() {
+        return Err(ApiError::BadRequest(format!(
+            "The backing path {path} does not exist on this node. Create the file or volume first, then add the LUN."
+        )));
+    }
     let size_bytes = body.get("size_bytes").and_then(|v| v.as_u64()).unwrap_or(0);
     let read_only = body
         .get("read_only")
@@ -1566,6 +1668,14 @@ pub async fn nas_create_iscsi_lun(
         LunType::Block
     };
 
+    let manager = IscsiTargetManager::new();
+    let target = iscsi_target_or_404(&manager, &target_iqn).await?;
+    if target.luns.iter().any(|l| l.lun_id == lun_id) {
+        return Err(ApiError::Conflict(format!(
+            "Target {target_iqn} already has a LUN {lun_id}. Pick another number or remove that LUN first."
+        )));
+    }
+
     let lun = IscsiLun {
         lun_id,
         path: path.to_string(),
@@ -1575,7 +1685,6 @@ pub async fn nas_create_iscsi_lun(
         ..Default::default()
     };
 
-    let manager = IscsiTargetManager::new();
     manager
         .add_lun(&target_iqn, &lun)
         .await
@@ -1589,15 +1698,22 @@ pub async fn nas_create_iscsi_lun(
     Path(_target_id): Path<String>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
+/// `DELETE /api/nas/iscsi/targets/:target_id/luns/:lun_id`
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_delete_iscsi_lun(
     State(_state): State<Arc<AppState>>,
-    Path(params): Path<(String, u32)>,
+    Path((target_iqn, lun_id)): Path<(String, u32)>,
 ) -> Result<(), ApiError> {
-    let (target_iqn, lun_id) = params;
+    crate::api::unavailable::iscsi_target()?;
     let manager = IscsiTargetManager::new();
+    let target = iscsi_target_or_404(&manager, &target_iqn).await?;
+    if !target.luns.iter().any(|l| l.lun_id == lun_id) {
+        return Err(ApiError::NotFound(format!(
+            "Target {target_iqn} has no LUN {lun_id}. Reload the list to see its current LUNs."
+        )));
+    }
     manager
         .remove_lun(&target_iqn, lun_id)
         .await
@@ -1606,25 +1722,31 @@ pub async fn nas_delete_iscsi_lun(
 #[cfg(not(feature = "iscsi-target"))]
 pub async fn nas_delete_iscsi_lun(
     State(_state): State<Arc<AppState>>,
-    Path(_id): Path<String>,
+    Path((_target_id, _lun_id)): Path<(String, u32)>,
 ) -> Result<(), ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_list_iscsi_acls(
     State(_state): State<Arc<AppState>>,
     Path(target_id): Path<String>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    // ACLs are part of the target configuration - parse from config file
-    // For now, return the ACLs from the target info (would need to read config)
+    crate::api::unavailable::iscsi_target()?;
     let manager = IscsiTargetManager::new();
-    match manager.get_target(&target_id).await {
-        Ok(_target) => {
-            // tgt doesn't expose ACLs directly, would need to parse config
-            Ok(Json(vec![]))
-        }
-        Err(_) => Ok(Json(vec![])),
-    }
+    let target = iscsi_target_or_404(&manager, &target_id).await?;
+    Ok(Json(
+        target
+            .acls
+            .iter()
+            .map(|a| {
+                serde_json::json!({
+                    "target_iqn": target_id,
+                    "initiator_pattern": a,
+                    "allowed": true,
+                })
+            })
+            .collect(),
+    ))
 }
 #[cfg(not(feature = "iscsi-target"))]
 pub async fn nas_list_iscsi_acls(
@@ -1639,17 +1761,27 @@ pub async fn nas_create_iscsi_acl(
     Path(target_iqn): Path<String>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::iscsi_target()?;
     let initiator_pattern = body
         .get("initiator_pattern")
         .and_then(|v| v.as_str())
         .or_else(|| body.get("initiator_address").and_then(|v| v.as_str()))
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
         .ok_or_else(|| {
             ApiError::BadRequest(
-                "Missing 'initiator_pattern' or 'initiator_address' field".to_string(),
+                "Say which initiator may connect: send 'initiator_pattern' (its IQN, an address, or ALL)."
+                    .to_string(),
             )
         })?;
 
     let manager = IscsiTargetManager::new();
+    let target = iscsi_target_or_404(&manager, &target_iqn).await?;
+    if target.acls.iter().any(|a| a == initiator_pattern) {
+        return Err(ApiError::Conflict(format!(
+            "{initiator_pattern} is already allowed on {target_iqn}."
+        )));
+    }
     manager
         .set_acl(&target_iqn, initiator_pattern)
         .await
@@ -1667,56 +1799,34 @@ pub async fn nas_create_iscsi_acl(
     Path(_target_id): Path<String>,
     Json(_body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
+/// `DELETE /api/nas/iscsi/targets/:target_id/acls/:initiator` (`/` in an
+/// initiator address such as 10.0.0.0/24 is sent as %2F)
 #[cfg(feature = "iscsi-target")]
 pub async fn nas_delete_iscsi_acl(
     State(_state): State<Arc<AppState>>,
-    Path(params): Path<(String, String)>,
+    Path((target_iqn, initiator)): Path<(String, String)>,
 ) -> Result<(), ApiError> {
-    let (target_iqn, initiator_pattern) = params;
-    // tgtadm unbind operation
-    let tid = {
-        let manager = IscsiTargetManager::new();
-        manager
-            .get_tid_for_iqn(&target_iqn)
-            .await
-            .map_err(|_| ApiError::NotFound("Target not found".to_string()))?
-    };
-
-    let output = tokio::process::Command::new("tgtadm")
-        .args([
-            "--lld",
-            "iscsi",
-            "--mode",
-            "target",
-            "--op",
-            "unbind",
-            "--tid",
-            &tid.to_string(),
-            "--initiator-address",
-            &initiator_pattern,
-        ])
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("tgtadm failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(ApiError::Internal(format!(
-            "Failed to remove ACL: {}",
-            stderr
+    crate::api::unavailable::iscsi_target()?;
+    let manager = IscsiTargetManager::new();
+    let target = iscsi_target_or_404(&manager, &target_iqn).await?;
+    if !target.acls.iter().any(|a| a == &initiator) {
+        return Err(ApiError::NotFound(format!(
+            "{initiator} is not in the access list of {target_iqn}. Reload the list to see who is allowed."
         )));
     }
-
-    Ok(())
+    manager
+        .remove_acl(&target_iqn, &initiator)
+        .await
+        .map_err(|e| ApiError::Internal(format!("Failed to remove ACL: {}", e)))
 }
 #[cfg(not(feature = "iscsi-target"))]
 pub async fn nas_delete_iscsi_acl(
     State(_state): State<Arc<AppState>>,
-    Path(_id): Path<String>,
+    Path((_target_id, _initiator)): Path<(String, String)>,
 ) -> Result<(), ApiError> {
-    Err(ApiError::Internal("iSCSI feature not enabled".to_string()))
+    Err(iscsi_feature_off())
 }
 
 // Directory/Auth handlers
@@ -1937,6 +2047,8 @@ pub async fn nas_join_active_directory(
 pub async fn nas_leave_active_directory(
     State(_state): State<Arc<AppState>>,
 ) -> Result<(), ApiError> {
+    #[cfg(feature = "ad")]
+    crate::api::unavailable::tool("net", "net-fs/samba")?;
     #[cfg(feature = "ad")]
     {
         use tokio::process::Command;
@@ -2222,6 +2334,8 @@ pub async fn nas_kerberos_kdestroy(
     State(_state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "kerberos")]
+    crate::api::unavailable::tool("kdestroy", "app-crypt/mit-krb5")?;
+    #[cfg(feature = "kerberos")]
     {
         use tokio::process::Command;
         let output = Command::new("kdestroy").output().await;
@@ -2246,6 +2360,8 @@ pub async fn nas_list_kerberos_keytabs(
     State(_state): State<Arc<AppState>>,
     Query(params): Query<std::collections::HashMap<String, String>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    #[cfg(feature = "kerberos")]
+    crate::api::unavailable::tool("klist", "app-crypt/mit-krb5")?;
     #[cfg(feature = "kerberos")]
     {
         use tokio::process::Command;
@@ -2483,472 +2599,6 @@ pub async fn nas_verify_ad_prereqs(
 }
 
 // ==========================================================================
-// Scheduler handlers
-// ==========================================================================
-
-pub async fn nas_list_scheduled_jobs(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let jobs = sqlx::query_as::<_, (String, String, String, String, bool, Option<i64>, Option<i64>, i64)>(
-        "SELECT id, name, job_type, schedule, enabled, last_run, next_run, created_at FROM nas_scheduled_jobs ORDER BY name"
-    )
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    let json_jobs: Vec<serde_json::Value> = jobs
-        .iter()
-        .map(
-            |(id, name, job_type, schedule, enabled, last_run, next_run, created)| {
-                serde_json::json!({
-                    "id": id,
-                    "name": name,
-                    "job_type": job_type,
-                    "schedule": schedule,
-                    "enabled": enabled,
-                    "last_run": last_run,
-                    "next_run": next_run,
-                    "created_at": created,
-                })
-            },
-        )
-        .collect();
-    Ok(Json(json_jobs))
-}
-
-pub async fn nas_create_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Json(body): Json<serde_json::Value>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    use crate::nas::scheduler::{CronSchedule, JobType, ScheduledJob};
-
-    let name = body
-        .get("name")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| ApiError::BadRequest("Missing 'name' field".to_string()))?;
-    let job_type_str = body
-        .get("job_type")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| ApiError::BadRequest("Missing 'job_type' field".to_string()))?;
-    let schedule_str = body
-        .get("schedule")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| ApiError::BadRequest("Missing 'schedule' field".to_string()))?;
-
-    // Parse job type
-    let target: String;
-    let mut params: std::collections::HashMap<String, serde_json::Value> =
-        std::collections::HashMap::new();
-    let job_type = match job_type_str.to_lowercase().as_str() {
-        "snapshot" => {
-            let dataset = body
-                .get("dataset")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    ApiError::BadRequest("Snapshot job requires 'dataset' field".to_string())
-                })?;
-            target = dataset.to_string();
-            JobType::Snapshot
-        }
-        "retention" | "retention_cleanup" => {
-            let dataset = body
-                .get("dataset")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    ApiError::BadRequest("Retention job requires 'dataset' field".to_string())
-                })?;
-            let keep_count = body
-                .get("keep_count")
-                .and_then(|v| v.as_u64())
-                .unwrap_or(10);
-            target = dataset.to_string();
-            params.insert("keep_count".to_string(), serde_json::json!(keep_count));
-            JobType::RetentionCleanup
-        }
-        "replication" => {
-            let task_id = body
-                .get("task_id")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| {
-                    ApiError::BadRequest("Replication job requires 'task_id' field".to_string())
-                })?;
-            target = task_id.to_string();
-            JobType::Replication
-        }
-        "scrub" => {
-            let pool = body.get("pool").and_then(|v| v.as_str()).ok_or_else(|| {
-                ApiError::BadRequest("Scrub job requires 'pool' field".to_string())
-            })?;
-            target = pool.to_string();
-            JobType::Scrub
-        }
-        "health_check" => {
-            target = String::new();
-            JobType::HealthCheck
-        }
-        "quota_check" => {
-            target = String::new();
-            JobType::QuotaCheck
-        }
-        "smart_check" => {
-            target = String::new();
-            JobType::SmartCheck
-        }
-        "custom" | "custom_script" => {
-            let script = body.get("script").and_then(|v| v.as_str()).ok_or_else(|| {
-                ApiError::BadRequest("Custom job requires 'script' field".to_string())
-            })?;
-            let args: Vec<String> = body
-                .get("args")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|v| v.as_str().map(|s| s.to_string()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            target = script.to_string();
-            params.insert("args".to_string(), serde_json::json!(args));
-            JobType::Custom
-        }
-        _ => {
-            return Err(ApiError::BadRequest(format!(
-                "Unknown job type: {}",
-                job_type_str
-            )))
-        }
-    };
-
-    // Parse schedule
-    let schedule = CronSchedule::parse(schedule_str)
-        .map_err(|e| ApiError::BadRequest(format!("Invalid cron schedule: {}", e)))?;
-
-    let id = uuid::Uuid::new_v4().to_string();
-    let now = chrono::Utc::now().timestamp();
-    let now_dt = chrono::Utc::now();
-    let next_run = schedule
-        .next_run_after(&now_dt)
-        .map(|dt| dt.timestamp())
-        .unwrap_or(now);
-
-    let job = ScheduledJob {
-        id: id.clone(),
-        name: name.to_string(),
-        job_type,
-        schedule: schedule_str.to_string(),
-        target,
-        params,
-        enabled: true,
-        run_on_startup: false,
-        last_run: None,
-        last_status: None,
-        last_duration_ms: None,
-        last_error: None,
-        next_run: Some(next_run),
-        priority: 100,
-        timeout_secs: 0,
-        max_retries: 0,
-        created_at: now,
-        modified_at: now,
-    };
-
-    // Serialize job_type for storage
-    let job_type_json = serde_json::to_string(&job.job_type).unwrap_or_default();
-
-    sqlx::query(
-        "INSERT INTO nas_scheduled_jobs (id, name, job_type, schedule, enabled, next_run, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?, ?)"
-    )
-    .bind(&id)
-    .bind(name)
-    .bind(&job_type_json)
-    .bind(schedule_str)
-    .bind(next_run)
-    .bind(now)
-    .bind(now)
-    .execute(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Failed to create scheduled job: {}", e)))?;
-
-    Ok(Json(serde_json::json!({
-        "id": id,
-        "name": name,
-        "job_type": job_type_str,
-        "schedule": schedule_str,
-        "enabled": true,
-        "next_run": next_run,
-        "created_at": now,
-    })))
-}
-
-pub async fn nas_get_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let job = sqlx::query_as::<_, (String, String, String, String, bool, Option<i64>, Option<i64>, i64)>(
-        "SELECT id, name, job_type, schedule, enabled, last_run, next_run, created_at FROM nas_scheduled_jobs WHERE id = ?"
-    )
-    .bind(&id)
-    .fetch_optional(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    match job {
-        Some((id, name, job_type, schedule, enabled, last_run, next_run, created)) => {
-            Ok(Json(serde_json::json!({
-                "id": id,
-                "name": name,
-                "job_type": job_type,
-                "schedule": schedule,
-                "enabled": enabled,
-                "last_run": last_run,
-                "next_run": next_run,
-                "created_at": created,
-            })))
-        }
-        None => Err(ApiError::NotFound("Job not found".to_string())),
-    }
-}
-
-pub async fn nas_update_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-    Json(body): Json<serde_json::Value>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    let now = chrono::Utc::now().timestamp();
-
-    // Verify job exists
-    let existing = sqlx::query_as::<_, (String,)>("SELECT id FROM nas_scheduled_jobs WHERE id = ?")
-        .bind(&id)
-        .fetch_optional(state.database.pool())
-        .await
-        .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    if existing.is_none() {
-        return Err(ApiError::NotFound("Job not found".to_string()));
-    }
-
-    // Update fields
-    if let Some(schedule) = body.get("schedule").and_then(|v| v.as_str()) {
-        use crate::nas::scheduler::CronSchedule;
-        let parsed = CronSchedule::parse(schedule)
-            .map_err(|e| ApiError::BadRequest(format!("Invalid cron schedule: {}", e)))?;
-        let next_run = parsed
-            .next_run_after(&chrono::Utc::now())
-            .map(|dt| dt.timestamp());
-        sqlx::query(
-            "UPDATE nas_scheduled_jobs SET schedule = ?, next_run = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(schedule)
-        .bind(next_run)
-        .bind(now)
-        .bind(&id)
-        .execute(state.database.pool())
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to update: {}", e)))?;
-    }
-    if let Some(enabled) = body.get("enabled").and_then(|v| v.as_bool()) {
-        sqlx::query("UPDATE nas_scheduled_jobs SET enabled = ?, updated_at = ? WHERE id = ?")
-            .bind(enabled)
-            .bind(now)
-            .bind(&id)
-            .execute(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Failed to update: {}", e)))?;
-    }
-    if let Some(name) = body.get("name").and_then(|v| v.as_str()) {
-        sqlx::query("UPDATE nas_scheduled_jobs SET name = ?, updated_at = ? WHERE id = ?")
-            .bind(name)
-            .bind(now)
-            .bind(&id)
-            .execute(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Failed to update: {}", e)))?;
-    }
-
-    nas_get_scheduled_job(State(state), Path(id)).await
-}
-
-pub async fn nas_delete_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<(), ApiError> {
-    let result = sqlx::query("DELETE FROM nas_scheduled_jobs WHERE id = ?")
-        .bind(&id)
-        .execute(state.database.pool())
-        .await
-        .map_err(|e| ApiError::Internal(format!("Failed to delete job: {}", e)))?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound("Job not found".to_string()));
-    }
-    Ok(())
-}
-
-pub async fn nas_run_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // Get job details
-    let job = sqlx::query_as::<_, (String, String, String)>(
-        "SELECT id, name, job_type FROM nas_scheduled_jobs WHERE id = ?",
-    )
-    .bind(&id)
-    .fetch_optional(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    match job {
-        Some((job_id, name, job_type_str)) => {
-            let now = chrono::Utc::now().timestamp();
-
-            // Update last_run
-            sqlx::query("UPDATE nas_scheduled_jobs SET last_run = ? WHERE id = ?")
-                .bind(now)
-                .bind(&job_id)
-                .execute(state.database.pool())
-                .await
-                .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-            // Log to job history
-            let history_id = uuid::Uuid::new_v4().to_string();
-            sqlx::query("INSERT INTO nas_job_history (id, job_id, started_at, status) VALUES (?, ?, ?, 'running')")
-                .bind(&history_id).bind(&job_id).bind(now)
-                .execute(state.database.pool()).await
-                    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-            // Parse and execute job type
-            // The actual execution would be done asynchronously
-            Ok(Json(serde_json::json!({
-                "status": "started",
-                "job_id": job_id,
-                "job_name": name,
-                "job_type": job_type_str,
-                "history_id": history_id,
-                "started_at": now,
-            })))
-        }
-        None => Err(ApiError::NotFound("Job not found".to_string())),
-    }
-}
-
-pub async fn nas_pause_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<(), ApiError> {
-    let now = chrono::Utc::now().timestamp();
-    let result =
-        sqlx::query("UPDATE nas_scheduled_jobs SET enabled = 0, updated_at = ? WHERE id = ?")
-            .bind(now)
-            .bind(&id)
-            .execute(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Failed to pause job: {}", e)))?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound("Job not found".to_string()));
-    }
-    Ok(())
-}
-
-pub async fn nas_resume_scheduled_job(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<(), ApiError> {
-    let now = chrono::Utc::now().timestamp();
-    let result =
-        sqlx::query("UPDATE nas_scheduled_jobs SET enabled = 1, updated_at = ? WHERE id = ?")
-            .bind(now)
-            .bind(&id)
-            .execute(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Failed to resume job: {}", e)))?;
-
-    if result.rows_affected() == 0 {
-        return Err(ApiError::NotFound("Job not found".to_string()));
-    }
-    Ok(())
-}
-
-pub async fn nas_get_job_history(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
-    let history = sqlx::query_as::<_, (String, i64, Option<i64>, String, Option<String>, Option<String>)>(
-        "SELECT id, started_at, completed_at, status, error_message, output FROM nas_job_history WHERE job_id = ? ORDER BY started_at DESC LIMIT 50"
-    )
-    .bind(&id)
-    .fetch_all(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    let json_history: Vec<serde_json::Value> = history
-        .iter()
-        .map(|(id, started, completed, status, error, output)| {
-            serde_json::json!({
-                "id": id,
-                "started_at": started,
-                "completed_at": completed,
-                "status": status,
-                "error_message": error,
-                "output": output,
-            })
-        })
-        .collect();
-    Ok(Json(json_history))
-}
-
-pub async fn nas_get_scheduler_status(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // Get overall scheduler statistics
-    let total_jobs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nas_scheduled_jobs")
-        .fetch_one(state.database.pool())
-        .await
-        .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-    let enabled_jobs: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM nas_scheduled_jobs WHERE enabled = 1")
-            .fetch_one(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-    let running_jobs: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM nas_job_history WHERE status = 'running'")
-            .fetch_one(state.database.pool())
-            .await
-            .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    // Get recent failures
-    let recent_failures: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM nas_job_history WHERE status = 'failed' AND started_at > ?",
-    )
-    .bind(chrono::Utc::now().timestamp() - 86400) // Last 24 hours
-    .fetch_one(state.database.pool())
-    .await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    // Get next scheduled job
-    let next_job = sqlx::query_as::<_, (String, String, i64)>(
-        "SELECT id, name, next_run FROM nas_scheduled_jobs WHERE enabled = 1 AND next_run IS NOT NULL ORDER BY next_run ASC LIMIT 1"
-    )
-    .fetch_optional(state.database.pool()).await
-    .map_err(|e| ApiError::Internal(format!("Database error: {}", e)))?;
-
-    Ok(Json(serde_json::json!({
-        "running": true,
-        "total_jobs": total_jobs,
-        "enabled_jobs": enabled_jobs,
-        "running_jobs": running_jobs,
-        "recent_failures_24h": recent_failures,
-        "next_scheduled": next_job.map(|(id, name, next_run)| {
-            serde_json::json!({
-                "job_id": id,
-                "job_name": name,
-                "next_run": next_run,
-            })
-        }),
-    })))
-}
-
-// ==========================================================================
 // FTP handlers
 // ==========================================================================
 
@@ -3090,6 +2740,7 @@ pub async fn nas_update_ftp_config(
 pub async fn nas_list_ftp_connections(
     State(_state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
+    crate::api::unavailable::tool("ftpwho", "net-ftp/proftpd")?;
     use crate::nas::shares::ftp::FtpManager;
     let manager = FtpManager::new();
     match manager.get_connections().await {
@@ -3167,6 +2818,7 @@ pub async fn nas_update_webdav_config(
     State(_state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
+    crate::api::unavailable::tool("nginx", "www-servers/nginx")?;
     use crate::nas::shares::webdav::{WebdavGlobalConfig, WebdavManager};
 
     let config = WebdavGlobalConfig {

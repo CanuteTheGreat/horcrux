@@ -172,7 +172,7 @@ impl SnapshotQuotaManager {
         let mut quotas = self.quotas.write().await;
         let quota = quotas
             .get_mut(quota_id)
-            .ok_or_else(|| horcrux_common::Error::System("Quota not found".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("There is no snapshot quota with this id. Reload the list and pick one that exists.".to_string()))?;
 
         if let Some(size) = max_size_bytes {
             quota.max_size_bytes = size;
@@ -201,7 +201,7 @@ impl SnapshotQuotaManager {
         let mut quotas = self.quotas.write().await;
         quotas
             .remove(quota_id)
-            .ok_or_else(|| horcrux_common::Error::System("Quota not found".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("There is no snapshot quota with this id. Reload the list and pick one that exists.".to_string()))?;
 
         // Clean up usage cache
         let mut cache = self.usage_cache.write().await;
@@ -412,7 +412,7 @@ impl SnapshotQuotaManager {
         let quota = self
             .get_quota(quota_id)
             .await
-            .ok_or_else(|| horcrux_common::Error::System("Quota not found".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("There is no snapshot quota with this id. Reload the list and pick one that exists.".to_string()))?;
 
         Ok(QuotaUsage {
             quota_id: quota_id.to_string(),
@@ -436,7 +436,7 @@ impl SnapshotQuotaManager {
         let quota = self
             .get_quota(quota_id)
             .await
-            .ok_or_else(|| horcrux_common::Error::System("Quota not found".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("There is no snapshot quota with this id. Reload the list and pick one that exists.".to_string()))?;
 
         let current_size_bytes: u64 = snapshots.iter().map(|s| s.size_bytes).sum();
         let current_count = snapshots.len() as u32;
@@ -487,7 +487,7 @@ impl SnapshotQuotaManager {
         cache
             .get(quota_id)
             .cloned()
-            .ok_or_else(|| horcrux_common::Error::System("Usage data not available".to_string()))
+            .ok_or_else(|| horcrux_common::Error::NotFound("This quota has no usage figures: it does not exist or has not been measured yet. Check the id, or wait a minute and reload.".to_string()))
     }
 
     /// Find quota for a specific VM

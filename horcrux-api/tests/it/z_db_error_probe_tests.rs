@@ -28,72 +28,13 @@ use std::collections::BTreeSet;
 /// a kernel feature or hardware. (method, route pattern, needs, reason). `needs` is a
 /// binary: when it is on PATH the entry may be unused (the real tool answered), when
 /// it is missing the route must still answer 500, else the entry is stale.
-const ALLOWED_500: &[(&str, &str, &str, &str)] = &[
-    ("DELETE", "/api/nas/iscsi/acls/:acl_id", "", "BUG, not database: the route has one path parameter but the handler extracts two (iSCSI delete never works); needs a route change"),
-    ("DELETE", "/api/nas/iscsi/luns/:lun_id", "", "BUG, not database: the route has one path parameter but the handler extracts two (iSCSI delete never works); needs a route change"),
-    ("DELETE", "/api/container-networks/:id", "podman", "podman is not installed in the test container"),
-    ("DELETE", "/api/images/:id", "podman", "podman is not installed in the test container"),
-    ("DELETE", "/api/k8s/helm/repos/:repo", "helm", "helm is not installed in the test container"),
-    ("DELETE", "/api/nas/datasets/:dataset_id", "zfs", "zfs is not installed in the test container"),
-    ("DELETE", "/api/nas/groups/:group_id/members/:user_id", "", "probe id does not exist; handler answers 500 where 404 is meant (no database involved)"),
-    ("DELETE", "/api/nas/iscsi/targets/:target_id", "tgtadm", "tgtadm (tgt) is not installed in the test container"),
-    ("DELETE", "/api/nas/pools/:pool_id", "zpool", "zfs is not installed in the test container"),
-    ("DELETE", "/api/nas/snapshots/:snapshot_id", "zfs", "zfs is not installed in the test container"),
-    ("DELETE", "/api/snapshot-quotas/:id", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("DELETE", "/api/storage/pools/:id", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("DELETE", "/api/system/logs", "", "no journald/syslog source in the test container"),
-    ("DELETE", "/api/vault/secret/:path", "", "Vault is not configured on the test server (configuration state)"),
-    ("DELETE", "/api/volumes/:name", "podman", "podman is not installed in the test container"),
-    ("GET", "/api/console/ticket/:ticket_id", "", "probe ticket is invalid; mapped to 500 (should be 4xx)"),
-    ("GET", "/api/container-networks/:id", "podman", "podman is not installed in the test container"),
-    ("GET", "/api/firewall/security-groups/:name", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("GET", "/api/gpu/devices/:pci_address/iommu-group", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("GET", "/api/images/:id", "podman", "podman is not installed in the test container"),
-    ("GET", "/api/k8s/helm/charts", "helm", "helm is not installed in the test container"),
-    ("GET", "/api/k8s/helm/charts/:repo/:chart/values", "helm", "helm is not installed in the test container"),
-    ("GET", "/api/k8s/helm/repos", "helm", "helm is not installed in the test container"),
-    ("GET", "/api/nas/datasets/:dataset_id", "zfs", "zfs is not installed in the test container"),
-    ("GET", "/api/nas/directory/kerberos/keytabs", "klist", "kerberos (klist) is not installed in the test container"),
-    ("GET", "/api/nas/ftp/connections", "ftpwho", "proftpd (ftpwho) is not installed in the test container"),
-    ("GET", "/api/nas/pools/:pool_id", "zpool", "zfs is not installed in the test container"),
-    ("GET", "/api/nas/pools/:pool_id/datasets", "zfs", "zfs is not installed in the test container"),
-    ("GET", "/api/nas/pools/:pool_id/status", "zpool", "zfs is not installed in the test container"),
-    ("GET", "/api/nas/smb/connections", "smbstatus", "samba is not installed in the test container"),
-    ("GET", "/api/snapshot-quotas/:id/usage", "", "probe quota has no usage; mapped to 500"),
-    ("GET", "/api/storage/pools/:id", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("GET", "/api/vault/secret/:path", "", "Vault is not configured on the test server (configuration state)"),
-    ("GET", "/api/vault/secrets/:path", "", "Vault is not configured on the test server (configuration state)"),
-    ("GET", "/api/volumes/:name", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/alerts/:rule_id/:target/acknowledge", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("POST", "/api/clone-jobs/:id/cancel", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("POST", "/api/cluster/find-node", "", "probe value is invalid; mapped to 500 (should be 400)"),
-    ("POST", "/api/container-networks", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/container-networks/:id/connect", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/container-networks/:id/disconnect", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/firewall/:scope/apply", "", "probe value is invalid; mapped to 500 (should be 400)"),
-    ("POST", "/api/gpu/devices/:pci_address/bind-vfio", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-    ("POST", "/api/gpu/devices/:pci_address/unbind-vfio", "", "no GPU/IOMMU sysfs in the test container (missing hardware)"),
-    ("POST", "/api/gpu/devices/scan", "", "no GPU/IOMMU sysfs in the test container (missing hardware)"),
-    ("POST", "/api/images/:id/tag", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/images/pull", "podman", "podman is not installed in the test container"),
-    ("POST", "/api/k8s/helm/repos/:repo/update", "helm", "helm is not installed in the test container"),
-    ("POST", "/api/nas/directory/ad/leave", "net", "samba (net) is not installed in the test container"),
-    ("POST", "/api/nas/directory/kerberos/kdestroy", "kdestroy", "kerberos (kdestroy) is not installed in the test container"),
-    ("POST", "/api/nas/pools/:pool_id/scrub", "zpool", "zfs is not installed in the test container"),
-    ("POST", "/api/nas/snapshots/:snapshot_id/rollback", "zfs", "zfs is not installed in the test container"),
-    ("POST", "/api/nas/users/:user_id/disable", "", "probe id does not exist; handler answers 500 where 404 is meant (no database involved)"),
-    ("POST", "/api/nas/users/:user_id/enable", "", "probe id does not exist; handler answers 500 where 404 is meant (no database involved)"),
-    ("POST", "/api/network/bridges", "ip", "iproute2 (ip) is not installed in the test container"),
-    ("POST", "/api/storage/pools", "", "probe value is invalid; mapped to 500 (should be 400)"),
-    ("POST", "/api/vault/secret/:path", "", "Vault is not configured on the test server (configuration state)"),
-    ("POST", "/api/vms/incus/adopt", "incus", "incus is not running in the test container"),
-    ("POST", "/api/volumes", "podman", "podman is not installed in the test container"),
-    ("PUT", "/api/nas/groups/:group_id", "", "handler says unsupported with 500 (no database involved)"),
-    ("PUT", "/api/nas/nfs/config", "exportfs", "nfs-utils (exportfs) is not installed in the test container"),
-    ("PUT", "/api/nas/smb/config", "smbcontrol", "samba is not installed in the test container"),
-    ("PUT", "/api/nas/webdav/config", "nginx", "nginx is not installed in the test container"),
-    ("PUT", "/api/snapshot-quotas/:id", "", "probe id does not exist; handler maps not-found to 500 (should be 404, no database error)"),
-];
+const ALLOWED_500: &[(&str, &str, &str, &str)] = &[];
+
+/// What axum answers when a handler's `Path<..>` does not match its route. Never allowed, on any status:
+/// the route can never work (the iSCSI LUN/ACL delete answered it on every call).
+fn path_param_bug(body: &str) -> bool {
+    body.contains("Wrong number of path arguments") || body.contains("No paths parameters found")
+}
 
 /// Log lines with a database error signature that are accepted (substring, reason).
 const ALLOWED_LOG: &[(&str, &str)] = &[];
@@ -347,6 +288,7 @@ async fn no_route_answers_an_internal_database_error() {
     let routes = registered_routes();
     assert!(routes.len() > 300, "only {} routes parsed", routes.len());
     let mut seen = vec![];
+    let mut param_bugs: Vec<String> = vec![];
     let mut probed = 0;
     for (method, pattern) in &routes {
         if SKIP.iter().any(|(m, p, _)| m == method && p == pattern) {
@@ -355,6 +297,9 @@ async fn no_route_answers_an_internal_database_error() {
         let path = concrete(pattern);
         let (s, body) = probe(&c, &adm, method, &path).await;
         probed += 1;
+        if path_param_bug(&body) {
+            param_bugs.push(format!("{method} {pattern} -> {s} {body}"));
+        }
         if s == 500 {
             let detail = serde_json::from_str::<Value>(&body)
                 .ok()
@@ -380,6 +325,11 @@ async fn no_route_answers_an_internal_database_error() {
         None => vec![],
     };
     let mut problems = judge(&seen, &hits, ALLOWED_500, ALLOWED_LOG);
+    problems.extend(
+        param_bugs
+            .into_iter()
+            .map(|b| format!("handler wants other path parameters than its route gives: {b}")),
+    );
     // The probe talks to a server on this machine: whatever a handler wrote outside the server's data dir
     // (CI starts it with its own HORCRUX_QDEVICE_FILE etc.) stays behind for the next suite and the
     // crates' tests of the same job (run 66073: /etc/horcrux/qdevice.conf broke horcrux-cluster's tests).
@@ -399,6 +349,17 @@ async fn no_route_answers_an_internal_database_error() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+#[test]
+fn the_probe_knows_the_wrong_path_parameter_answer() {
+    assert!(path_param_bug(
+        "Wrong number of path arguments for `Path`. Expected 2 but got 1"
+    ));
+    assert!(path_param_bug(
+        "No paths parameters found for matched route"
+    ));
+    assert!(!path_param_bug("There is no storage pool x."));
 }
 
 /// The machine-state check sees created, changed and removed paths.
