@@ -4,14 +4,15 @@ pub mod cephfs;
 pub mod cifs;
 pub mod directory;
 pub mod glusterfs;
+/// Storage backend management
+/// Supports ZFS, Ceph, LVM, iSCSI, directory-based, GlusterFS, BtrFS, and S3 storage
+pub mod helper;
 pub mod iscsi;
 pub mod lvm;
 pub mod lvm_chain;
 pub mod nfs;
 pub mod s3;
 pub mod thin_provision;
-/// Storage backend management
-/// Supports ZFS, Ceph, LVM, iSCSI, directory-based, GlusterFS, BtrFS, and S3 storage
 pub mod zfs;
 
 use crate::db::config_store::{self, kinds, ConfigStore};
@@ -155,17 +156,12 @@ pub fn fs_capacity_gb(path: &str) -> Option<(u64, u64)> {
 /// path, so statvfs on it fails and the pool used to report 0 GB (every zvol
 /// create then failed the space check).
 pub fn zfs_capacity_gb(dataset: &str) -> Option<(u64, u64)> {
-    // HORCRUX_ZFS_BIN lets tests (and unusual installs) point at another zfs binary.
-    let bin = std::env::var_os("HORCRUX_ZFS_BIN").unwrap_or_else(|| "zfs".into());
-    let out = std::process::Command::new(bin)
-        .args(["list", "-Hp", "-o", "used,avail", "--"])
-        .arg(dataset)
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_zfs_capacity(&String::from_utf8_lossy(&out.stdout))
+    // `HORCRUX_ZFS_BIN` (tests, unusual installs) is read by the helper's operation, which runs `zfs list` for us.
+    let text = helper::query_blocking(horcrux_helper::proto::ZfsQuery::Capacity {
+        dataset: helper::zfs_name(dataset).ok()?,
+    })
+    .ok()?;
+    parse_zfs_capacity(&text)
 }
 
 /// Parse one `zfs list -Hp -o used,avail` line (bytes) into (total, available) GB.
@@ -866,6 +862,19 @@ impl StorageManager {
         volume_name: &str,
         size_gb: u64,
     ) -> Result<String> {
+        self.create_volume_for(pool_id, volume_name, size_gb, None)
+            .await
+    }
+
+    /// `create_volume` for a volume made for a known VM: the privileged helper records the owner (root-owned), so no other VM is
+    /// started on the disk (docs/HORCRUX-PRIVILEGES.md, "Which disk belongs to which VM").
+    pub async fn create_volume_for(
+        &self,
+        pool_id: &str,
+        volume_name: &str,
+        size_gb: u64,
+        vm_id: Option<&str>,
+    ) -> Result<String> {
         check_names(&[volume_name])?;
         // A network pool whose mount was lost (reboot, server restart)
         // is mounted again before anything is measured or written.
@@ -922,7 +931,7 @@ impl StorageManager {
         let volume_path = match pool.storage_type {
             StorageType::Zfs => {
                 self.zfs
-                    .create_volume(&pool.path, volume_name, size_gb)
+                    .create_volume_for(&pool.path, volume_name, size_gb, vm_id)
                     .await?
             }
             StorageType::Ceph => {
@@ -1092,21 +1101,9 @@ impl StorageManager {
                 }
             }
             StorageType::Zfs => {
-                let text = run_tool(
-                    "zfs",
-                    &[
-                        "list",
-                        "-H",
-                        "-p",
-                        "-t",
-                        "volume",
-                        "-d",
-                        "1",
-                        "-o",
-                        "name,volsize,used",
-                        &pool.path,
-                    ],
-                )
+                let text = helper::query(horcrux_helper::proto::ZfsQuery::Volumes {
+                    dataset: helper::zfs_name(&pool.path)?,
+                })
                 .await?;
                 out.extend(parse_zfs_volumes(&text));
             }

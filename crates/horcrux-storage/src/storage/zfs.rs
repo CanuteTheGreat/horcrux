@@ -1,12 +1,16 @@
-//! ZFS storage backend
-//! Provides ZFS pool and volume management with snapshots and clones
+//! ZFS storage backend: pools, volumes, snapshots and clones.
+//!
+//! Every change goes through the privileged helper's typed ZFS operations (`horcrux-helper`, family 3), which check that a
+//! dataset is one Horcrux manages before they change or destroy anything. Reads are typed questions too, answered with the tool's
+//! own text, parsed here as before. See docs/HORCRUX-PRIVILEGES.md.
 
 #![allow(dead_code)]
 
+use super::helper::{self, bad, call, query, zfs_name};
 use super::StoragePool;
 use horcrux_common::Result;
-use tokio::process::Command;
-use tracing::{error, info};
+use horcrux_helper::proto::{AbsPath, Op, PoolName, SnapLabel, VmId, ZfsCompression, ZfsQuery};
+use tracing::info;
 
 /// ZFS storage manager
 pub struct ZfsManager {}
@@ -17,6 +21,12 @@ impl Default for ZfsManager {
     }
 }
 
+const GB: u64 = 1024 * 1024 * 1024;
+
+fn label(s: &str) -> Result<SnapLabel> {
+    SnapLabel::new(s).map_err(bad)
+}
+
 impl ZfsManager {
     pub fn new() -> Self {
         Self {}
@@ -24,63 +34,50 @@ impl ZfsManager {
 
     /// Validate a ZFS pool
     pub async fn validate_pool(&self, pool: &StoragePool) -> Result<()> {
-        // Check if ZFS pool exists
-        let output = Command::new("zfs")
-            .arg("list")
-            .arg("-H")
-            .arg(&pool.path)
-            .output()
+        let dataset = zfs_name(&pool.path)?;
+        query(ZfsQuery::Exists { dataset })
             .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to check ZFS pool: {}", e))
+            .map_err(|e| match e {
+                horcrux_common::Error::System(_) => horcrux_common::Error::InvalidConfig(format!(
+                    "ZFS pool {} does not exist",
+                    pool.path
+                )),
+                other => other,
             })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::InvalidConfig(format!(
-                "ZFS pool {} does not exist",
-                pool.path
-            )));
-        }
-
         Ok(())
     }
 
-    /// Create a ZFS volume (zvol)
+    /// Create a ZFS volume (zvol). `vm_id` records the VM the volume is made for (the helper keeps a root-owned owner record).
     pub async fn create_volume(
         &self,
         pool_path: &str,
         volume_name: &str,
         size_gb: u64,
     ) -> Result<String> {
+        self.create_volume_for(pool_path, volume_name, size_gb, None)
+            .await
+    }
+
+    pub async fn create_volume_for(
+        &self,
+        pool_path: &str,
+        volume_name: &str,
+        size_gb: u64,
+        vm_id: Option<&str>,
+    ) -> Result<String> {
         super::check_names(&[volume_name])?;
         info!(
             "Creating ZFS volume: {}/{} ({}GB)",
             pool_path, volume_name, size_gb
         );
-
         let volume_path = format!("{}/{}", pool_path, volume_name);
-
-        // Create zvol
-        let output = Command::new("zfs")
-            .arg("create")
-            .arg("-V")
-            .arg(format!("{}G", size_gb))
-            .arg(&volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create ZFS volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create ZFS volume: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create ZFS volume: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsVolumeCreate {
+            dataset: zfs_name(&volume_path)?,
+            size_bytes: size_gb.saturating_mul(GB),
+            sparse: false,
+            vm_id: vm_id.map(|v| VmId::new(v).map_err(bad)).transpose()?,
+        })
+        .await?;
         // Return device path
         Ok(format!("/dev/zvol/{}", volume_path))
     }
@@ -89,27 +86,12 @@ impl ZfsManager {
     pub async fn delete_volume(&self, pool_path: &str, volume_name: &str) -> Result<()> {
         super::check_names(&[volume_name])?;
         info!("Deleting ZFS volume: {}/{}", pool_path, volume_name);
-
         let volume_path = format!("{}/{}", pool_path, volume_name);
-
-        let output = Command::new("zfs")
-            .arg("destroy")
-            .arg(&volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete ZFS volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to delete ZFS volume: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete ZFS volume: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsDestroy {
+            dataset: zfs_name(&volume_path)?,
+            recursive: false,
+        })
+        .await?;
         Ok(())
     }
 
@@ -125,27 +107,11 @@ impl ZfsManager {
             "Creating ZFS snapshot: {}/{}@{}",
             pool_path, volume_name, snapshot_name
         );
-
-        let snapshot_path = format!("{}/{}@{}", pool_path, volume_name, snapshot_name);
-
-        let output = Command::new("zfs")
-            .arg("snapshot")
-            .arg(&snapshot_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create ZFS snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create ZFS snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create ZFS snapshot: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsSnapshot {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            snap: label(snapshot_name)?,
+        })
+        .await?;
         Ok(())
     }
 
@@ -161,27 +127,11 @@ impl ZfsManager {
             "Restoring ZFS snapshot: {}/{}@{}",
             pool_path, volume_name, snapshot_name
         );
-
-        let snapshot_path = format!("{}/{}@{}", pool_path, volume_name, snapshot_name);
-
-        let output = Command::new("zfs")
-            .arg("rollback")
-            .arg(&snapshot_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to restore ZFS snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to restore ZFS snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to restore ZFS snapshot: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsRollback {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            snap: label(snapshot_name)?,
+        })
+        .await?;
         Ok(())
     }
 
@@ -198,82 +148,32 @@ impl ZfsManager {
             "Cloning ZFS snapshot: {}/{}@{} -> {}",
             pool_path, volume_name, snapshot_name, clone_name
         );
-
-        let snapshot_path = format!("{}/{}@{}", pool_path, volume_name, snapshot_name);
         let clone_path = format!("{}/{}", pool_path, clone_name);
-
-        let output = Command::new("zfs")
-            .arg("clone")
-            .arg(&snapshot_path)
-            .arg(&clone_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to clone ZFS snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to clone ZFS snapshot: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone ZFS snapshot: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsClone {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            snap: label(snapshot_name)?,
+            target: zfs_name(&clone_path)?,
+        })
+        .await?;
         Ok(format!("/dev/zvol/{}", clone_path))
     }
 
-    /// Check if ZFS is available
+    /// Is ZFS on this node (does `zfs version` answer)?
     pub fn check_zfs_available() -> bool {
-        std::process::Command::new("zfs")
-            .arg("version")
-            .output()
-            .is_ok()
+        helper::query_blocking(ZfsQuery::Version {}).is_ok()
     }
 
     /// Get ZFS version
     pub async fn get_zfs_version() -> Result<String> {
-        let output = Command::new("zfs")
-            .arg("version")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get ZFS version: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "ZFS not found or not working".to_string(),
-            ));
-        }
-
-        let version = String::from_utf8_lossy(&output.stdout);
+        let version = query(ZfsQuery::Version {}).await.map_err(|_| {
+            horcrux_common::Error::System("ZFS not found or not working".to_string())
+        })?;
         Ok(version.lines().next().unwrap_or("Unknown").to_string())
     }
 
     /// List all ZFS pools
     pub async fn list_pools(&self) -> Result<Vec<ZfsPoolInfo>> {
-        let output = Command::new("zpool")
-            .arg("list")
-            .arg("-H")
-            .arg("-o")
-            .arg("name,size,alloc,free,health,cap")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to list ZFS pools: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to list ZFS pools: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = query(ZfsQuery::Pools {}).await?;
         let pools = stdout
             .lines()
             .filter_map(|line| {
@@ -292,103 +192,45 @@ impl ZfsManager {
                 }
             })
             .collect();
-
         Ok(pools)
     }
 
     /// Get pool status and health details
     pub async fn get_pool_status(&self, pool_name: &str) -> Result<String> {
-        let output = Command::new("zpool")
-            .arg("status")
-            .arg(pool_name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get pool status: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to get pool status: {}",
-                stderr
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        query(ZfsQuery::PoolStatus {
+            pool: PoolName::new(pool_name).map_err(bad)?,
+        })
+        .await
     }
 
     /// Start a scrub on a ZFS pool
     pub async fn start_scrub(&self, pool_name: &str) -> Result<()> {
         info!("Starting scrub on pool: {}", pool_name);
-
-        let output = Command::new("zpool")
-            .arg("scrub")
-            .arg(pool_name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to start scrub: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to start scrub: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZpoolScrub {
+            pool: PoolName::new(pool_name).map_err(bad)?,
+            stop: false,
+        })
+        .await?;
         Ok(())
     }
 
     /// Stop a running scrub
     pub async fn stop_scrub(&self, pool_name: &str) -> Result<()> {
         info!("Stopping scrub on pool: {}", pool_name);
-
-        let output = Command::new("zpool")
-            .arg("scrub")
-            .arg("-s")
-            .arg(pool_name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to stop scrub: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to stop scrub: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZpoolScrub {
+            pool: PoolName::new(pool_name).map_err(bad)?,
+            stop: true,
+        })
+        .await?;
         Ok(())
     }
 
     /// List snapshots for a volume
     pub async fn list_snapshots(&self, volume_path: &str) -> Result<Vec<ZfsSnapshotInfo>> {
-        let output = Command::new("zfs")
-            .arg("list")
-            .arg("-t")
-            .arg("snapshot")
-            .arg("-H")
-            .arg("-r")
-            .arg("-o")
-            .arg("name,used,refer,creation")
-            .arg(volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to list snapshots: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to list snapshots: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = query(ZfsQuery::Snapshots {
+            dataset: zfs_name(volume_path)?,
+        })
+        .await?;
         let snapshots = stdout
             .lines()
             .filter_map(|line| {
@@ -396,7 +238,6 @@ impl ZfsManager {
                 if parts.len() >= 4 {
                     let name = parts[0].to_string();
                     let snapshot_name = name.split('@').next_back().unwrap_or(&name).to_string();
-
                     Some(ZfsSnapshotInfo {
                         full_name: name,
                         name: snapshot_name,
@@ -409,7 +250,6 @@ impl ZfsManager {
                 }
             })
             .collect();
-
         Ok(snapshots)
     }
 
@@ -425,68 +265,43 @@ impl ZfsManager {
             "Deleting ZFS snapshot: {}/{}@{}",
             pool_path, volume_name, snapshot_name
         );
-
-        let snapshot_path = format!("{}/{}@{}", pool_path, volume_name, snapshot_name);
-
-        let output = Command::new("zfs")
-            .arg("destroy")
-            .arg(&snapshot_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete snapshot: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsSnapshotDestroy {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            snap: label(snapshot_name)?,
+        })
+        .await?;
         Ok(())
     }
 
-    /// Send a snapshot to stdout (for piping to another host)
-    pub async fn send_snapshot(
+    /// Send a snapshot into a new file (below the helper's write roots), for copying to another host.
+    /// `dataset` is the volume path, `snapshot_name` the label after `@`.
+    pub async fn send_snapshot_to_file(
         &self,
-        snapshot_path: &str,
+        dataset: &str,
+        snapshot_name: &str,
         incremental_base: Option<&str>,
-    ) -> Result<tokio::process::Child> {
-        info!("Sending ZFS snapshot: {}", snapshot_path);
-
-        let mut cmd = Command::new("zfs");
-        cmd.arg("send");
-
-        if let Some(base) = incremental_base {
-            cmd.arg("-i").arg(base);
-        }
-
-        cmd.arg(snapshot_path).stdout(std::process::Stdio::piped());
-
-        let child = cmd.spawn().map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to start ZFS send: {}", e))
-        })?;
-
-        Ok(child)
+        path: &str,
+    ) -> Result<()> {
+        info!("Sending ZFS snapshot: {}@{}", dataset, snapshot_name);
+        call(Op::ZfsSendToFile {
+            dataset: zfs_name(dataset)?,
+            snap: label(snapshot_name)?,
+            from_snap: incremental_base.map(label).transpose()?,
+            path: AbsPath::new(path).map_err(bad)?,
+        })
+        .await?;
+        Ok(())
     }
 
-    /// Receive a snapshot from stdin
-    pub async fn receive_snapshot(&self, target_path: &str) -> Result<tokio::process::Child> {
+    /// Receive a stream file (below the helper's roots) into `target_path`.
+    pub async fn receive_snapshot_from_file(&self, path: &str, target_path: &str) -> Result<()> {
         info!("Receiving ZFS snapshot to: {}", target_path);
-
-        let child = Command::new("zfs")
-            .arg("receive")
-            .arg("-F")
-            .arg(target_path)
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to start ZFS receive: {}", e))
-            })?;
-
-        Ok(child)
+        call(Op::ZfsReceiveFromFile {
+            path: AbsPath::new(path).map_err(bad)?,
+            target: zfs_name(target_path)?,
+        })
+        .await?;
+        Ok(())
     }
 
     /// Resize a volume
@@ -501,55 +316,21 @@ impl ZfsManager {
             "Resizing ZFS volume: {}/{} to {}GB",
             pool_path, volume_name, new_size_gb
         );
-
-        let volume_path = format!("{}/{}", pool_path, volume_name);
-
-        let output = Command::new("zfs")
-            .arg("set")
-            .arg(format!("volsize={}G", new_size_gb))
-            .arg(&volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to resize volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to resize volume: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsVolumeResize {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            size_bytes: new_size_gb.saturating_mul(GB),
+        })
+        .await?;
         Ok(())
     }
 
     /// Get volume properties
     pub async fn get_volume_properties(&self, volume_path: &str) -> Result<ZfsVolumeProperties> {
-        let output = Command::new("zfs")
-            .arg("get")
-            .arg("-H")
-            .arg("-p")
-            .arg("volsize,used,available,compression,compressratio,referenced")
-            .arg(volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get volume properties: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to get volume properties: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = query(ZfsQuery::VolumeProps {
+            dataset: zfs_name(volume_path)?,
+        })
+        .await?;
         let mut props = ZfsVolumeProperties::default();
-
         for line in stdout.lines() {
             let parts: Vec<_> = line.split('\t').collect();
             if parts.len() >= 3 {
@@ -564,7 +345,6 @@ impl ZfsManager {
                 }
             }
         }
-
         Ok(props)
     }
 
@@ -575,25 +355,11 @@ impl ZfsManager {
         compression: &str, // lz4, zstd, gzip, off
     ) -> Result<()> {
         info!("Setting compression {} on: {}", compression, volume_path);
-
-        let output = Command::new("zfs")
-            .arg("set")
-            .arg(format!("compression={}", compression))
-            .arg(volume_path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to set compression: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to set compression: {}",
-                stderr
-            )));
-        }
-
+        call(Op::ZfsSetCompression {
+            dataset: zfs_name(volume_path)?,
+            compression: ZfsCompression::new(compression).map_err(bad)?,
+        })
+        .await?;
         Ok(())
     }
 }
