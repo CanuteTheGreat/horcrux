@@ -38,12 +38,17 @@ set -u
 # the image's sync hooks (horcrux-restore-dev: an hour of binary merges) are left out here: this job measures what the BINHOST lacks, not what the hooks repair
 for d in /etc/portage/postsync.d /etc/portage/repo.postsync.d; do [ -d "$d" ] && mv "$d" "$d.off"; done
 echo "== emaint sync -a"; emaint sync -a > /tmp/sync.log 2>&1; echo "sync rc=$?"; tail -5 /tmp/sync.log
+# horcrux-autoupdate does this before @world (CONFIG_FIRST, CONFIG_PKGS): the packages that carry the Portage configuration are updated alone first, so an OLD image's
+# make.conf / binrepos.conf are already the current ones when the world is resolved (x11-wm/mutter and sys-fs/zfs were planned as compiles only because the
+# published image still had its old --usepkg-exclude / getbinpkg-exclude entries). Same list, same options; the outcome is printed, never fatal (as in the updater).
+echo "== config first"; timeout 1800 emerge --ask=n --color=n --quiet-build=y --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate > /tmp/config-first.log 2>&1; echo "config-first rc=$?"; tail -5 /tmp/config-first.log
 echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
 EOS
 docker cp "$out/plan.sh" "$cname":/r/plan.sh
 docker exec "$cname" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc proc /r/proc; mount --rbind /dev /r/dev; mount -t tmpfs tmpfs /r/run; chroot /r /bin/bash /plan.sh' | tee "$out/$label.log"
 docker cp "$cname":/r/tmp/plan.txt "$out/$label.plan.txt"
 docker cp "$cname":/r/tmp/sync.log "$out/$label.sync.log" || true
+docker cp "$cname":/r/tmp/config-first.log "$out/$label.config-first.log" || true
 
 plan="$out/$label.plan.txt"
 if grep -q "^\[ebuild\|^\[binary" "$plan"; then :; else echo "FAIL $label: the plan did not resolve"; tail -20 "$plan"; exit 1; fi

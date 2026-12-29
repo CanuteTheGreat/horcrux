@@ -13,6 +13,7 @@ KEYWORDS="amd64 arm64"
 
 RDEPEND="dev-vcs/git"
 
+# -r20: sys-fs/zfs (userland + module, one package since OpenZFS 2.4) comes from the lane's binary on a machine with the binary kernel (horcrux-kernel-binpkg-policy, run from pkg_postinst).
 # -r18: GitHub fallback for every binhost repo on the main address (ctg-binhost-fallback, run from pkg_postinst; the setup script and horcrux-profile write it for new machines).
 # -r17: media-libs/nvidia-vaapi-driver ~amd64 (horcrux-roles keywords), for sys-apps/horcrux-video-accel on machines with the proprietary NVIDIA driver.
 src_install() {
@@ -20,7 +21,7 @@ src_install() {
 	insinto /etc/portage/binrepos.conf
 	doins "${FILESDIR}/00-horcrux-kernel.conf"
 	exeinto /usr/libexec/horcrux
-	doexe "${FILESDIR}/ctg-binhost-fallback"
+	doexe "${FILESDIR}/ctg-binhost-fallback" "${FILESDIR}/horcrux-kernel-binpkg-policy"
 	insinto /etc/portage/repos.conf
 	doins "${FILESDIR}/horcrux.conf"
 	# keywords the Horcrux role packages need (testing on ::gentoo). They live HERE, not in the role package: Portage reads package.accept_keywords while it
@@ -70,6 +71,9 @@ pkg_postinst() {
 	if [[ -f ${mc} ]] && grep -q -- '--usepkg-exclude=x11-wm/mutter' "${mc}"; then
 		sed -i -E 's# ?--usepkg-exclude=x11-wm/mutter( |")#\1#g' "${mc}" && elog "make.conf: x11-wm/mutter is no longer built from source; the binhost's build has the ScreenCast patch"
 	fi
+	# sys-fs/zfs on a machine with the binary kernel: the lane's package (built against that very kernel) instead of a compile after every kernel update.
+	# Nothing changes when a kernel built from source is installed (horcrux-autoupdate excludes the module packages itself then).
+	"${EROOT}"/usr/libexec/horcrux/horcrux-kernel-binpkg-policy "${EROOT}"/etc "${EROOT}"/var/db/pkg || true
 	if [[ -d ${EROOT}/var/db/repos/horcrux && ! -d ${EROOT}/var/db/repos/horcrux/.git ]]; then
 		ewarn "${EROOT}/var/db/repos/horcrux is a frozen copy from the installer, not a git checkout. Portage refuses to clone into it:"
 		ewarn "  mv /var/db/repos/horcrux /var/db/repos/horcrux.frozen && emaint sync -r horcrux && rm -rf /var/db/repos/horcrux.frozen"
