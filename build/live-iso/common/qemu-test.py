@@ -1192,6 +1192,14 @@ def serial_tail(vm, n=12):
         lines = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).strip() for l in raw.decode(errors="replace").splitlines()]
         tail = [l for l in lines if l][-n:]
         print("--- last serial lines of the hung install ---\n" + "\n".join(tail) + "\n---", flush=True)
+        try:        # a guest kernel that panicked: the line that says WHY is far above the stack dump (run 67011 shard 1: tail was only the trace)
+            with open(vm.log.name, "rb") as f:
+                whole = [re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", l).strip() for l in f.read().decode(errors="replace").splitlines()]
+            why = [l for l in whole if re.search(r"Kernel panic|Oops|BUG:|Out of memory|oom-kill|hung_task|blocked for more than|soft lockup|rcu.*stall|Call trace|Internal error", l, re.I)]
+            if why:
+                print("--- kernel complaints in the serial log (first 12 of %d) ---\n" % len(why) + "\n".join(why[:12]) + "\n---", flush=True)
+        except Exception:
+            pass
         return " | last serial: " + " // ".join(tail)[-700:]
     except Exception as e:  # diagnostics must never mask the failure
         return f" (no serial tail: {e})"
