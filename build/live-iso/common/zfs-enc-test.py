@@ -788,7 +788,10 @@ zpool export -f hxforeign 2>/dev/null; rm -rf $d; echo CLEANED
                     if os.path.exists(full):
                         tf.add(full, arcname=rel)
             b64 = base64.b64encode(buf.getvalue()).decode()
-            rc, t = self.sh(f"echo {b64} | base64 -d | tar xz -C /var/db/repos/horcrux && echo OVERLAY-COPIED", timeout=120)
+            tmp = os.path.join(self.z.out, "overlay-core.b64")
+            open(tmp, "w").write(b64)
+            prc, pt = qt.ssh_put(qt.FWD_SSH, self.key, tmp, "/tmp/overlay-core.b64")      # too large for an ssh argument (aarch64 run 66567: Argument list too long)
+            rc, t = self.sh("base64 -d /tmp/overlay-core.b64 | tar xz -C /var/db/repos/horcrux && echo OVERLAY-COPIED", timeout=120) if prc == 0 else (prc, pt)
             self.step("local-overlay-copied-for-the-world-check", "OVERLAY-COPIED" in t, f"{len(b64)} bytes of the branch's core packages over the synced overlay (branch not published yet)")
 
     def world_headless_check(self):

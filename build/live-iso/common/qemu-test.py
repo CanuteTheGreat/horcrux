@@ -3033,7 +3033,10 @@ sync
     def restrict(self):
         """`,restrict=on` on the guest's outside network unless --packages online: the guest can not reach the internet (hostfwd still works), so the
         installer's package update runs its OFFLINE path in every present flow (duration and results as before, plus the offline message on the last screen)"""
-        return "" if getattr(self.a, "packages", "offline") == "online" else ",restrict=on"
+        a = self.a
+        if getattr(a, "packages", "online") == "online" or getattr(a, "headless_gates", False):
+            return ""       # headless gates need the late network (chrony step, first-boot tree sync); the offline install is proven by the flows without them
+        return ",restrict=on"
 
     def packages_checks(self):
         """--packages online: what a user gets. The installed system must have today's packages: the installer's own update (package-update.json) or, for an
