@@ -139,7 +139,8 @@ def define(args):
                 txt = H.execute(H.init.is_active(H._unit("horcrux-handover")) + "; echo handover-active-rc=$?; date +%s; cat /proc/uptime; horcrux-handover due; echo due-rc=$?; ps -eo pid,ppid,stat,wchan:20,args | grep -E '[h]orcrux-handover| D ' ; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
                                 "/var/log/horcrux/netvm-console.log /var/log/horcrux/netvmd.log /etc/horcrux/occlumency/netvm.toml; do echo \"=== $f\"; tail -40 $f 2>&1; done; "
                                 "ls -la /var/log/horcrux /run/horcrux/occlumency; for f in /var/log/horcrux/*netvm* /var/log/horcrux/*qemu*; do echo \"=== $f\"; tail -30 $f; done; horcrux netvm status 2>&1; ip -br a; ip route; " + H.init.status_all() + " | head -30; dmesg | tail -30; "
-                                "readlink /sys/bus/pci/devices/" + ctx.get("card", "x") + "/driver; ls /run/horcrux/occlumency", 240)[1]
+                                "readlink /sys/bus/pci/devices/" + ctx.get("card", "x") + "/driver; ls /run/horcrux/occlumency; "
+                                "echo == setpriv; command -v setpriv; ls -l $(command -v setpriv); setpriv --version 2>&1; for u in 65534 61000; do setpriv --reuid=$u --regid=$u --clear-groups -- sh -c 'echo as-$u-ok' 2>&1; echo setpriv-$u-rc=$?; done; ls -ld /usr/bin /bin /bin/sh /var/lib/horcrux /var/lib/horcrux/vms 2>&1; ls -ld /var/lib/horcrux/vms/.isolation 2>&1", 240)[1]
                 break
               except Exception as e:
                 txt = f"diag failed: {e}"
