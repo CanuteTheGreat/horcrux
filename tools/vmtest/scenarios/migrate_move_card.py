@@ -118,6 +118,7 @@ def define(args):
     def run(m):
         H, L = m.hx, m.lan
         out = m.out
+        socketserver.ThreadingTCPServer.allow_reuse_address = True   # one process per case, one after the other on the same port: the last one's socket is still in TIME_WAIT
         srv = socketserver.ThreadingTCPServer(("0.0.0.0", HTTP_PORT), lambda *a, **k: http.server.SimpleHTTPRequestHandler(*a, directory=art, **k))
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()

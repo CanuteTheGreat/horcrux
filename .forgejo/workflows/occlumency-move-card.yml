@@ -112,7 +112,7 @@ jobs:
             python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg case=$c --arg init=${{ matrix.init }} \
               --arg base=$W/base.qcow2 --arg key=$W/base.key --arg art=$W/art --out $W/out-$c || rc=1
             echo "::endgroup::"
-            cat $W/out-$c/case.json 2>/dev/null; echo
+            cat $W/out-$c/case.json 2>/dev/null || true; echo
           done
           exit $rc
       - name: Evidence (always)
