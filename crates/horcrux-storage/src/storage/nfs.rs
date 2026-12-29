@@ -8,7 +8,6 @@
 use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command as AsyncCommand;
 use tracing::{error, info};
 
 /// Where the API keeps pool `id`'s export mounted:
@@ -52,38 +51,25 @@ impl NfsManager {
     /// Mount NFS export
     pub async fn mount_export(&self, config: &NfsConfig, mount_point: &str) -> Result<()> {
         info!("Mounting NFS export {} to {}", config.export, mount_point);
-
-        // Create mount point
-        tokio::fs::create_dir_all(mount_point).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to create mount point: {}", e))
+        // `server:/export/path`: the helper makes the directory and runs the mount with a fixed layout
+        let (server, export) = config.export.split_once(':').ok_or_else(|| {
+            horcrux_common::Error::InvalidConfig("Invalid NFS path format".to_string())
         })?;
-
-        let mut args = vec!["-t".to_string(), "nfs".to_string()];
-
-        // Add NFS version
-        if let Some(ref version) = config.version {
-            args.push("-o".to_string());
-            args.push(format!("vers={}", version));
-        }
-
-        args.push(config.export.clone());
-        args.push(mount_point.to_string());
-
-        let output = AsyncCommand::new("mount")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to mount NFS: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "NFS mount failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        let version = match config.version.as_deref() {
+            Some(v) => {
+                Some(horcrux_helper::proto::MountVersion::new(v).map_err(super::helper::bad)?)
+            }
+            None => None,
+        };
+        super::helper::mount(
+            horcrux_helper::proto::MountSpec::Nfs {
+                server: super::helper::host(server)?,
+                export: super::helper::share(export)?,
+                version,
+            },
+            mount_point,
+        )
+        .await
     }
 
     /// Mount the export on `dir` unless it is mounted already.
@@ -97,52 +83,19 @@ impl NfsManager {
     /// Unmount NFS export
     pub async fn unmount_export(&self, mount_point: &str) -> Result<()> {
         info!("Unmounting NFS export from {}", mount_point);
-
-        let output = AsyncCommand::new("umount")
-            .arg(mount_point)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to unmount: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Unmount failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::umount(mount_point).await
     }
 
     /// Test NFS mount
     async fn test_mount(&self, config: &NfsConfig) -> Result<()> {
-        let test_point = format!("/tmp/horcrux-nfs-test-{}", uuid::Uuid::new_v4());
-
-        match self.mount_export(config, &test_point).await {
-            Ok(_) => {
-                // Test write access
-                let test_file = format!("{}/test-{}", test_point, uuid::Uuid::new_v4());
-                match tokio::fs::write(&test_file, b"test").await {
-                    Ok(_) => {
-                        let _ = tokio::fs::remove_file(&test_file).await;
-                    }
-                    Err(e) => {
-                        error!("NFS write test failed: {}", e);
-                    }
-                }
-
-                // Unmount test mount
-                let _ = self.unmount_export(&test_point).await;
-                // Remove test directory
-                let _ = tokio::fs::remove_dir(&test_point).await;
-                Ok(())
-            }
-            Err(e) => {
-                let _ = tokio::fs::remove_dir(&test_point).await;
-                Err(e)
-            }
+        let test_point = super::helper::test_mount_dir("nfs");
+        self.mount_export(config, &test_point).await?;
+        // write access, tried by the helper; the trial mount goes again either way
+        if let Err(e) = super::helper::write_probe(&test_point).await {
+            error!("NFS write test failed: {}", e);
         }
+        let _ = self.unmount_export(&test_point).await;
+        Ok(())
     }
 
     /// Create a volume on NFS export
@@ -154,99 +107,33 @@ impl NfsManager {
     ) -> Result<String> {
         super::check_names(&[volume_name])?;
         let volume_path = format!("{}/{}.qcow2", mount_point, volume_name);
-
-        info!("Creating NFS volume: {} ({}GB)", volume_path, size_gb);
-
-        // Create qcow2 image
-        let output = AsyncCommand::new("qemu-img")
-            .args([
-                "create",
-                "-f",
-                "qcow2",
-                &volume_path,
-                &format!("{}G", size_gb),
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Volume creation failed: {}",
-                stderr
-            )));
-        }
-
+        tracing::info!("Creating volume {} ({}GB)", volume_path, size_gb);
+        super::helper::image_create_qcow2(&volume_path, size_gb).await?;
         Ok(volume_path)
     }
 
     /// Delete a volume from NFS export
     pub async fn delete_volume(&self, volume_path: &str) -> Result<()> {
-        info!("Deleting NFS volume: {}", volume_path);
-
-        tokio::fs::remove_file(volume_path).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to delete volume: {}", e))
-        })?;
-
-        Ok(())
+        tracing::info!("Deleting volume: {}", volume_path);
+        super::helper::image_delete(volume_path).await
     }
 
     /// Create a snapshot (copy-on-write)
     pub async fn create_snapshot(&self, volume_path: &str, snapshot_name: &str) -> Result<()> {
         super::check_names(&[snapshot_name])?;
         info!("Creating NFS snapshot: {}", snapshot_name);
-
+        // a qcow2 file on top of the volume (copy-on-write)
         let snapshot_path = format!("{}.{}", volume_path, snapshot_name);
-
-        // Create snapshot as qcow2 with backing file
-        let output = AsyncCommand::new("qemu-img")
-            .args([
-                "create",
-                "-f",
-                "qcow2",
-                "-b",
-                volume_path,
-                "-F",
-                "qcow2",
-                &snapshot_path,
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Snapshot creation failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::image_on_top_of(&snapshot_path, volume_path).await
     }
 
     /// List NFS exports on a server
     pub async fn list_exports(server: &str) -> Result<Vec<String>> {
-        let output = AsyncCommand::new("showmount")
-            .args(["-e", server])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to list exports: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to list exports: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let v = super::helper::call(horcrux_helper::proto::Op::ShowMount {
+            server: super::helper::host(server)?,
+        })
+        .await?;
+        let stdout = v["text"].as_str().unwrap_or_default();
         let exports: Vec<String> = stdout
             .lines()
             .skip(1) // Skip header

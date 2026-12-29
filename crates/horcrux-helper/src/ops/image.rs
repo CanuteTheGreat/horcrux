@@ -7,7 +7,7 @@
 use super::own::{self, run};
 use super::{Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
-use crate::proto::{AbsPath, CloudText, ImageFormat, VmId};
+use crate::proto::{AbsPath, CloudText, ImageFormat, SnapLabel, VmId};
 use std::path::{Path, PathBuf};
 
 fn qemu_img(ctx: &Ctx) -> Vec<String> {
@@ -116,6 +116,22 @@ pub fn resize(ctx: &Ctx, path: &AbsPath, format: ImageFormat, size_bytes: u64) -
             format.as_str(),
             &real.to_string_lossy(),
             &size_bytes.to_string(),
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+/// A qcow2 internal snapshot: `-c` takes it, `-a` goes back to it.
+pub fn snapshot(ctx: &Ctx, path: &AbsPath, snap: &SnapLabel, apply: bool) -> OpResult {
+    let real = existing(ctx, path, Want::Rw)?;
+    not_held(ctx, &real)?;
+    run(
+        &qemu_img(ctx),
+        &[
+            "snapshot",
+            if apply { "-a" } else { "-c" },
+            snap.as_str(),
+            &real.to_string_lossy(),
         ],
     )?;
     Ok(serde_json::Value::Null)

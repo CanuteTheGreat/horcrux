@@ -414,6 +414,82 @@ checked_string!(
     "a ZFS compression setting"
 );
 
+checked_string!(
+    /// A server for a network mount: a host name or an address (letters, digits, `.`, `-`, `:` for IPv6), not starting with `-`.
+    MountHost,
+    |s| !s.is_empty()
+        && s.len() <= 253
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | ':')),
+    "a server name or address"
+);
+checked_string!(
+    /// An export, share or volume name: a plain path or name, no `..`, no option separators.
+    MountShare,
+    |s| !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('-')
+        && !s.split('/').any(|c| c == "..")
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/' | '@' | '+')),
+    "an export, share or volume name"
+);
+checked_string!(
+    /// A CIFS account or domain name: nothing that ends an option (`,`), no NUL or line break.
+    CifsName,
+    |s| !s.is_empty()
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '@' | '$' | '\\')),
+    "a CIFS user or domain name"
+);
+checked_string!(
+    /// A secret handed to the mount tool through its environment, never on a command line.
+    MountSecret,
+    |s| s.len() <= 256 && !s.contains(['\0', '\n', '\r']),
+    "a secret"
+);
+checked_string!(
+    /// A protocol version string: `4`, `4.1`, `3.0`, `2.1`.
+    MountVersion,
+    |s| !s.is_empty() && s.len() <= 5 && s.chars().all(|c| c.is_ascii_digit() || c == '.'),
+    "a protocol version"
+);
+
+/// A network file system and what it needs. Nothing here is a free-form option: each field becomes a fixed part of the command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "fs", deny_unknown_fields)]
+pub enum MountSpec {
+    Nfs {
+        server: MountHost,
+        export: MountShare,
+        version: Option<MountVersion>,
+    },
+    Cifs {
+        server: MountHost,
+        share: MountShare,
+        username: Option<CifsName>,
+        password: Option<MountSecret>,
+        domain: Option<CifsName>,
+        version: MountVersion,
+        read_only: bool,
+    },
+    Glusterfs {
+        server: MountHost,
+        volume: MountShare,
+        rdma: bool,
+        backup_servers: Vec<MountHost>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "q", deny_unknown_fields)]
+pub enum GlusterWhat {
+    List {},
+    Info { volume: MountShare },
+}
+
 /// Disk image formats the helper creates and resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1092,6 +1168,30 @@ pub enum Op {
     ZfsQuery {
         query: ZfsQuery,
     },
+    /// Mount a network file system on a new directory below a mount root; the helper makes the directory.
+    Mount {
+        spec: MountSpec,
+        target: AbsPath,
+    },
+    /// Unmount something the helper mounted (never `-f`, never `-l`).
+    Umount {
+        target: AbsPath,
+    },
+    /// The exports an NFS server offers (`showmount -e`).
+    ShowMount {
+        server: MountHost,
+    },
+    /// What a GlusterFS server says about its volumes (read-only).
+    GlusterQuery {
+        server: MountHost,
+        what: GlusterWhat,
+    },
+    /// A qcow2 internal snapshot of an image: take it, or go back to it.
+    ImageSnapshot {
+        path: AbsPath,
+        snap: SnapLabel,
+        apply: bool,
+    },
 }
 
 impl Op {
@@ -1139,6 +1239,11 @@ impl Op {
             Op::ZfsReceiveFromFile { .. } => "zfs_receive_from_file",
             Op::ZpoolScrub { .. } => "zpool_scrub",
             Op::ZfsQuery { .. } => "zfs_query",
+            Op::Mount { .. } => "mount",
+            Op::Umount { .. } => "umount",
+            Op::ShowMount { .. } => "show_mount",
+            Op::GlusterQuery { .. } => "gluster_query",
+            Op::ImageSnapshot { .. } => "image_snapshot",
         }
     }
     /// The thing this operation changes, for serialising operations on one object (a VM, or a ZFS dataset).
@@ -1154,6 +1259,7 @@ impl Op {
             | Op::ZfsSendToFile { dataset, .. } => Some(format!("zfs:{}", dataset.as_str())),
             Op::ImageCreate { path, .. }
             | Op::ImageResize { path, .. }
+            | Op::ImageSnapshot { path, .. }
             | Op::ImageDelete { path }
             | Op::CloudInitIso { path, .. } => Some(format!("image:{}", path.as_str())),
             Op::ImageConvert { dst, .. } | Op::ImageCopy { dst, .. } => {
@@ -1162,6 +1268,9 @@ impl Op {
             Op::ZfsClone { target, .. }
             | Op::ZfsCopy { target, .. }
             | Op::ZfsReceiveFromFile { target, .. } => Some(format!("zfs:{}", target.as_str())),
+            Op::Mount { target, .. } | Op::Umount { target } => {
+                Some(format!("mount:{}", target.as_str()))
+            }
             other => other.vm().map(|v| v.as_str().to_string()),
         }
     }
@@ -1201,7 +1310,12 @@ impl Op {
             | Op::ZfsSendToFile { .. }
             | Op::ZfsReceiveFromFile { .. }
             | Op::ZpoolScrub { .. }
-            | Op::ZfsQuery { .. } => None,
+            | Op::ZfsQuery { .. }
+            | Op::ShowMount { .. }
+            | Op::GlusterQuery { .. }
+            | Op::ImageSnapshot { .. }
+            | Op::Mount { .. }
+            | Op::Umount { .. } => None,
             Op::VmLaunch { vm_id, .. }
             | Op::VmStop { vm_id, .. }
             | Op::VmRelease { vm_id }

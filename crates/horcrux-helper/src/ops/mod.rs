@@ -2,6 +2,7 @@
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
 pub mod image;
+pub mod mounts;
 pub mod net;
 pub mod own;
 pub mod tap;
@@ -66,6 +67,7 @@ impl Ctx {
     }
     /// A root API that calls the operations itself: its own node defaults, no policy check.
     pub fn direct() -> Ctx {
+        own::inherit_path();
         Ctx {
             enforce: false,
             ..Ctx::new(Policy::builtin())
@@ -213,6 +215,11 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ZfsReceiveFromFile { path, target } => zfs::receive_from_file(ctx, path, target),
         Op::ZpoolScrub { pool, stop } => zfs::scrub(ctx, pool, *stop),
         Op::ZfsQuery { query } => zfs::query(ctx, query),
+        Op::Mount { spec, target } => mounts::mount(ctx, spec, target),
+        Op::Umount { target } => mounts::umount(ctx, target),
+        Op::ShowMount { server } => mounts::show_mount(ctx, server),
+        Op::GlusterQuery { server, what } => mounts::gluster_query(ctx, server, what),
+        Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
     };
     match r {
         Ok(data) => {

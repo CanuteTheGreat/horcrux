@@ -7,7 +7,6 @@
 use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command as AsyncCommand;
 
 /// GlusterFS manager
 pub struct GlusterFsManager {}
@@ -90,50 +89,21 @@ impl GlusterFsManager {
             config.volume,
             mount_point
         );
-
-        // Create mount point if it doesn't exist
-        tokio::fs::create_dir_all(mount_point).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to create mount point: {}", e))
-        })?;
-
-        // Build mount options
-        let mut opts = vec![
-            format!("transport={}", config.transport.as_str()),
-            "log-level=WARNING".to_string(),
-        ];
-
-        // Add backup volfile servers for HA
-        if !config.backup_volfile_servers.is_empty() {
-            opts.push(format!(
-                "backup-volfile-servers={}",
-                config.backup_volfile_servers.join(":")
-            ));
-        }
-
-        let options = opts.join(",");
-
-        // Mount using glusterfs FUSE client
-        let output = AsyncCommand::new("mount")
-            .args([
-                "-t",
-                "glusterfs",
-                "-o",
-                &options,
-                &format!("{}:/{}", config.server, config.volume),
-                mount_point,
-            ])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Mount command failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to mount GlusterFS: {}",
-                stderr
-            )));
-        }
-
+        let backup = config
+            .backup_volfile_servers
+            .iter()
+            .map(|b| super::helper::host(b))
+            .collect::<Result<Vec<_>>>()?;
+        super::helper::mount(
+            horcrux_helper::proto::MountSpec::Glusterfs {
+                server: super::helper::host(&config.server)?,
+                volume: super::helper::share(&config.volume)?,
+                rdma: config.transport.as_str() == "rdma",
+                backup_servers: backup,
+            },
+            mount_point,
+        )
+        .await?;
         tracing::info!("Successfully mounted GlusterFS volume");
 
         // Test mount by creating a test file
@@ -145,60 +115,25 @@ impl GlusterFsManager {
     /// Unmount GlusterFS volume
     pub async fn unmount_volume(&self, mount_point: &str) -> Result<()> {
         tracing::info!("Unmounting GlusterFS volume from {}", mount_point);
-
-        let output = AsyncCommand::new("umount")
-            .arg(mount_point)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Unmount failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to unmount: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::umount(mount_point).await
     }
 
     /// Test mount by creating a test file
     async fn test_mount(&self, mount_point: &str) -> Result<()> {
-        use std::path::PathBuf;
-
-        let test_file = PathBuf::from(mount_point).join(".horcrux_test");
-
-        tokio::fs::write(&test_file, b"test").await.map_err(|e| {
-            horcrux_common::Error::System(format!("Mount test write failed: {}", e))
-        })?;
-
-        tokio::fs::remove_file(&test_file).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Mount test cleanup failed: {}", e))
-        })?;
-
-        Ok(())
+        super::helper::write_probe(mount_point)
+            .await
+            .map_err(|e| horcrux_common::Error::System(format!("Mount test write failed: {e}")))
     }
 
     /// Get GlusterFS volume information
     pub async fn get_volume_info(&self, server: &str, volume: &str) -> Result<GlusterFsVolumeInfo> {
-        let output = AsyncCommand::new("gluster")
-            .args(["--remote-host", server, "volume", "info", volume])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get volume info: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Volume info failed: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = super::helper::gluster(
+            server,
+            horcrux_helper::proto::GlusterWhat::Info {
+                volume: super::helper::share(volume)?,
+            },
+        )
+        .await?;
         self.parse_volume_info(volume, &stdout)
     }
 
@@ -260,71 +195,28 @@ impl GlusterFsManager {
         size_gb: u64,
     ) -> Result<String> {
         super::check_names(&[volume_name])?;
-        use std::path::PathBuf;
-
         tracing::info!("Creating {}GB volume {} on GlusterFS", size_gb, volume_name);
-
-        let volume_path = PathBuf::from(mount_point).join(format!("{}.qcow2", volume_name));
-
-        // Create qcow2 image
-        let output = AsyncCommand::new("qemu-img")
-            .args([
-                "create",
-                "-f",
-                "qcow2",
-                volume_path.to_str().unwrap(),
-                &format!("{}G", size_gb),
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Volume creation failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(volume_path.to_string_lossy().to_string())
+        let volume_path = format!(
+            "{}/{}.qcow2",
+            mount_point.trim_end_matches('/'),
+            volume_name
+        );
+        super::helper::image_create_qcow2(&volume_path, size_gb).await?;
+        Ok(volume_path)
     }
 
     /// Delete volume
     pub async fn delete_volume(&self, volume_path: &str) -> Result<()> {
-        tracing::info!("Deleting GlusterFS volume: {}", volume_path);
-
-        tokio::fs::remove_file(volume_path).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to delete volume: {}", e))
-        })?;
-
-        Ok(())
+        tracing::info!("Deleting volume: {}", volume_path);
+        super::helper::image_delete(volume_path).await
     }
 
     /// Create snapshot
     pub async fn create_snapshot(&self, volume_path: &str, snapshot_name: &str) -> Result<String> {
         super::check_names(&[snapshot_name])?;
         tracing::info!("Creating snapshot {} of {}", snapshot_name, volume_path);
-
-        // Use qcow2 internal snapshots
-        let output = AsyncCommand::new("qemu-img")
-            .args(["snapshot", "-c", snapshot_name, volume_path])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Snapshot creation failed: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create snapshot: {}",
-                stderr
-            )));
-        }
-
+        // qcow2 internal snapshot
+        super::helper::image_snapshot(volume_path, snapshot_name, false).await?;
         Ok(snapshot_name.to_string())
     }
 
@@ -336,50 +228,19 @@ impl GlusterFsManager {
             volume_path,
             snapshot_name
         );
-
-        // Apply (roll back to) a qcow2 internal snapshot created by `create_snapshot`
-        let output = AsyncCommand::new("qemu-img")
-            .args(["snapshot", "-a", snapshot_name, volume_path])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Snapshot restore failed: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to restore snapshot: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        // apply (roll back to) a qcow2 internal snapshot made by `create_snapshot`
+        super::helper::image_snapshot(volume_path, snapshot_name, true).await
     }
 
     /// List GlusterFS volumes on server
     pub async fn list_volumes(server: &str) -> Result<Vec<String>> {
-        let output = AsyncCommand::new("gluster")
-            .args(["--remote-host", server, "volume", "list"])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to list volumes: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Volume list failed: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout =
+            super::helper::gluster(server, horcrux_helper::proto::GlusterWhat::List {}).await?;
         let volumes = stdout
             .lines()
             .map(|l| l.trim().to_string())
             .filter(|l| !l.is_empty())
             .collect();
-
         Ok(volumes)
     }
 

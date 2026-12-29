@@ -10,7 +10,6 @@
 //! unmounted directory cannot silently fill the root file system.
 use super::StoragePool;
 use horcrux_common::{Error, Result};
-use tokio::process::Command as AsyncCommand;
 
 pub struct CephFsManager {}
 
@@ -83,30 +82,14 @@ impl CephFsManager {
     ) -> Result<String> {
         super::check_names(&[volume_name])?;
         let volume_path = format!("{}/{}.qcow2", mount_point, volume_name);
-        let output = AsyncCommand::new("qemu-img")
-            .args([
-                "create",
-                "-f",
-                "qcow2",
-                &volume_path,
-                &format!("{size_gb}G"),
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::System(format!("Failed to create volume: {e}")))?;
-        if !output.status.success() {
-            return Err(Error::System(format!(
-                "Volume creation failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+        tracing::info!("Creating volume {} ({}GB)", volume_path, size_gb);
+        super::helper::image_create_qcow2(&volume_path, size_gb).await?;
         Ok(volume_path)
     }
 
     pub async fn delete_volume(&self, volume_path: &str) -> Result<()> {
-        tokio::fs::remove_file(volume_path)
-            .await
-            .map_err(|e| Error::System(format!("Failed to delete volume: {e}")))
+        tracing::info!("Deleting volume: {}", volume_path);
+        super::helper::image_delete(volume_path).await
     }
 }
 

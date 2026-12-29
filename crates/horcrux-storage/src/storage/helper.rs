@@ -2,7 +2,10 @@
 //! in-process, an API that runs as its own account asks the helper daemon. Nothing here composes a command line.
 use horcrux_common::{Error, Result};
 use horcrux_helper::client::{backend, HelperError};
-use horcrux_helper::proto::{Code, Op, ProtoError, ZfsName, ZfsQuery};
+use horcrux_helper::proto::{
+    AbsPath, Code, GlusterWhat, ImageFormat, MountHost, MountShare, MountSpec, Op, ProtoError,
+    SnapLabel, ZfsName, ZfsQuery,
+};
 
 pub(crate) fn map_err(e: HelperError) -> Error {
     if !e.unreachable && matches!(e.code, Code::Refused | Code::NeedsRoot) {
@@ -45,4 +48,126 @@ pub(crate) async fn query(q: ZfsQuery) -> Result<String> {
 
 pub(crate) fn zfs_name(s: &str) -> Result<ZfsName> {
     ZfsName::new(s).map_err(bad)
+}
+
+pub(crate) fn abs(p: &str) -> Result<AbsPath> {
+    AbsPath::new(p).map_err(bad)
+}
+
+pub(crate) fn host(s: &str) -> Result<MountHost> {
+    MountHost::new(s).map_err(bad)
+}
+
+pub(crate) fn share(s: &str) -> Result<MountShare> {
+    MountShare::new(s).map_err(bad)
+}
+
+/// A new qcow2 volume of `size_gb` GiB.
+pub(crate) async fn image_create_qcow2(path: &str, size_gb: u64) -> Result<()> {
+    call(Op::ImageCreate {
+        path: abs(path)?,
+        format: ImageFormat::Qcow2,
+        size_bytes: size_gb.saturating_mul(1024 * 1024 * 1024),
+        backing: None,
+        backing_format: None,
+        vm_id: None,
+    })
+    .await
+    .map(|_| ())
+}
+
+/// The virtual size, in bytes, of an image (`qemu-img info`).
+pub(crate) async fn image_virtual_size(path: &str) -> Result<u64> {
+    let v = call(Op::ImageInfo { path: abs(path)? }).await?;
+    v["text"]
+        .as_str()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
+        .and_then(|v| v["virtual-size"].as_u64())
+        .ok_or_else(|| Error::System(format!("no virtual size for {path}")))
+}
+
+/// A qcow2 image on top of `backing` (a copy-on-write snapshot file).
+pub(crate) async fn image_on_top_of(path: &str, backing: &str) -> Result<()> {
+    let size = image_virtual_size(backing).await?;
+    call(Op::ImageCreate {
+        path: abs(path)?,
+        format: ImageFormat::Qcow2,
+        size_bytes: size,
+        backing: Some(abs(backing)?),
+        backing_format: Some(ImageFormat::Qcow2),
+        vm_id: None,
+    })
+    .await
+    .map(|_| ())
+}
+
+pub(crate) async fn image_delete(path: &str) -> Result<()> {
+    call(Op::ImageDelete { path: abs(path)? }).await.map(|_| ())
+}
+
+/// A qcow2 internal snapshot: taken, or applied.
+pub(crate) async fn image_snapshot(path: &str, snap: &str, apply: bool) -> Result<()> {
+    call(Op::ImageSnapshot {
+        path: abs(path)?,
+        snap: SnapLabel::new(snap).map_err(bad)?,
+        apply,
+    })
+    .await
+    .map(|_| ())
+}
+
+pub(crate) async fn mount(spec: MountSpec, target: &str) -> Result<()> {
+    call(Op::Mount {
+        spec,
+        target: abs(target)?,
+    })
+    .await
+    .map(|_| ())
+}
+
+pub(crate) async fn umount(target: &str) -> Result<()> {
+    call(Op::Umount {
+        target: abs(target)?,
+    })
+    .await
+    .map(|_| ())
+}
+
+pub(crate) async fn gluster(server: &str, what: GlusterWhat) -> Result<String> {
+    let v = call(Op::GlusterQuery {
+        server: host(server)?,
+        what,
+    })
+    .await?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}
+
+/// Whether the node can write below `dir` (a mount just made): a 1 MiB image made and removed by the helper.
+pub(crate) async fn write_probe(dir: &str) -> Result<()> {
+    let p = format!(
+        "{}/.horcrux-probe-{}.img",
+        dir.trim_end_matches('/'),
+        uuid::Uuid::new_v4()
+    );
+    call(Op::ImageCreate {
+        path: abs(&p)?,
+        format: ImageFormat::Raw,
+        size_bytes: 1024 * 1024,
+        backing: None,
+        backing_format: None,
+        vm_id: None,
+    })
+    .await?;
+    image_delete(&p).await
+}
+
+/// A fresh directory for a trial mount, below the mount root the helper's policy names by default.
+pub(crate) fn test_mount_dir(kind: &str) -> String {
+    let base = std::env::var("HORCRUX_DATA_DIR").unwrap_or_else(|_| "/var/lib/horcrux".into());
+    format!(
+        "{}/mnt/test/{}-{}",
+        base.trim_end_matches('/'),
+        kind,
+        uuid::Uuid::new_v4()
+    )
 }

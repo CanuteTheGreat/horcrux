@@ -16,6 +16,11 @@ pub struct StorageEnv {
     pub qemu_img: Vec<String>,
     /// empty = genisoimage, mkisofs, xorriso from `$PATH`; tests list stand-ins (matched by name suffix)
     pub iso_tools: Vec<String>,
+    /// empty = `mount`, `umount`, `showmount` from `$PATH`; tests list stand-ins
+    pub mount_tool: Vec<String>,
+    pub umount_tool: Vec<String>,
+    pub showmount_tool: Vec<String>,
+    pub gluster_tool: Vec<String>,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -31,6 +36,10 @@ impl StorageEnv {
             zpool: vec![],
             qemu_img: vec![],
             iso_tools: vec![],
+            mount_tool: vec![],
+            umount_tool: vec![],
+            showmount_tool: vec![],
+            gluster_tool: vec![],
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),
@@ -39,18 +48,43 @@ impl StorageEnv {
     }
 }
 
+/// A root API that runs the operations in its own process (`Ctx::direct`, the switch off) keeps the `$PATH` its tools were found
+/// with before the helper existed; the daemon always uses the fixed list below.
+static INHERIT_PATH: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn inherit_path() {
+    INHERIT_PATH.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn tool_path() -> String {
+    if INHERIT_PATH.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Ok(p) = std::env::var("PATH") {
+            if !p.is_empty() {
+                return p;
+            }
+        }
+    }
+    PATH.to_string()
+}
+
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 /// An answer is cut here: it has to fit in one reply frame.
 pub const MAX_OUT: usize = 48 * 1024;
 
 /// Run one program with a fixed environment and no input; stdout on success, the tool's stderr as the error.
 pub fn run(tool: &[String], args: &[&str]) -> Result<String, OpError> {
+    run_env(tool, args, &[])
+}
+
+/// As [`run`], with extra environment variables (a secret goes here, never into the argument list).
+pub fn run_env(tool: &[String], args: &[&str], env: &[(&str, &str)]) -> Result<String, OpError> {
     let out = Command::new(&tool[0])
         .args(&tool[1..])
         .args(args)
         .env_clear()
-        .env("PATH", PATH)
+        .env("PATH", tool_path())
         .env("LC_ALL", "C")
+        .envs(env.iter().copied())
         .stdin(Stdio::null())
         .output()
         .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;

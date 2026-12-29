@@ -9,7 +9,7 @@ api_user = "horcrux"
 # socket       = "/run/horcrux-helper/helper.sock"
 # sidecar_dir  = "/var/lib/horcrux/vms/sidecars"
 # run_dir      = "/var/run"
-# rw_roots     = ["/var/lib/horcrux/vms", "/var/lib/horcrux/storage"]
+# rw_roots     = ["/var/lib/horcrux/vms", "/var/lib/horcrux/storage", "/var/lib/horcrux/mnt"]
 # ro_roots     = ["/var/lib/horcrux/iso", "/var/lib/horcrux/images", "/usr/share/qemu", "/usr/share/OVMF", "/usr/share/edk2", "/usr/share/AAVMF", "/usr/share/seabios", "/usr/share/horcrux"]
 # socket_roots = ["/var/lib/horcrux/vms", "/run/horcrux", "/var/run/horcrux"]
 # devices      = ["/dev/kvm", "/dev/net/tun", "/dev/vhost-net", "/dev/vhost-vsock", "/dev/vfio/*", "/dev/zvol/**", "/dev/mapper/*", "/dev/bus/usb/*/*", "/dev/dri/*"]
@@ -21,3 +21,9 @@ api_user = "horcrux"
 # own mark (`horcrux:managed`, set by the helper when it creates a volume); after an upgrade run `horcrux-helperd adopt` once as root
 # to mark what the older version created below these entries. Never list a pool that holds the system (`rpool`) without a sub-dataset.
 # zfs_roots    = ["tank/horcrux"]
+
+# Network file systems (NFS, CIFS, GlusterFS): mounted only from these servers (exact names or addresses; "*" = any), only on a new
+# directory below one of the mount roots. Empty = no mount at all. The volume directories of a network pool must be root-owned
+# and closed to the API account (an export with no_root_squash), like every other write root.
+# mount_servers = ["nas.example.org"]
+# mount_roots   = ["/var/lib/horcrux/mnt"]

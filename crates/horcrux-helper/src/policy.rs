@@ -52,6 +52,12 @@ pub struct PolicyFile {
     /// disk must have been created for its VM through the helper).
     #[serde(default)]
     pub disk_owner: DiskOwnerMode,
+    /// Directories network file systems may be mounted below (one new directory per mount, made by the helper).
+    #[serde(default = "d_mount_roots")]
+    pub mount_roots: Vec<PathBuf>,
+    /// Servers (host names or addresses, exact) NFS, CIFS and GlusterFS may be mounted from; `*` = any. Empty by default: no mount.
+    #[serde(default)]
+    pub mount_servers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -74,10 +80,14 @@ fn d_sidecar() -> PathBuf {
 fn d_run_dir() -> PathBuf {
     "/var/run".into()
 }
+fn d_mount_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/mnt".into()]
+}
 fn d_rw_roots() -> Vec<PathBuf> {
     vec![
         "/var/lib/horcrux/vms".into(),
         "/var/lib/horcrux/storage".into(),
+        "/var/lib/horcrux/mnt".into(),
     ]
 }
 fn d_ro_roots() -> Vec<PathBuf> {
@@ -140,6 +150,8 @@ pub struct Policy {
     pub modules: Vec<String>,
     pub zfs_roots: Vec<String>,
     pub disk_owner: DiskOwnerMode,
+    pub mount_roots: Vec<PathBuf>,
+    pub mount_servers: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -196,7 +208,13 @@ impl Policy {
             }
         }
         // a root-owned allow list that names a missing directory is a typo, not a reason to start without it
-        for r in p.rw_roots.iter().chain(&p.ro_roots).chain(&p.socket_roots) {
+        for r in p
+            .rw_roots
+            .iter()
+            .chain(&p.ro_roots)
+            .chain(&p.socket_roots)
+            .chain(&p.mount_roots)
+        {
             if !r.is_absolute()
                 || r.components()
                     .any(|c| matches!(c, std::path::Component::ParentDir))
@@ -224,6 +242,8 @@ impl Policy {
             modules: f.modules,
             zfs_roots: f.zfs_roots,
             disk_owner: f.disk_owner,
+            mount_roots: f.mount_roots,
+            mount_servers: f.mount_servers,
             callers: vec![0],
             api: None,
             untrusted: vec![],
