@@ -116,10 +116,9 @@ struct Collect<'a> {
 }
 
 /// The `T` of every `Path<T>` in the text of a macro body.
-fn path_types_in_tokens(tokens: &proc_macro2::TokenStream) -> Vec<syn::Type> {
-    let text = tokens.to_string();
+fn path_types_in_text(text: &str) -> Vec<syn::Type> {
     let mut out = Vec::new();
-    let mut rest = text.as_str();
+    let mut rest = text;
     while let Some(i) = rest.find("Path <") {
         rest = &rest[i + "Path <".len()..];
         // balance the angle brackets of this Path<...>
@@ -236,21 +235,19 @@ impl<'ast> Visit<'ast> for Collect<'_> {
     fn visit_item_macro(&mut self, m: &'ast syn::ItemMacro) {
         if let Some(name) = &m.ident {
             // macro_rules! name { ... }
-            let t = path_types_in_tokens(&m.mac.tokens);
+            let t = path_types_in_text(&m.mac.tokens.to_string());
             if !t.is_empty() {
                 self.macro_paths.insert(name.to_string(), t);
             }
         } else if let Some(seg) = m.mac.path.segments.last() {
             // name!(a, b, c); at item level: the identifiers it is given
-            let idents = m
+            let idents: Vec<String> = m
                 .mac
                 .tokens
-                .clone()
-                .into_iter()
-                .filter_map(|t| match t {
-                    proc_macro2::TokenTree::Ident(i) => Some(i.to_string()),
-                    _ => None,
-                })
+                .to_string()
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .filter(|w| !w.is_empty() && !w.starts_with(|c: char| c.is_ascii_digit()))
+                .map(str::to_string)
                 .collect();
             self.macro_calls
                 .push((seg.ident.to_string(), self.file.to_string(), idents));
