@@ -100,7 +100,7 @@ fn pool_allowed(ctx: &Ctx, pool: &RbdPoolPath) -> Result<(), OpError> {
 
 /// `--size` text: whole GiB as `NG` (what the API always passed), else MiB.
 fn size_arg(b: u64) -> String {
-    if b % (1 << 30) == 0 {
+    if b.is_multiple_of(1 << 30) {
         format!("{}G", b >> 30)
     } else {
         format!("{}M", b >> 20)

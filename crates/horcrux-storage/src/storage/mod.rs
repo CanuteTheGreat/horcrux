@@ -1191,7 +1191,6 @@ impl StorageManager {
         self.refresh_pools(Some(pool_id)).await;
         let pool = self.get_pool_or_404(pool_id).await?;
         let gb = 1024 * 1024 * 1024;
-        let size_arg = format!("{new_size_gb}G");
 
         if let Some(path) = Self::file_volume_path(&pool, volume_name)? {
             let Some(cur) = file_volume_info(volume_name, &path) else {
@@ -1228,7 +1227,6 @@ impl StorageManager {
             return Ok(());
         }
 
-        let target = format!("{}/{}", pool.path, volume_name);
         match pool.storage_type {
             StorageType::Zfs => {
                 self.zfs

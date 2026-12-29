@@ -15,7 +15,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 
 static JOBS: Mutex<Option<HashMap<String, Vec<u32>>>> = Mutex::new(None);

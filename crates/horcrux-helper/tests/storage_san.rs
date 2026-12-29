@@ -426,7 +426,7 @@ fn shared_lvm_verbs_stay_in_the_listed_groups_and_never_touch_an_open_or_vm_volu
     assert!(l.log().contains("lvchange -aey vgsan/disk1"));
 }
 
-fn create(l: &Lab, dev: &str) -> serde_json::Value {
+fn create(_l: &Lab, dev: &str) -> serde_json::Value {
     json!({"op":"lvm_vg_create_shared","vg":"vgsan","device":dev,"timeout_secs":10})
 }
 

@@ -26,6 +26,7 @@ fn unicast(a: &IpAddr) -> bool {
     !a.is_multicast() && !a.is_unspecified()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn create(
     ctx: &Ctx,
     vni: u32,

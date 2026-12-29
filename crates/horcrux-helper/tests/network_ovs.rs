@@ -117,6 +117,7 @@ fn lab() -> Lab {
     }
 }
 
+#[allow(dead_code)]
 impl Lab {
     fn ask(&self, op: serde_json::Value) -> Reply {
         let mut s = UnixStream::connect(&self.sock).unwrap();
