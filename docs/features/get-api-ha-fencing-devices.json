@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/ha/fencing/devices",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/ha/fencing/devices",
+  "web": {
+    "pages/ha/failover.rs#list_fencing_devices": [
+      "<option value=\"Drac\"",
+      "<option value=\"Ilo\"",
+      "<option value=\"Ipmi\"",
+      "<option value=\"Libvirt\"",
+      "<option value=\"Manual\"",
+      "<option value=\"Redfish\"",
+      "<option value=\"SnmpPdu\"",
+      "<option value=\"Ssh\""
+    ]
+  }
+}

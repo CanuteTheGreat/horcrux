@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux policy reapply": {
+      "args": {},
+      "leaf": true,
+      "text": "Re-apply the ACTIVE policy to the current domains (after a domain was created or removed; also run at boot)"
+    }
+  },
+  "feature": "horcrux policy reapply",
+  "open": "P2",
+  "web": {}
+}

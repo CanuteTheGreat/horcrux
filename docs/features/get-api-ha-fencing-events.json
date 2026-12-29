@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/ha/fencing/events",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/ha/fencing/events",
+  "web": {}
+}

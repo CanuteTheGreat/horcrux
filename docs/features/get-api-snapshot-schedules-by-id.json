@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/snapshot-schedules/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/snapshot-schedules/:id",
+  "web": {}
+}

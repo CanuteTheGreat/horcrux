@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/power/status",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/power/status",
+  "web": {
+    "pages/ha/cluster_management.rs#get_cluster_power_status": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

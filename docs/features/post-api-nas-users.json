@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux nas user-create": {
+      "args": {
+        "full-name": {
+          "defaults": [],
+          "required": false,
+          "text": "Full name",
+          "values": []
+        },
+        "password": {
+          "defaults": [],
+          "required": true,
+          "text": "Password",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a NAS user"
+    }
+  },
+  "feature": "POST /api/nas/users",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/users",
+  "web": {}
+}

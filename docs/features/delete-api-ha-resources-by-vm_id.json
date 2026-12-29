@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux ha remove": {
+      "args": {
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Remove VM from HA"
+    }
+  },
+  "feature": "DELETE /api/ha/resources/:vm_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "DELETE /api/ha/resources/:vm_id",
+  "web": {}
+}

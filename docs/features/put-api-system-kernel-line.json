@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux kernel set": {
+      "args": {
+        "line": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Choose the kernel line: default (stable) or newest (opt-in)"
+    }
+  },
+  "feature": "PUT /api/system/kernel-line",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/system/kernel-line",
+  "web": {}
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux netvm check-config": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check a netvm.toml (default /etc/horcrux/occlumency/netvm.toml) without touching anything"
+    }
+  },
+  "feature": "horcrux netvm check-config",
+  "open": "P2",
+  "web": {}
+}

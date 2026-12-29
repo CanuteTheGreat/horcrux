@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/import/proxmox/jobs",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/import/proxmox/jobs",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/alerts/notifications",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/alerts/notifications",
+  "web": {}
+}

@@ -1,0 +1,24 @@
+{
+  "commands": {
+    "horcrux nas share-delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Share ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a NAS share"
+    }
+  },
+  "feature": "DELETE /api/nas/shares/:share_id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/shares/:share_id",
+  "web": {
+    "pages/nas/shares.rs#SharesPage": [
+      "create_signal(true)"
+    ]
+  }
+}

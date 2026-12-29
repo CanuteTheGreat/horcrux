@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux replication execute": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Execute replication job now"
+    }
+  },
+  "feature": "POST /api/replication/jobs/:id/execute",
+  "privilege": "Privilege { privilege: VmMigrate, path: \"/vms\" }",
+  "route": "POST /api/replication/jobs/:id/execute",
+  "web": {
+    "pages/replication_list.rs#execute_replication": [
+      "<option value=\"\"",
+      "<option value=\"daily\"",
+      "<option value=\"hourly\"",
+      "<option value=\"manual\"",
+      "<option value=\"weekly\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/globals.rs#execute_replication": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

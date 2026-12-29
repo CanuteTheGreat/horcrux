@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux container snapshots": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List an LXC container's snapshots (`pct listsnapshot`)"
+    }
+  },
+  "feature": "GET /api/containers/:id/snapshots",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers/:id\" }",
+  "route": "GET /api/containers/:id/snapshots",
+  "web": {}
+}

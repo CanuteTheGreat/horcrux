@@ -1,0 +1,45 @@
+{
+  "commands": {
+    "horcrux import libvirt list": {
+      "args": {
+        "cluster": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List local domains or all nodes"
+    }
+  },
+  "feature": "POST /api/vms/import/libvirt/list-cluster",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/libvirt/list-cluster",
+  "web": {
+    "pages/vm_import_libvirt.rs#list_cluster": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#list_cluster": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

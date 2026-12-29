@@ -1,0 +1,139 @@
+{
+  "commands": {
+    "horcrux vm resize-disk": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "index": {
+          "defaults": [],
+          "required": true,
+          "text": "Disk index (0 = first disk)",
+          "values": []
+        },
+        "size-gb": {
+          "defaults": [],
+          "required": true,
+          "text": "New size in GB",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Grow a VM disk (shrinking is refused)"
+    },
+    "horcrux vm set-disk-limits": {
+      "args": {
+        "clear": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove every limit of the disk",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "index": {
+          "defaults": [],
+          "required": true,
+          "text": "Disk index (0 = first disk)",
+          "values": []
+        },
+        "read-iops": {
+          "defaults": [],
+          "required": false,
+          "text": "Read limit in operations/s (0 = unlimited)",
+          "values": []
+        },
+        "read-mib": {
+          "defaults": [],
+          "required": false,
+          "text": "Read limit in MiB/s (0 = unlimited)",
+          "values": []
+        },
+        "write-iops": {
+          "defaults": [],
+          "required": false,
+          "text": "Write limit in operations/s (0 = unlimited)",
+          "values": []
+        },
+        "write-mib": {
+          "defaults": [],
+          "required": false,
+          "text": "Write limit in MiB/s (0 = unlimited)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show or change a VM disk's I/O limits (applied live to a running VM)"
+    }
+  },
+  "feature": "PUT /api/vms/:id/disks/:index",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/disks/:index",
+  "web": {
+    "pages/vm_hardware.rs#update_vm_disk": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/hardware.rs#update_vm_disk": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

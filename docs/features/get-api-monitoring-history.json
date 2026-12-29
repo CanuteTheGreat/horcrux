@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/monitoring/history",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/monitoring/history",
+  "web": {
+    "ui2/pages/shell_pages/overview.rs#index": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(\"cpu\")"
+    ]
+  }
+}

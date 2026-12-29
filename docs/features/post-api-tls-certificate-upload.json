@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "POST /api/tls/certificate/upload",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/system\" }",
+  "route": "POST /api/tls/certificate/upload",
+  "web": {
+    "pages/auth/certificates.rs#upload_certificate": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

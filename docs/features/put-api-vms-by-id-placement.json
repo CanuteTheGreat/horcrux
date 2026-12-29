@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/:id/placement",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/placement",
+  "web": {
+    "pages/ha/maintenance.rs#put_placement": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

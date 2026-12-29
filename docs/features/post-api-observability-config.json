@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/observability/config",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/observability/config",
+  "web": {
+    "pages/monitoring/observability.rs#ObservabilityPage": []
+  }
+}

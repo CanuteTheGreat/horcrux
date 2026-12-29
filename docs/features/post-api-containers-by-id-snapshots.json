@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux container snapshot": {
+      "args": {
+        "comment": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Take a snapshot of an LXC container (`pct snapshot`)"
+    }
+  },
+  "feature": "POST /api/containers/:id/snapshots",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSnapshot, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/snapshots",
+  "web": {}
+}

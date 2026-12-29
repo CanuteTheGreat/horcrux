@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/health/detailed",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /api/health/detailed",
+  "web": {}
+}

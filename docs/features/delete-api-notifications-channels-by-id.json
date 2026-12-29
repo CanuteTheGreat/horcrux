@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/notifications/channels/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/notifications/channels/:id",
+  "web": {
+    "pages/monitoring/notifications.rs#delete_notification_channel": [
+      "<option value=\"PATCH\"",
+      "<option value=\"POST\"",
+      "<option value=\"PUT\"",
+      "<option value=\"critical\"",
+      "<option value=\"discord\"",
+      "<option value=\"email\"",
+      "<option value=\"error\"",
+      "<option value=\"info\"",
+      "<option value=\"pagerduty\"",
+      "<option value=\"slack\"",
+      "<option value=\"teams\"",
+      "<option value=\"warning\"",
+      "<option value=\"webhook\"",
+      "create_signal(587)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

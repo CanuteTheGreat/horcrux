@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/statefulsets/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/statefulsets/:name",
+  "web": {}
+}

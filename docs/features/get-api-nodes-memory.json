@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/nodes/memory",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/nodes/memory",
+  "web": {
+    "pages/dashboard/basic_dashboard.rs#get_memory_headroom": []
+  }
+}

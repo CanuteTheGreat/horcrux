@@ -1,0 +1,32 @@
+{
+  "commands": {
+    "horcrux audit security": {
+      "args": {
+        "limit": {
+          "defaults": [
+            "20"
+          ],
+          "required": false,
+          "text": "Limit results",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show security events"
+    }
+  },
+  "feature": "GET /api/audit/security-events",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/audit/security-events",
+  "web": {
+    "pages/audit/audit_log.rs#get_audit_security_events": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"security\""
+    ]
+  }
+}

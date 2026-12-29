@@ -1,0 +1,341 @@
+{
+  "commands": {
+    "horcrux import esxi status": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the imported VM (run completes synchronously)"
+    },
+    "horcrux import hyperv status": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the target VM (run completes synchronously)"
+    },
+    "horcrux import image status": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the target VM (run completes synchronously)"
+    },
+    "horcrux import ova status": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the imported VM (run completes synchronously)"
+    },
+    "horcrux vm set": {
+      "args": {
+        "cpus": {
+          "defaults": [],
+          "required": false,
+          "text": "Number of CPUs",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "memory": {
+          "defaults": [],
+          "required": false,
+          "text": "Memory in MB",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "New name",
+          "values": []
+        },
+        "remove-hostpci": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove ALL passed-through PCI / mediated devices from the VM",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change a stopped VM's settings, or drop its passed-through PCI devices (`--remove-hostpci`) to recover a VM that a bad passthrough device keeps from booting"
+    },
+    "horcrux vm set-disk-limits": {
+      "args": {
+        "clear": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove every limit of the disk",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "index": {
+          "defaults": [],
+          "required": true,
+          "text": "Disk index (0 = first disk)",
+          "values": []
+        },
+        "read-iops": {
+          "defaults": [],
+          "required": false,
+          "text": "Read limit in operations/s (0 = unlimited)",
+          "values": []
+        },
+        "read-mib": {
+          "defaults": [],
+          "required": false,
+          "text": "Read limit in MiB/s (0 = unlimited)",
+          "values": []
+        },
+        "write-iops": {
+          "defaults": [],
+          "required": false,
+          "text": "Write limit in operations/s (0 = unlimited)",
+          "values": []
+        },
+        "write-mib": {
+          "defaults": [],
+          "required": false,
+          "text": "Write limit in MiB/s (0 = unlimited)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show or change a VM disk's I/O limits (applied live to a running VM)"
+    },
+    "horcrux vm show": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show VM details"
+    }
+  },
+  "feature": "GET /api/vms/:id",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id",
+  "web": {
+    "components/vm_power.rs#NewVmActions": [],
+    "components/vm_power.rs#get_vm": [],
+    "pages/console.rs#VmConsole": [
+      "<option value=\"\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"serial\"",
+      "<option value=\"spice\"",
+      "<option value=\"type\"",
+      "<option value=\"vnc\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/security_templates.rs#SecurityTemplatesPage": [
+      "<option value=\"isolated\"",
+      "<option value=\"lan\"",
+      "create_rw_signal(false)"
+    ],
+    "pages/vm_create.rs#get_vm": [
+      "<option value=\"aarch64\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_detail.rs#get_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "create_signal(false)"
+    ],
+    "pages/vm_devices.rs#get_vm": [
+      "<option value=\"\""
+    ],
+    "pages/vm_firewall.rs#get_vm": [
+      "create_signal(false)"
+    ],
+    "pages/vm_hardware.rs#get_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/console.rs#get_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/create_vm.rs#CreateVmPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"bridge\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"disk\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"macvtap\"",
+      "<option value=\"net\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tis\"",
+      "<option value=\"x86_64\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/create_vm.rs#get_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"bridge\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"disk\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"macvtap\"",
+      "<option value=\"net\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tis\"",
+      "<option value=\"x86_64\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#GuestDialogs": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/hardware.rs#get_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/summary.rs#get_vm": [
+      "create_rw_signal(\"\")",
+      "create_rw_signal(\"24h\")"
+    ]
+  }
+}

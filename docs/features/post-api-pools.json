@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "POST /api/pools",
+  "open": "P2",
+  "privilege": "Privilege { privilege: PoolAllocate, path: \"/pool\" }",
+  "route": "POST /api/pools",
+  "web": {
+    "pages/resource_pools.rs#create_resource_pool": [],
+    "ui2/pages/storage/rpools.rs#create_resource_pool": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

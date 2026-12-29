@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/helm/charts",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/helm/charts",
+  "web": {}
+}

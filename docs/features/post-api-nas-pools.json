@@ -1,0 +1,17 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/pools",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/pools",
+  "web": {
+    "pages/nas/pools.rs#PoolsPage": [
+      "<option value=\"mirror\"",
+      "<option value=\"raidz1\"",
+      "<option value=\"raidz2\"",
+      "<option value=\"raidz3\"",
+      "<option value=\"stripe\"",
+      "create_signal(true)"
+    ]
+  }
+}

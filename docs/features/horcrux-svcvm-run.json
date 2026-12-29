@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux svcvm run": {
+      "args": {
+        "config": {
+          "defaults": [
+            "/etc/horcrux/occlumency/svcvm.toml"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The supervisor itself (what the init scripts run). Exits 0 at once on a host with no svcvm.toml"
+    }
+  },
+  "feature": "horcrux svcvm run",
+  "open": "P2",
+  "web": {}
+}

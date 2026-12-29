@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux container del-snapshot": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a snapshot (`pct delsnapshot`)"
+    }
+  },
+  "feature": "DELETE /api/containers/:id/snapshots/:snap",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSnapshot, path: \"/containers/:id\" }",
+  "route": "DELETE /api/containers/:id/snapshots/:snap",
+  "web": {}
+}

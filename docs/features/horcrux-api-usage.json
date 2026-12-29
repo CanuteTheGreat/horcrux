@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux api usage": {
+      "args": {
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show methods, parameters and responses for a documented path"
+    }
+  },
+  "feature": "horcrux api usage",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/firewall/rules/:id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/firewall/rules/:id",
+  "web": {
+    "ui2/pages/network/netapi.rs#delete_host_rule": []
+  }
+}

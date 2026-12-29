@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas job-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List scheduled jobs"
+    }
+  },
+  "feature": "horcrux nas job-list",
+  "open": "P2",
+  "web": {}
+}

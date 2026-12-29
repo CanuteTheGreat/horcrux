@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas kerberos-kdestroy": {
+      "args": {},
+      "leaf": true,
+      "text": "Destroy Kerberos tickets"
+    }
+  },
+  "feature": "horcrux nas kerberos-kdestroy",
+  "open": "P2",
+  "web": {}
+}

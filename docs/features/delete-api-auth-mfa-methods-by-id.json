@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/auth/mfa/methods/:id",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "DELETE /api/auth/mfa/methods/:id",
+  "web": {}
+}

@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/pools/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: PoolAllocate, path: \"/pool/:id\" }",
+  "route": "DELETE /api/pools/:id",
+  "web": {
+    "pages/resource_pools.rs#delete_resource_pool": [],
+    "ui2/pages/storage/rpools.rs#delete_resource_pool": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

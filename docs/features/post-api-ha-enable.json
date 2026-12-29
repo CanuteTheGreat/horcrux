@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/ha/enable",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/enable",
+  "web": {}
+}

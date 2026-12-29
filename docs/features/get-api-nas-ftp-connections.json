@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/ftp/connections",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/ftp/connections",
+  "web": {}
+}

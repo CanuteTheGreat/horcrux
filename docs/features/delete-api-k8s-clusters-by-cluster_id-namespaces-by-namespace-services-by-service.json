@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/services/:service",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/services/:service",
+  "web": {
+    "pages/kubernetes/workloads/services.rs#delete_service": [
+      "<option value=\"\"",
+      "<option value=\"ClusterIP\"",
+      "<option value=\"ClusterIP\"",
+      "<option value=\"ExternalName\"",
+      "<option value=\"LoadBalancer\"",
+      "<option value=\"LoadBalancer\"",
+      "<option value=\"NodePort\"",
+      "<option value=\"NodePort\"",
+      "<option value=\"TCP\"",
+      "<option value=\"UDP\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

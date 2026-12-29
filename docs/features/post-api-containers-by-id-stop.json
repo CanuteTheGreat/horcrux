@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux container stop": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop a container (LXC: immediate, like `pct stop`; for a resumable alternative use `power save`)"
+    }
+  },
+  "feature": "POST /api/containers/:id/stop",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/stop",
+  "web": {
+    "pages/container_detail.rs#stop_container": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_list.rs#stop_container": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#stop_container": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/list.rs#stop_container": [
+      "create_rw_signal(\"\")"
+    ]
+  }
+}

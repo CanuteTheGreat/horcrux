@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/migration/peer/prepare",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "POST /api/migration/peer/prepare",
+  "web": {}
+}

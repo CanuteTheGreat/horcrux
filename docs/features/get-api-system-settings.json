@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/settings",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/settings",
+  "web": {
+    "ui2/pages/settings/page.rs#SettingsPage": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "commands": {
+    "horcrux nas group-create": {
+      "args": {
+        "description": {
+          "defaults": [],
+          "required": false,
+          "text": "Description",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Group name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a NAS group"
+    }
+  },
+  "feature": "POST /api/nas/groups",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/groups",
+  "web": {
+    "pages/nas/groups.rs#GroupsPage": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

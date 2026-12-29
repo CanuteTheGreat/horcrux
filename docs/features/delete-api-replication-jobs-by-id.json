@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux replication delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete replication job"
+    }
+  },
+  "feature": "DELETE /api/replication/jobs/:id",
+  "privilege": "Privilege { privilege: VmMigrate, path: \"/vms\" }",
+  "route": "DELETE /api/replication/jobs/:id",
+  "web": {
+    "pages/replication_list.rs#delete_replication": [
+      "<option value=\"\"",
+      "<option value=\"daily\"",
+      "<option value=\"hourly\"",
+      "<option value=\"manual\"",
+      "<option value=\"weekly\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/globals.rs#delete_replication": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

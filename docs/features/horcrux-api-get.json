@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux api get": {
+      "args": {
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "GET a path, including any URL-encoded query string"
+    }
+  },
+  "feature": "horcrux api get",
+  "open": "P2",
+  "web": {}
+}

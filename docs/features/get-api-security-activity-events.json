@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/security/activity/events",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/security/activity/events",
+  "web": {
+    "pages/security_activity.rs#list_activity_events": [
+      "<option value=\"\""
+    ]
+  }
+}

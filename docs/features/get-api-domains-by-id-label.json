@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux domain show-label": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the signed label a viewer draws"
+    }
+  },
+  "feature": "GET /api/domains/:id/label",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/domains/:id/label",
+  "web": {}
+}

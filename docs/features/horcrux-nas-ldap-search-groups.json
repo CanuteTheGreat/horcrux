@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas ldap-search-groups": {
+      "args": {
+        "filter": {
+          "defaults": [],
+          "required": true,
+          "text": "Search filter",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Search LDAP groups"
+    }
+  },
+  "feature": "horcrux nas ldap-search-groups",
+  "open": "P2",
+  "web": {}
+}

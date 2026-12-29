@@ -1,0 +1,54 @@
+{
+  "commands": {
+    "horcrux import esxi list": {
+      "args": {
+        "host": {
+          "defaults": [],
+          "required": true,
+          "text": "ESXi host",
+          "values": []
+        },
+        "insecure-esxi": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Allow an untrusted ESXi TLS certificate",
+          "values": []
+        },
+        "password-file": {
+          "defaults": [],
+          "required": false,
+          "text": "Read the ESXi password here instead of prompting",
+          "values": []
+        },
+        "port": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "username": {
+          "defaults": [
+            "root"
+          ],
+          "required": false,
+          "text": "ESXi user",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List datastore folders"
+    }
+  },
+  "feature": "POST /api/vms/import/esxi/list",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/esxi/list",
+  "web": {
+    "pages/vm_import_esxi.rs#esxi_list": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ]
+  }
+}

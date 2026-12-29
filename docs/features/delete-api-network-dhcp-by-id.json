@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/network/dhcp/:id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/network/dhcp/:id",
+  "web": {
+    "ui2/pages/network/dhcp.rs#delete_dhcp_network": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

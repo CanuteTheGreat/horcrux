@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux role migrate rollback": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop and undo a run that is not finished yet"
+    }
+  },
+  "feature": "horcrux role migrate rollback",
+  "open": "P2",
+  "web": {}
+}

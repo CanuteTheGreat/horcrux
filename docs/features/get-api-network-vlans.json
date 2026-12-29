@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/vlans",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network/vlans",
+  "web": {
+    "ui2/pages/network/bridges.rs#list_vlans": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

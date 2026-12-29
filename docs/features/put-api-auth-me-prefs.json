@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "PUT /api/auth/me/prefs",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "PUT /api/auth/me/prefs",
+  "web": {
+    "ui2/components/shell.rs#save": []
+  }
+}

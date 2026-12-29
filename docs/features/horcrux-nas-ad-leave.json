@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas ad-leave": {
+      "args": {
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Admin username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Leave Active Directory domain"
+    }
+  },
+  "feature": "horcrux nas ad-leave",
+  "open": "P2",
+  "web": {}
+}

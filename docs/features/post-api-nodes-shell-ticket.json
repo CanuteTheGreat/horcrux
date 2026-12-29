@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "POST /api/nodes/shell/ticket",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/nodes/shell/ticket",
+  "web": {
+    "pages/system/shell.rs#get_node_shell_ticket": [
+      "create_signal(false)"
+    ]
+  }
+}

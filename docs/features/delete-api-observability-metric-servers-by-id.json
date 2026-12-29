@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/observability/metric-servers/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/observability/metric-servers/:id",
+  "web": {}
+}

@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "POST /api/access/realms/:name/test",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/access/realms\" }",
+  "route": "POST /api/access/realms/:name/test",
+  "web": {
+    "pages/auth/access.rs#test_realm": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

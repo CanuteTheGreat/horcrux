@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/firewall/ipsets/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "PUT /api/firewall/ipsets/:name",
+  "web": {}
+}

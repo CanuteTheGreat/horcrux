@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux cluster set-priority": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Node name",
+          "values": []
+        },
+        "priority": {
+          "defaults": [],
+          "required": true,
+          "text": "New placement weight (0-1000)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Set a node's placement/HA weight (0-1000, default 100). Higher is preferred for new VM placement and tried first for HA failover; give older/slower nodes in a mixed-age cluster a lower weight"
+    }
+  },
+  "feature": "PATCH /api/cluster/nodes/:name/priority",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "PATCH /api/cluster/nodes/:name/priority",
+  "web": {}
+}

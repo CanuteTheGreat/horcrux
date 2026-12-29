@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "POST /api/cluster/join",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/cluster/join",
+  "web": {
+    "pages/ha/failover.rs#join_cluster": [
+      "<option value=\"Drac\"",
+      "<option value=\"Ilo\"",
+      "<option value=\"Ipmi\"",
+      "<option value=\"Libvirt\"",
+      "<option value=\"Manual\"",
+      "<option value=\"Redfish\"",
+      "<option value=\"SnmpPdu\"",
+      "<option value=\"Ssh\""
+    ]
+  }
+}

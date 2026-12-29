@@ -1,0 +1,35 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/clusters/:cluster_id/helm/releases",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/clusters/:cluster_id/helm/releases",
+  "web": {
+    "pages/kubernetes/helm/charts.rs#get_helm_releases": [
+      "<option value=\"\"",
+      "<option value=\"bitnami\"",
+      "<option value=\"ingress-nginx\"",
+      "<option value=\"stable\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "pages/kubernetes/helm/releases.rs#get_helm_releases": [
+      "<option value=\"\"",
+      "<option value=\"deployed\"",
+      "<option value=\"failed\"",
+      "<option value=\"pending-install\"",
+      "<option value=\"pending-upgrade\"",
+      "<option value=\"uninstalled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "PUT /api/snapshot-schedules/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSnapshot, path: \"/vms\" }",
+  "route": "PUT /api/snapshot-schedules/:id",
+  "web": {
+    "ui2/pages/backups/snapshots.rs#Snapshots": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

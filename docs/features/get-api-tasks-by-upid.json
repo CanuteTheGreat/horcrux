@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/tasks/:upid",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/tasks/:upid",
+  "web": {
+    "components/task_log.rs#task": [],
+    "pages/system/package_manager.rs#task": [
+      "<option value=\"all\"",
+      "<option value=\"installed\"",
+      "<option value=\"not-installed\"",
+      "<option value=\"upgradeable\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

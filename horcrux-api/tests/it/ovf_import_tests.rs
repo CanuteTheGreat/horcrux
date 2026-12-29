@@ -287,3 +287,60 @@ async fn ova_is_previewed_converted_and_imported_and_refusals_leave_nothing() {
     let disk = v["vm"]["disks"][0]["path"].as_str().unwrap().to_string();
     assert_eq!(content_sha(Path::new(&disk)), want);
 }
+
+#[tokio::test]
+async fn disk_formats_and_single_disk_export_preview_then_replace() {
+    let dir = scratch("disk-export");
+    let mut srv = Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+    let root = srv.data().join("images/export");
+    let disks = root.join("Virtual Hard Disks");
+    let configs = root.join("Virtual Machines");
+    std::fs::create_dir_all(&configs).unwrap();
+    std::fs::create_dir_all(&disks).unwrap();
+    // The importer only uses the layout. This is not a Windows-produced VMCX.
+    std::fs::write(
+        configs.join("2B91FEB3-F1E0-4FFF-B8BE-29CED892A95A.vmcx"),
+        b"stand-in",
+    )
+    .unwrap();
+    let (status,vm)=api.post("/vms",json!({"id":"disk-target","name":"disk-target","hypervisor":"qemu","cpus":1,"memory":256,"disk_size":1,"status":"stopped","display":{"protocol":"none"}})).await;
+    assert_eq!(status, 201, "{vm}");
+    let (_, vm) = api.get("/vms/disk-target").await;
+    let target = vm["disks"][0]["path"].as_str().unwrap();
+    for (i, fmt) in ["raw", "qcow2", "vmdk", "vpc", "vhdx"].iter().enumerate() {
+        let raw = dir.join("seed");
+        std::fs::write(&raw, vec![i as u8 + 1; 1 << 20]).unwrap();
+        let src = disks.join(format!("guest.{fmt}"));
+        sh(
+            "qemu-img",
+            &[
+                "convert",
+                "-f",
+                "raw",
+                "-O",
+                fmt,
+                raw.to_str().unwrap(),
+                src.to_str().unwrap(),
+            ],
+            &dir,
+        );
+        let hyperv = *fmt == "vhdx";
+        let request = json!({"source":if hyperv {&root} else {&src},"hyperv":hyperv});
+        let before = std::fs::read(target).unwrap();
+        let (status, info) = api.post("/vms/import/image/preview", request.clone()).await;
+        assert_eq!(status, 200, "{info}");
+        assert_eq!(info["format"], *fmt);
+        assert_eq!(before, std::fs::read(target).unwrap());
+        let (status, body) = api.post("/vms/disk-target/import-disk", request).await;
+        assert_eq!(status, 200, "{body}");
+        sh(
+            "qemu-img",
+            &["compare", src.to_str().unwrap(), target],
+            &dir,
+        );
+        std::fs::remove_file(src).unwrap();
+    }
+}

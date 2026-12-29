@@ -1,0 +1,28 @@
+{
+  "commands": {
+    "horcrux storage delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a storage pool"
+    }
+  },
+  "feature": "DELETE /api/storage/pools/:id",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage/:id\" }",
+  "route": "DELETE /api/storage/pools/:id",
+  "web": {
+    "ui2/pages/storage/pools.rs#delete_storage_pool": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -36,13 +36,22 @@ pub fn routes() -> Router<Arc<AppState>> {
 
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 
+fn verify_default() -> bool {
+    horcrux_common::import_schema::VERIFY_TLS_DEFAULT
+}
+
+fn username_default() -> String {
+    horcrux_common::import_schema::USERNAME_DEFAULT.to_owned()
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Conn {
     pub host: String,
+    #[serde(default = "username_default")]
     pub username: String,
     pub password: String,
-    /// Check the host's HTTPS certificate (default off: ESXi ships a self-signed one).
-    #[serde(default)]
+    /// Verify the ESXi certificate unless explicitly disabled.
+    #[serde(default = "verify_default")]
     pub verify_tls: bool,
     /// Datacenter path (default `ha-datacenter`, what a standalone ESXi uses).
     #[serde(default)]

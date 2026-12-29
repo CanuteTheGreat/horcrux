@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "POST /api/storage/smart/disks/:id/enable",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/storage/smart/disks/:id/enable",
+  "web": {
+    "ui2/pages/storage/disks.rs#enable_smart_monitoring": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

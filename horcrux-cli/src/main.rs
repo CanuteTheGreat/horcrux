@@ -208,6 +208,7 @@ mod cli_tests {
             "audit",
             "auth",
             "import",
+            "inspect",
             "container",
             "snapshot",
             "clone",

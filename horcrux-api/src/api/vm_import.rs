@@ -50,12 +50,20 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             tracing::warn!("Recovered guests after an interrupted operation: {recovered:?}");
         }
     });
-    Router::new().route("/api/vms/:id/import-disk", post(import_disk))
+    Router::new()
+        .route("/api/vms/:id/import-disk", post(import_disk))
+        .route("/api/vms/import/image/preview", post(preview_image))
 }
 
 #[derive(Deserialize)]
 pub struct ImportDiskRequest {
     pub source: String,
+    #[serde(default = "hyperv_default")]
+    pub hyperv: bool,
+}
+
+fn hyperv_default() -> bool {
+    horcrux_common::import_schema::HYPERV_DEFAULT
 }
 
 /// Directory local import sources may come from (besides storage pools):
@@ -396,6 +404,110 @@ pub(crate) async fn download(url: &str, to: &FsPath) -> Result<(), ApiError> {
     Ok(())
 }
 
+fn bad_image(message: impl std::fmt::Display) -> ApiError {
+    ApiError::BadRequest(message.to_string())
+}
+
+fn export_disk(root: &FsPath) -> Result<PathBuf, ApiError> {
+    let files = |name: &str| -> Result<Vec<PathBuf>, ApiError> {
+        let dir = root.join(name);
+        if dir.is_symlink() {
+            return Err(bad_image(
+                "use a self-contained Hyper-V export without links",
+            ));
+        }
+        std::fs::read_dir(dir)
+            .map_err(|e| bad_image(format!("export needs {name}: {e}")))?
+            .map(|entry| {
+                let path = entry.map_err(bad_image)?.path();
+                if path.is_symlink() || !path.is_file() {
+                    return Err(bad_image("use a flat Hyper-V export without links"));
+                }
+                Ok(path)
+            })
+            .collect()
+    };
+    let configs = files("Virtual Machines")?;
+    let extension = |p: &PathBuf| {
+        p.extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+    };
+    if configs
+        .iter()
+        .filter(|p| matches!(extension(p).as_str(), "vmcx" | "xml"))
+        .count()
+        != 1
+    {
+        return Err(bad_image(
+            "select an export with exactly one VM configuration (.vmcx or .xml)",
+        ));
+    }
+    if root.join("Snapshots").try_exists().map_err(bad_image)? && !files("Snapshots")?.is_empty() {
+        return Err(bad_image("merge Hyper-V checkpoints and export again"));
+    }
+    let disks = files("Virtual Hard Disks")?;
+    if disks.len() != 1 || !matches!(extension(&disks[0]).as_str(), "vhd" | "vhdx") {
+        return Err(bad_image(
+            "export one standalone VHD or VHDX without checkpoints, or select a disk directly",
+        ));
+    }
+    Ok(disks[0].clone())
+}
+
+async fn local_image(state: &AppState, req: &ImportDiskRequest) -> Result<PathBuf, ApiError> {
+    let p = std::fs::canonicalize(&req.source)
+        .map_err(|e| bad_image(format!("source {}: {e}", req.source)))?;
+    let mut roots = vec![image_dir(&state.config.paths.data_dir)];
+    roots.extend(
+        state
+            .storage_manager
+            .list_pools()
+            .await
+            .into_iter()
+            .filter(|p| p.path.starts_with('/'))
+            .map(|p| PathBuf::from(p.path)),
+    );
+    if !allowed_local_source(&p, &roots) {
+        return Err(ApiError::Forbidden(format!(
+            "put the source under {} or a storage pool directory",
+            roots[0].display()
+        )));
+    }
+    if req.hyperv && p.is_dir() {
+        return export_disk(&p);
+    }
+    if !p.is_file() {
+        return Err(bad_image(
+            "select an image file or choose Hyper-V for an export directory",
+        ));
+    }
+    Ok(p)
+}
+
+fn validate_image(info: &serde_json::Value, hyperv: bool) -> Result<String, ApiError> {
+    let fmt = checked_format(info).map_err(ApiError::BadRequest)?;
+    if hyperv && !matches!(fmt.as_str(), "vpc" | "vhdx") {
+        return Err(bad_image("Hyper-V needs a standalone VHD or VHDX disk"));
+    }
+    Ok(fmt)
+}
+
+async fn preview_image(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<ImportDiskRequest>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let path = local_image(&state, &req).await?;
+    let info =
+        serde_json::from_str(&qemu_img(&["info", "--output=json", &path.to_string_lossy()]).await?)
+            .map_err(bad_image)?;
+    let format = validate_image(&info, req.hyperv)?;
+    Ok(Json(
+        serde_json::json!({"source":path,"format":format,"virtual_size":info["virtual-size"],"warning":"Only disk zero is replaced. Configure CPU, memory, firmware and networking on the stopped target VM."}),
+    ))
+}
+
 async fn import_disk(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -438,32 +550,14 @@ async fn import_disk(
         download(&req.source, &tmp_src).await?;
         tmp_src.clone()
     } else {
-        let p = std::fs::canonicalize(&req.source)
-            .map_err(|e| ApiError::BadRequest(format!("source {}: {e}", req.source)))?;
-        let mut roots = vec![image_dir(&state.config.paths.data_dir)];
-        roots.extend(
-            state
-                .storage_manager
-                .list_pools()
-                .await
-                .into_iter()
-                .filter(|p| p.path.starts_with('/'))
-                .map(|p| PathBuf::from(p.path)),
-        );
-        if !allowed_local_source(&p, &roots) || !p.is_file() {
-            return Err(ApiError::Forbidden(format!(
-                "local import sources must be files under {} or a storage pool directory",
-                image_dir(&state.config.paths.data_dir).display()
-            )));
-        }
-        p
+        local_image(&state, &req).await?
     };
 
     let src = source.to_string_lossy().to_string();
     let info: serde_json::Value =
         serde_json::from_str(&qemu_img(&["info", "--output=json", &src]).await?)
             .map_err(|e| ApiError::Internal(format!("qemu-img info: {e}")))?;
-    let fmt = checked_format(&info).map_err(ApiError::BadRequest)?;
+    let fmt = validate_image(&info, req.hyperv)?;
     let out = tmp_out.to_string_lossy().to_string();
     if let Some(rbd_path) = rbd_disk {
         if horcrux_helper::client::is_remote() {
@@ -514,6 +608,47 @@ async fn import_disk(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn standalone_formats_and_hyperv_export() {
+        let d = std::env::temp_dir().join(format!("hx-export-{}", std::process::id()));
+        let disks = d.join("Virtual Hard Disks");
+        let configs = d.join("Virtual Machines");
+        std::fs::create_dir_all(&disks).unwrap();
+        std::fs::create_dir_all(&configs).unwrap();
+        // Layout stand-in, not a Windows-generated binary configuration.
+        std::fs::write(
+            configs.join("2B91FEB3-F1E0-4FFF-B8BE-29CED892A95A.vmcx"),
+            b"opaque fixture",
+        )
+        .unwrap();
+        for fmt in ["qcow2", "raw", "vmdk", "vpc", "vhdx"] {
+            let path = disks.join(format!("guest.{fmt}"));
+            qemu_img_create(&["-f", fmt], &path);
+            let info = qemu_img_info(&path);
+            assert_eq!(validate_image(&info, false).unwrap(), fmt);
+            assert_eq!(
+                validate_image(&info, true).is_ok(),
+                matches!(fmt, "vpc" | "vhdx")
+            );
+            if fmt == "vhdx" {
+                assert_eq!(export_disk(&d).unwrap(), path);
+                std::fs::write(disks.join("checkpoint.avhdx"), b"").unwrap();
+                assert!(export_disk(&d).is_err());
+            }
+            let out = d.join("result.qcow2");
+            let status = std::process::Command::new("qemu-img")
+                .args(["convert", "-f", fmt, "-O", "qcow2"])
+                .arg(&path)
+                .arg(&out)
+                .status()
+                .unwrap();
+            assert!(status.success());
+            assert_eq!(qemu_img_info(&out)["virtual-size"], info["virtual-size"]);
+            std::fs::remove_file(path).unwrap();
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
     use serde_json::json;
 
     #[test]

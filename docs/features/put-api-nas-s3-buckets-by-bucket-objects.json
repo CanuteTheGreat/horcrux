@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/nas/s3/buckets/:bucket/objects",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "PUT /api/nas/s3/buckets/:bucket/objects",
+  "web": {}
+}

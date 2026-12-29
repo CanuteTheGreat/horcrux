@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux storage show": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show storage pool details"
+    }
+  },
+  "feature": "GET /api/storage/pools/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage/:id\" }",
+  "route": "GET /api/storage/pools/:id",
+  "web": {}
+}

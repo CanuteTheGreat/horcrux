@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/pending",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network/pending",
+  "web": {
+    "ui2/pages/network/netapi.rs#pending_bridges": []
+  }
+}

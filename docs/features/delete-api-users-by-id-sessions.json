@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/users/:id/sessions",
+  "open": "P2",
+  "privilege": "SelfOr { user: \":id\", privilege: UserModify, path: \"/access/users\" }",
+  "route": "DELETE /api/users/:id/sessions",
+  "web": {
+    "pages/auth/sessions.rs#terminate_user_sessions": [
+      "<option value=\"\"",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

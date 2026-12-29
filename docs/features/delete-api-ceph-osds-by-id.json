@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/ceph/osds/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "DELETE /api/ceph/osds/:id",
+  "web": {}
+}

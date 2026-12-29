@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm image status": {
+      "args": {},
+      "leaf": true,
+      "text": "The active and the previous image of this host's own store, verified now"
+    }
+  },
+  "feature": "horcrux netvm image status",
+  "open": "P2",
+  "web": {}
+}

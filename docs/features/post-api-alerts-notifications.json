@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/alerts/notifications",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/alerts/notifications",
+  "web": {}
+}

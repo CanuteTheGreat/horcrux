@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/config",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/config",
+  "web": {
+    "pages/system/configuration.rs#get_system_configuration": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

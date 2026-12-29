@@ -1,0 +1,36 @@
+{
+  "commands": {},
+  "feature": "GET /api/sandbox/catalog",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "GET /api/sandbox/catalog",
+  "web": {
+    "components/sandbox.rs#SandboxLaunch": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#SandboxLaunch": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

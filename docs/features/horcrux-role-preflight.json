@@ -1,0 +1,43 @@
+{
+  "commands": {
+    "horcrux role preflight": {
+      "args": {
+        "accept-network-loss": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "A claimed NIC leaves the host itself without network (the net service VM serves the domains only): say so, or NICs are not claimed",
+          "values": []
+        },
+        "claim": {
+          "defaults": [
+            "net,usb,audio"
+          ],
+          "required": false,
+          "text": "Device classes to claim (net, usb, audio)",
+          "values": []
+        },
+        "host-owned": {
+          "defaults": [],
+          "required": false,
+          "text": "PCI address that stays with the host (repeatable); stated in the dry run",
+          "values": []
+        },
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Read-only check of this machine for the Occlumency role (IOMMU groups, TPM, ZFS boot environments, self-cut risk)"
+    }
+  },
+  "feature": "horcrux role preflight",
+  "open": "P2",
+  "web": {}
+}

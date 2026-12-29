@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/san/nvme/discover",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/san/nvme/discover",
+  "web": {}
+}

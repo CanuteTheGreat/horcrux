@@ -1,0 +1,48 @@
+{
+  "commands": {
+    "horcrux auth login": {
+      "args": {
+        "code": {
+          "defaults": [],
+          "required": false,
+          "text": "Second-factor code (authenticator app or recovery code); prompted for when the account needs one",
+          "values": []
+        },
+        "password": {
+          "defaults": [],
+          "required": false,
+          "text": "Password (will be prompted if not provided)",
+          "values": []
+        },
+        "realm": {
+          "defaults": [],
+          "required": false,
+          "text": "Authentication realm (local, or an LDAP/AD/PAM realm name); `user@realm` works too",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Login to the Horcrux server"
+    }
+  },
+  "feature": "POST /api/auth/login",
+  "privilege": "Public",
+  "route": "POST /api/auth/login",
+  "web": {
+    "pages/login.rs#login": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/shell_pages/login.rs#login": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

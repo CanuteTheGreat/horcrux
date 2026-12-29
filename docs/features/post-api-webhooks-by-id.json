@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/webhooks/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/webhooks/:id",
+  "web": {}
+}

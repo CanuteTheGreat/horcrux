@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux domain rm": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a stopped domain and its volumes"
+    }
+  },
+  "feature": "DELETE /api/domains/:id",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms/:id\" }",
+  "route": "DELETE /api/domains/:id",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

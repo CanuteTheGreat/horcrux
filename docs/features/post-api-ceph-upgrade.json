@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux ceph upgrade": {
+      "args": {
+        "release": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "steps": {
+          "defaults": [],
+          "required": false,
+          "text": "Steps to run (packages, restart-mon, restart-mgr, restart-osd, restart-mds, restart-rgw, finish); default: all of them on this node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Upgrade to a newer release, in Ceph's order"
+    }
+  },
+  "feature": "POST /api/ceph/upgrade",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/ceph/upgrade",
+  "web": {}
+}

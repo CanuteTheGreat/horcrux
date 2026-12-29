@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/updates/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/updates/status",
+  "web": {
+    "ui2/pages/settings/update_policy.rs#UpdatePolicyPage": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

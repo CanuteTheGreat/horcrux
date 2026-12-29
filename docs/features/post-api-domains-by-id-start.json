@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux domain start": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Start a domain: its root is rebuilt from the template's current version"
+    }
+  },
+  "feature": "POST /api/domains/:id/start",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/domains/:id/start",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

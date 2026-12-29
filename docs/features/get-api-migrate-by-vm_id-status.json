@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/migrate/:vm_id/status",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:vm_id\" }",
+  "route": "GET /api/migrate/:vm_id/status",
+  "web": {}
+}

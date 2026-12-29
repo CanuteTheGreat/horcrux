@@ -1,0 +1,84 @@
+{
+  "commands": {
+    "horcrux snapshot list": {
+      "args": {
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List snapshots for a VM"
+    },
+    "horcrux snapshot tree": {
+      "args": {
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show snapshot tree"
+    }
+  },
+  "feature": "GET /api/vms/:id/snapshots",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/snapshots",
+  "web": {
+    "pages/snapshot_list.rs#get_vm_snapshots": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_list.rs#get_vm_snapshots": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/backups/snapshots.rs#get_vm_snapshots": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/detail.rs#Header": [],
+    "ui2/pages/guests/globals.rs#get_vm_snapshots": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/snapshots.rs#get_vm_snapshots": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

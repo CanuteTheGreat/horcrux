@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm restart": {
+      "args": {},
+      "leaf": true,
+      "text": "Kill the net VM and start a fresh one; gives the restart budget back (domains are not touched)"
+    }
+  },
+  "feature": "horcrux netvm restart",
+  "open": "P2",
+  "web": {}
+}

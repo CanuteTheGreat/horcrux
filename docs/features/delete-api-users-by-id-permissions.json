@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/users/:id/permissions",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "DELETE /api/users/:id/permissions",
+  "web": {}
+}

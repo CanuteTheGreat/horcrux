@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/network/dhcp/:id/static-leases/:mac",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/network/dhcp/:id/static-leases/:mac",
+  "web": {
+    "ui2/pages/network/dhcp.rs#delete_dhcp_static_lease": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux plan": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": true,
+          "text": "Spec file (YAML/JSON), or - for stdin",
+          "values": []
+        },
+        "prune": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Also plan the deletion of resources the spec doesn't list",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show what applying a declarative spec file would change (exit 2 = changes pending)"
+    }
+  },
+  "feature": "horcrux plan",
+  "open": "P2",
+  "web": {}
+}

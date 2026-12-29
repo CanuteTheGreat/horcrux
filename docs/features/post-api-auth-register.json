@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux auth register": {
+      "args": {
+        "email": {
+          "defaults": [],
+          "required": true,
+          "text": "Email address",
+          "values": []
+        },
+        "password": {
+          "defaults": [],
+          "required": false,
+          "text": "Password (will be prompted if not provided)",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Register a new user account (only if the server allows self-registration)"
+    }
+  },
+  "feature": "POST /api/auth/register",
+  "open": "P2",
+  "privilege": "Public",
+  "route": "POST /api/auth/register",
+  "web": {}
+}

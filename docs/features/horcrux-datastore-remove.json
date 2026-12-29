@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux datastore remove": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Unregister a datastore without deleting its directory or backups"
+    }
+  },
+  "feature": "horcrux datastore remove",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux policy status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Active policy, version, enforcement tables, number of domains"
+    }
+  },
+  "feature": "horcrux policy status",
+  "open": "P2",
+  "web": {}
+}

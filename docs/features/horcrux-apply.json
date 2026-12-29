@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux apply": {
+      "args": {
+        "dry-run": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Only print the plan",
+          "values": []
+        },
+        "file": {
+          "defaults": [],
+          "required": true,
+          "text": "Spec file (YAML/JSON), or - for stdin",
+          "values": []
+        },
+        "prune": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Delete resources of managed sections that the spec doesn't list",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Make the node match a declarative spec file"
+    }
+  },
+  "feature": "horcrux apply",
+  "open": "P2",
+  "web": {}
+}

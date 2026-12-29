@@ -1,0 +1,18 @@
+{
+  "commands": {
+    "horcrux nas group-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List NAS groups"
+    }
+  },
+  "feature": "GET /api/nas/groups",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/groups",
+  "web": {
+    "pages/nas/groups.rs#GroupsPage": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

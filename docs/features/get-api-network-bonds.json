@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/bonds",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network/bonds",
+  "web": {
+    "ui2/pages/network/bridges.rs#list_bonds": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

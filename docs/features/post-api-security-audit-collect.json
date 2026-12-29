@@ -1,0 +1,26 @@
+{
+  "commands": {},
+  "feature": "POST /api/security/audit/collect",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/security/audit/collect",
+  "web": {
+    "pages/security.rs#audit_collect_now": [
+      "<option value=\"all\"",
+      "<option value=\"critical\"",
+      "<option value=\"grype\"",
+      "<option value=\"high\"",
+      "<option value=\"isolated\"",
+      "<option value=\"lan\"",
+      "<option value=\"medium\"",
+      "<option value=\"other\"",
+      "<option value=\"password\"",
+      "<option value=\"sshkey\"",
+      "<option value=\"token\"",
+      "<option value=\"trivy\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

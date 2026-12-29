@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/cluster/power/bmc-on",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/cluster/power/bmc-on",
+  "web": {}
+}

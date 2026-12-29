@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux policy apply": {
+      "args": {
+        "confirm-loosening": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Confirm loosening toward or from a red (untrusted) domain (you are on the host console as root)",
+          "values": []
+        },
+        "expect-sha256": {
+          "defaults": [],
+          "required": false,
+          "text": "Refuse unless the active policy still has this sha256 (from `status`)",
+          "values": []
+        },
+        "file": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Apply FILE atomically. A wrong file is refused and the old policy stays active"
+    }
+  },
+  "feature": "horcrux policy apply",
+  "open": "P2",
+  "web": {}
+}

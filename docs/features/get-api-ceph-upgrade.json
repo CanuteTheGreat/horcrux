@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux ceph upgrade-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show the upgrade state (daemon versions, next step)"
+    }
+  },
+  "feature": "GET /api/ceph/upgrade",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/ceph/upgrade",
+  "web": {}
+}

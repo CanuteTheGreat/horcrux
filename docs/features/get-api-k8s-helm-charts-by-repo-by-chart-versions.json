@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/helm/charts/:repo/:chart/versions",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/helm/charts/:repo/:chart/versions",
+  "web": {
+    "pages/kubernetes/helm/charts.rs#get_helm_chart_versions": [
+      "<option value=\"\"",
+      "<option value=\"bitnami\"",
+      "<option value=\"ingress-nginx\"",
+      "<option value=\"stable\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

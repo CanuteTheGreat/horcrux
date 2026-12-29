@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ad-test-trust": {
+      "args": {},
+      "leaf": true,
+      "text": "Test AD trust relationship"
+    }
+  },
+  "feature": "horcrux nas ad-test-trust",
+  "open": "P2",
+  "web": {}
+}

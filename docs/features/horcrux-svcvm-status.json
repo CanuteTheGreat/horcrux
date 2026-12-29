@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux svcvm status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "What is plugged in, what is waiting for you, what the VMs are doing, the audio rule of every domain"
+    }
+  },
+  "feature": "horcrux svcvm status",
+  "open": "P2",
+  "web": {}
+}

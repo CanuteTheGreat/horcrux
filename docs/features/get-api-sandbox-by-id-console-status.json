@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/sandbox/:id/console/status",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "GET /api/sandbox/:id/console/status",
+  "web": {}
+}

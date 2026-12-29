@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/s3/access-keys/:key/rotate",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/s3/access-keys/:key/rotate",
+  "web": {}
+}

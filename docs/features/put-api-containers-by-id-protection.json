@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/containers/:id/protection",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/containers/:id\" }",
+  "route": "PUT /api/containers/:id/protection",
+  "web": {}
+}

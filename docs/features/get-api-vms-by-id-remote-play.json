@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/remote-play",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/remote-play",
+  "web": {}
+}

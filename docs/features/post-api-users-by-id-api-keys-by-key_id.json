@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/users/:id/api-keys/:key_id",
+  "open": "P3",
+  "privilege": "SelfOr { user: \":id\", privilege: UserModify, path: \"/access/users\" }",
+  "route": "POST /api/users/:id/api-keys/:key_id",
+  "web": {}
+}

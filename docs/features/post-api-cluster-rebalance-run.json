@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "POST /api/cluster/rebalance/run",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/cluster/rebalance/run",
+  "web": {
+    "pages/ha/maintenance.rs#run_rebalance": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

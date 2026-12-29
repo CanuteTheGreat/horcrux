@@ -1,0 +1,45 @@
+{
+  "commands": {
+    "horcrux vm exec": {
+      "args": {
+        "command": {
+          "defaults": [],
+          "required": true,
+          "text": "Program and arguments, after `--`",
+          "values": []
+        },
+        "env": {
+          "defaults": [],
+          "required": false,
+          "text": "Add NAME=value to the command's environment (repeatable)",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM id",
+          "values": []
+        },
+        "stdin": {
+          "defaults": [],
+          "required": false,
+          "text": "Feed this file to the command's standard input (`-` = this process's standard input)",
+          "values": []
+        },
+        "timeout": {
+          "defaults": [],
+          "required": false,
+          "text": "Seconds to wait for the command (the node's default and maximum apply)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Run a command inside a VM through the QEMU guest agent. Prints the command's stdout and stderr and exits with its exit status (124 when it did not finish in time, 128+N when killed by signal N)"
+    }
+  },
+  "feature": "POST /api/vms/:id/guest-exec",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/guest-exec",
+  "web": {}
+}

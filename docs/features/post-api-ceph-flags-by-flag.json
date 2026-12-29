@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/ceph/flags/:flag",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/ceph/flags/:flag",
+  "web": {}
+}

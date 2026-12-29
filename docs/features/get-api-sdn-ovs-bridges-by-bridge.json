@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/sdn/ovs/bridges/:bridge",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/sdn/ovs/bridges/:bridge",
+  "web": {}
+}

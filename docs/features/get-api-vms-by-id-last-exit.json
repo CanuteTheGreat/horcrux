@@ -1,0 +1,24 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/last-exit",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/last-exit",
+  "web": {
+    "pages/vm_detail.rs#get_vm_last_exit": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/summary.rs#get_vm_last_exit": [
+      "create_rw_signal(\"\")",
+      "create_rw_signal(\"24h\")"
+    ]
+  }
+}

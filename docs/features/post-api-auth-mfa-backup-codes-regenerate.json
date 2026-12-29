@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/mfa/backup-codes/regenerate",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "POST /api/auth/mfa/backup-codes/regenerate",
+  "web": {
+    "pages/auth/mfa.rs#regenerate_mfa_backup_codes": []
+  }
+}

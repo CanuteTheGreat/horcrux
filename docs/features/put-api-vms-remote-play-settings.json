@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/remote-play/settings",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/vms/remote-play/settings",
+  "web": {}
+}

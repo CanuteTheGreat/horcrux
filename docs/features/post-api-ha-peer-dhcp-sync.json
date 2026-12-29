@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/ha/peer/dhcp/sync",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/peer/dhcp/sync",
+  "web": {}
+}

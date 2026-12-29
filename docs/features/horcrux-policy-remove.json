@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux policy remove": {
+      "args": {},
+      "leaf": true,
+      "text": "Delete the enforcement tables (role removal). The policy files stay"
+    }
+  },
+  "feature": "horcrux policy remove",
+  "open": "P2",
+  "web": {}
+}

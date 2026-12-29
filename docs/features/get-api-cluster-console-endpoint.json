@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/console-endpoint",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/console-endpoint",
+  "web": {
+    "pages/system/console_settings.rs#ClusterFields": [
+      "<option value=\"always\"",
+      "<option value=\"auto\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"never\"",
+      "<option value=\"touch\"",
+      "<option value=\"trackpad\"",
+      "<option value=\"type\"",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

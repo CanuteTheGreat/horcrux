@@ -1,0 +1,72 @@
+{
+  "commands": {
+    "horcrux node maintenance": {
+      "args": {
+        "action": {
+          "defaults": [],
+          "required": true,
+          "text": "on | off | status | plan",
+          "values": [
+            "on",
+            "off",
+            "status",
+            "plan"
+          ]
+        },
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "on: enter even if some guests cannot move (they stay)",
+          "values": []
+        },
+        "no-drain": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "on: do not move any guest (only stop new placements)",
+          "values": []
+        },
+        "node": {
+          "defaults": [],
+          "required": true,
+          "text": "Node name (any member; the request is forwarded to it)",
+          "values": []
+        },
+        "return": {
+          "defaults": [],
+          "required": false,
+          "text": "on: the policy for this maintenance's exit; off: the policy to apply now; plan: preview the exit with this policy",
+          "values": [
+            "origin",
+            "rebalance",
+            "none"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "Put any cluster member into maintenance or take it out: entering moves every HA guest and every running guest to other members; leaving applies the return policy (default: the cluster's `cluster.maintenance.return_policy`, origin = bring them back)"
+    }
+  },
+  "feature": "GET /api/nodes/:node/maintenance/plan",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes/:node\" }",
+  "route": "GET /api/nodes/:node/maintenance/plan",
+  "web": {
+    "pages/ha/maintenance.rs#node_maintenance_plan": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

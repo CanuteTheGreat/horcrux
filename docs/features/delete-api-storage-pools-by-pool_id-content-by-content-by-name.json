@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/storage/pools/:pool_id/content/:content/:name",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage/:pool_id\" }",
+  "route": "DELETE /api/storage/pools/:pool_id/content/:content/:name",
+  "web": {
+    "pages/storage_content.rs#delete_pool_content": [
+      "create_signal(false)"
+    ],
+    "ui2/pages/storage/pools.rs#delete_pool_content": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

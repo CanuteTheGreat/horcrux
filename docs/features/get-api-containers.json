@@ -1,0 +1,152 @@
+{
+  "commands": {
+    "horcrux container list": {
+      "args": {},
+      "leaf": true,
+      "text": "List all containers"
+    },
+    "horcrux container template list": {
+      "args": {},
+      "leaf": true,
+      "text": "Downloaded templates (`pveam list`)"
+    }
+  },
+  "feature": "GET /api/containers",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/containers\" }",
+  "route": "GET /api/containers",
+  "web": {
+    "pages/backup/common.rs#get_containers": [],
+    "pages/container_console.rs#get_containers": [
+      "<option value=\"docker\"",
+      "<option value=\"incus\"",
+      "<option value=\"lxc\"",
+      "<option value=\"lxd\"",
+      "<option value=\"podman\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_create.rs#ContainerCreate": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "pages/container_detail.rs#ContainerDetailPage": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_detail.rs#get_containers": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_firewall.rs#ContainerFirewallPage": [],
+    "pages/container_list.rs#get_containers": [
+      "create_signal(true)"
+    ],
+    "pages/dashboard/basic_dashboard.rs#get_containers": [],
+    "pages/ha/migration_center.rs#MigrationCenterPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"offline\"",
+      "<option value=\"online\"",
+      "create_signal(2)",
+      "create_signal(5000)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/network.rs#NetworkManagement": [
+      "<option value=\"\"",
+      "<option value=\"Accept\"",
+      "<option value=\"Drop\"",
+      "<option value=\"Icmp\"",
+      "<option value=\"Reject\"",
+      "<option value=\"Tcp\"",
+      "<option value=\"Udp\"",
+      "<option value=\"bridge\"",
+      "<option value=\"host\"",
+      "<option value=\"in\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"loopback\"",
+      "<option value=\"macvlan\"",
+      "<option value=\"out\"",
+      "<option value=\"ptp\"",
+      "<option value=\"vlan\"",
+      "<option value=\"vxlan\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "value=\"100\""
+    ],
+    "pages/network.rs#get_containers": [
+      "<option value=\"\"",
+      "<option value=\"Accept\"",
+      "<option value=\"Drop\"",
+      "<option value=\"Icmp\"",
+      "<option value=\"Reject\"",
+      "<option value=\"Tcp\"",
+      "<option value=\"Udp\"",
+      "<option value=\"bridge\"",
+      "<option value=\"host\"",
+      "<option value=\"in\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"loopback\"",
+      "<option value=\"macvlan\"",
+      "<option value=\"out\"",
+      "<option value=\"ptp\"",
+      "<option value=\"vlan\"",
+      "<option value=\"vxlan\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "value=\"100\""
+    ],
+    "pages/resource_pools.rs#get_containers": [],
+    "ui2/pages/console/containers.rs#ContainerPage": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/console/containers.rs#ContainersPage": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/console/containers.rs#get_containers": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/console/shared.rs#get_containers": [],
+    "ui2/pages/network/cni.rs#get_containers": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"bridge\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"macvlan\"",
+      "create_rw_signal(\"networks\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/storage/rpools.rs#get_containers": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

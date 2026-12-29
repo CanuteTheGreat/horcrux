@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux svcvm deny": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Say no (remembered for this device until you `forget` it)"
+    }
+  },
+  "feature": "horcrux svcvm deny",
+  "open": "P2",
+  "web": {}
+}

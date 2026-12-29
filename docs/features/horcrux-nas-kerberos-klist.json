@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas kerberos-klist": {
+      "args": {},
+      "leaf": true,
+      "text": "List Kerberos tickets"
+    }
+  },
+  "feature": "horcrux nas kerberos-klist",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/pools/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: PoolAudit, path: \"/pool/:id\" }",
+  "route": "GET /api/pools/:id",
+  "web": {}
+}

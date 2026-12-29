@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux sandbox stop": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop and discard a sandbox"
+    }
+  },
+  "feature": "DELETE /api/sandbox/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "DELETE /api/sandbox/:id",
+  "web": {}
+}

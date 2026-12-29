@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "POST /api/users/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/users\" }",
+  "route": "POST /api/users/:id",
+  "web": {
+    "pages/auth/users.rs#update_user": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

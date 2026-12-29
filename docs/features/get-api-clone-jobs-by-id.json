@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux clone status": {
+      "args": {
+        "job_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show clone job status"
+    }
+  },
+  "feature": "GET /api/clone-jobs/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/clone-jobs/:id",
+  "web": {}
+}

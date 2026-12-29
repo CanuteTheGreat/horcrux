@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/replication/tasks",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/replication/tasks",
+  "web": {}
+}

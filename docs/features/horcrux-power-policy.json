@@ -1,0 +1,87 @@
+{
+  "commands": {
+    "horcrux power policy": {
+      "args": {
+        "clear": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove all overrides (follow the node default)",
+          "values": []
+        },
+        "critical": {
+          "defaults": [],
+          "required": false,
+          "text": "Infrastructure guest (router, DNS): never RAM-saved; clean shutdown at host stop, cold start first at boot, watched by the boot health gate: true | false",
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "delay": {
+          "defaults": [],
+          "required": false,
+          "text": "Start delay in seconds",
+          "values": []
+        },
+        "depends-on": {
+          "defaults": [],
+          "required": false,
+          "text": "Guests (ids) that must be up first, comma separated (critical guests only)",
+          "values": []
+        },
+        "guest-hibernate": {
+          "defaults": [],
+          "required": false,
+          "text": "Passthrough VMs hibernate themselves at host shutdown: true | false",
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "health-check": {
+          "defaults": [],
+          "required": false,
+          "text": "Boot health check: qga | running | tcp:<host>:<port>",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "kind": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "order": {
+          "defaults": [],
+          "required": false,
+          "text": "Start order (lower first)",
+          "values": []
+        },
+        "start": {
+          "defaults": [],
+          "required": false,
+          "text": "resume_if_running | always | nothing",
+          "values": []
+        },
+        "stop": {
+          "defaults": [],
+          "required": false,
+          "text": "save | shutdown | poweroff",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Set a guest's automatic stop/start action (overrides the node default)"
+    }
+  },
+  "feature": "horcrux power policy",
+  "open": "P2",
+  "web": {}
+}

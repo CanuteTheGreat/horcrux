@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "PUT /api/cluster/rebalance",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "PUT /api/cluster/rebalance",
+  "web": {
+    "pages/ha/maintenance.rs#put_rebalance": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

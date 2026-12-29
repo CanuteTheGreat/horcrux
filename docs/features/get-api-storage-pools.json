@@ -1,0 +1,76 @@
+{
+  "commands": {
+    "horcrux storage list": {
+      "args": {},
+      "leaf": true,
+      "text": "List storage pools"
+    }
+  },
+  "feature": "GET /api/storage/pools",
+  "privilege": "AnyBelow { privilege: DatastoreAudit, prefix: \"/storage\" }",
+  "route": "GET /api/storage/pools",
+  "web": {
+    "pages/backup/dashboard.rs#get_storage_pools": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"dedup\"",
+      "<option value=\"gzip\"",
+      "<option value=\"lzo\"",
+      "<option value=\"none\"",
+      "<option value=\"snapshot\"",
+      "<option value=\"stop\"",
+      "<option value=\"suspend\"",
+      "<option value=\"zstd\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/dashboard/basic_dashboard.rs#get_storage_pools": [],
+    "pages/resource_pools.rs#get_storage_pools": [],
+    "pages/storage/pool_management.rs#StorageManagement": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/storage_content.rs#get_storage_pools": [
+      "create_signal(false)"
+    ],
+    "pages/vm_list.rs#get_storage_pools": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/backups/overview.rs#get_storage_pools": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/storage/pools.rs#get_storage_pools": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/storage/rpools.rs#get_storage_pools": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

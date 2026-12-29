@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/network-policies/enforcement",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/network-policies/enforcement",
+  "web": {}
+}

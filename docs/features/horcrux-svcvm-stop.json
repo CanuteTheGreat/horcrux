@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux svcvm stop": {
+      "args": {},
+      "leaf": true,
+      "text": "Stop both VMs and keep them down (no USB device and no sound for any domain)"
+    }
+  },
+  "feature": "horcrux svcvm stop",
+  "open": "P2",
+  "web": {}
+}

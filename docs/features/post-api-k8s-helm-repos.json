@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/helm/repos",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/helm/repos",
+  "web": {
+    "pages/kubernetes/helm/repositories.rs#add_helm_repository": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

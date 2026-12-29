@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/tls/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/system\" }",
+  "route": "GET /api/tls/status",
+  "web": {
+    "pages/auth/certificates.rs#get_tls_status": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

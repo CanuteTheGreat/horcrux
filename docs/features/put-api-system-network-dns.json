@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/system/network/dns",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/system/network/dns",
+  "web": {}
+}

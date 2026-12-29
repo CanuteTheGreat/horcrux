@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm update path": {
+      "args": {},
+      "leaf": true,
+      "text": "Directory of the newest verified bundle (PKGDIR for `emerge --usepkgonly`); exit 1 when there is none"
+    }
+  },
+  "feature": "horcrux netvm update path",
+  "open": "P2",
+  "web": {}
+}

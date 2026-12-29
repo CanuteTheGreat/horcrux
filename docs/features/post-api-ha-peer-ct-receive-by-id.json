@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/ha/peer/ct/receive/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/peer/ct/receive/:id",
+  "web": {}
+}

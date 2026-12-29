@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "POST /api/cluster/find-node",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "POST /api/cluster/find-node",
+  "web": {
+    "pages/ha/cluster_management.rs#find_best_node_for_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

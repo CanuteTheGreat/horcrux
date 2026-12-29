@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm image rollback": {
+      "args": {},
+      "leaf": true,
+      "text": "Go back to the previous image (an operator's decision; the image rolled back from is not adopted again until a newer one is installed)"
+    }
+  },
+  "feature": "horcrux netvm image rollback",
+  "open": "P2",
+  "web": {}
+}

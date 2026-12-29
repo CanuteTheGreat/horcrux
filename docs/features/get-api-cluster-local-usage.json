@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/local-usage",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/local-usage",
+  "web": {}
+}

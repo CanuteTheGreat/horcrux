@@ -1,0 +1,32 @@
+{
+  "commands": {
+    "horcrux vm clone": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "New VM name",
+          "values": []
+        },
+        "template_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Template ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Clone a VM from template"
+    }
+  },
+  "feature": "POST /api/templates/:id/clone",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/templates/:id/clone",
+  "web": {
+    "ui2/pages/guests/globals.rs#clone_template": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

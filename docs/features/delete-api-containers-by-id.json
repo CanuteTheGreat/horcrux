@@ -1,0 +1,46 @@
+{
+  "commands": {
+    "horcrux container delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a container"
+    },
+    "horcrux container template delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a downloaded template (distro/release/arch/variant)"
+    }
+  },
+  "feature": "DELETE /api/containers/:id",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers/:id\" }",
+  "route": "DELETE /api/containers/:id",
+  "web": {
+    "pages/container_detail.rs#delete_container": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_list.rs#delete_container": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#delete_container": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

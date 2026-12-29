@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux role status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show the configured role, its state and the claimed devices"
+    }
+  },
+  "feature": "horcrux role status",
+  "open": "P2",
+  "web": {}
+}

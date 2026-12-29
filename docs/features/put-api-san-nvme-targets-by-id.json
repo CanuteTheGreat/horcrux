@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/san/nvme/targets/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "PUT /api/san/nvme/targets/:id",
+  "web": {}
+}

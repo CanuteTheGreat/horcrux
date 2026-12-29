@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/permissions/:id",
+  "open": "P3",
+  "privilege": "SelfOr { user: \":id\", privilege: SysAudit, path: \"/access\" }",
+  "route": "GET /api/permissions/:id",
+  "web": {}
+}

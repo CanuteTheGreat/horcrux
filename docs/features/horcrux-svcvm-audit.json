@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux svcvm audit": {
+      "args": {
+        "n": {
+          "defaults": [
+            "20"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The last decisions (audit log)"
+    }
+  },
+  "feature": "horcrux svcvm audit",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/images/:id/tag",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "POST /api/images/:id/tag",
+  "web": {}
+}

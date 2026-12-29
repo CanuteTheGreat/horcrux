@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/storage/isos/upload",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/storage/isos/upload",
+  "web": {}
+}

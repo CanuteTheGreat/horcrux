@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux nas kerberos-kinit": {
+      "args": {
+        "keytab": {
+          "defaults": [],
+          "required": false,
+          "text": "Use keytab instead of password",
+          "values": []
+        },
+        "principal": {
+          "defaults": [],
+          "required": true,
+          "text": "Principal name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Obtain Kerberos ticket"
+    }
+  },
+  "feature": "horcrux nas kerberos-kinit",
+  "open": "P2",
+  "web": {}
+}

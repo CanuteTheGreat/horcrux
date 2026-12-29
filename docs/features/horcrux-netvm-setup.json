@@ -1,0 +1,47 @@
+{
+  "commands": {
+    "horcrux netvm setup": {
+      "args": {
+        "admin": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "make the host reachable THROUGH the net VM: adds the zone \"admin\" (first), host address 10.99.1.2 on it, uplink ports 22 and 8006 forwarded to it",
+          "values": []
+        },
+        "nic": {
+          "defaults": [],
+          "required": true,
+          "text": "PCI address of the uplink NIC (must be listed in /etc/horcrux/occlumency/devices.list)",
+          "values": []
+        },
+        "update-proxy": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "also enable the update proxy",
+          "values": []
+        },
+        "vlan": {
+          "defaults": [],
+          "required": false,
+          "text": "the uplink is a tagged VLAN (the net VM asks for DHCP on that VLAN, not on the bare card)",
+          "values": []
+        },
+        "zone": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Write /etc/horcrux/occlumency/netvm.toml for a card that the role has already claimed (devices.list). Starts nothing"
+    }
+  },
+  "feature": "horcrux netvm setup",
+  "open": "P2",
+  "web": {}
+}

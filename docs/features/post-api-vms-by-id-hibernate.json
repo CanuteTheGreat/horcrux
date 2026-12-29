@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux power hibernate": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Ask a VM's guest to hibernate itself now (start the VM to resume)"
+    }
+  },
+  "feature": "POST /api/vms/:id/hibernate",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/hibernate",
+  "web": {
+    "pages/vm_detail.rs#hibernate_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/options.rs#hibernate_vm": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

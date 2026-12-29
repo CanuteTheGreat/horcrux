@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux policy undo": {
+      "args": {
+        "confirm-loosening": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Go back to the previous version (the undo itself can be undone)"
+    }
+  },
+  "feature": "horcrux policy undo",
+  "open": "P2",
+  "web": {}
+}

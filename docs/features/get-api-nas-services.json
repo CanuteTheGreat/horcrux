@@ -1,0 +1,17 @@
+{
+  "commands": {
+    "horcrux nas service-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List NAS services"
+    }
+  },
+  "feature": "GET /api/nas/services",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/services",
+  "web": {
+    "pages/nas/services.rs#ServicesPage": [
+      "create_signal(true)"
+    ]
+  }
+}

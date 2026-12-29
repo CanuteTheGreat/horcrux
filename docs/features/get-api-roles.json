@@ -1,0 +1,44 @@
+{
+  "commands": {
+    "horcrux user roles": {
+      "args": {},
+      "leaf": true,
+      "text": "List roles"
+    }
+  },
+  "feature": "GET /api/roles",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/roles",
+  "web": {
+    "pages/auth/access.rs#get_roles": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/auth/roles.rs#get_roles": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/auth/users.rs#get_roles": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

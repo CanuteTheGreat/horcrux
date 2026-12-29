@@ -1,0 +1,31 @@
+{
+  "commands": {
+    "horcrux vm delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a VM"
+    }
+  },
+  "feature": "DELETE /api/vms/:id",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms/:id\" }",
+  "route": "DELETE /api/vms/:id",
+  "web": {
+    "pages/vm_list.rs#delete_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

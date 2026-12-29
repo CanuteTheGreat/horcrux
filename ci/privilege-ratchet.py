@@ -119,6 +119,9 @@ def main():
     if not base or base == head:
         print("nothing to compare with (on main, or no origin/main): information only")
         return 0
+    # This light job already has the full history needed for both ratchets.
+    if cmd == "check":
+        subprocess.run([sys.executable, "-I", "ci/feature-ratchet.py", base], cwd=ROOT, check=True)
     old = {f: len(v) for f, v in sites(base).items()}
     if cmd == "diff":
         oldsites = sites(base)

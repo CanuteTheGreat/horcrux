@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux svcvm pending": {
+      "args": {},
+      "leaf": true,
+      "text": "Prompts waiting for you (a new keyboard, storage that needs a domain, a device that changed)"
+    }
+  },
+  "feature": "horcrux svcvm pending",
+  "open": "P2",
+  "web": {}
+}

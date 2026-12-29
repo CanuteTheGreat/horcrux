@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/:id/clone-cross-node",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmClone, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/clone-cross-node",
+  "web": {}
+}

@@ -1,0 +1,89 @@
+{
+  "commands": {
+    "horcrux domain new": {
+      "args": {
+        "class": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": [
+            "work",
+            "personal",
+            "vault",
+            "untrusted",
+            "disposable",
+            "custom"
+          ]
+        },
+        "cpus": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "home-gb": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "memory-mb": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Name of the domain. A disposable domain ignores it and gets a random name, so that nothing it was called is kept or logged",
+          "values": []
+        },
+        "template": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "text": {
+          "defaults": [],
+          "required": false,
+          "text": "Label text (default: the class's text)",
+          "values": []
+        },
+        "trust": {
+          "defaults": [],
+          "required": false,
+          "text": "Label colour (default: the class's colour)",
+          "values": [
+            "red",
+            "orange",
+            "yellow",
+            "green",
+            "blue",
+            "black"
+          ]
+        },
+        "zone": {
+          "defaults": [],
+          "required": false,
+          "text": "Network zone: `none` (no network device) or 1 to 8 lower-case letters and digits; the bridge is hxz-<zone>. A vault is always `none`",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a domain from a template"
+    }
+  },
+  "feature": "POST /api/domains",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/domains",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

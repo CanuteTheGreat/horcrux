@@ -773,3 +773,59 @@ way except `horcrux auth ...` (it is about the login itself).
   request from the CLI source and probes it over the socket of a real server;
   `horcrux-api/tests/local_socket_e2e.sh` runs the CLI as root against a real
   API and a real VM.
+
+## Import guests and disks
+
+Open **Virtual Machines → Import**, or use `horcrux import SOURCE ACTION`.
+Use `--output json` before `import` for one JSON response. Exit codes are 0 for
+success (including a running job), 1 for a failed operation and 2 for invalid syntax.
+`list` discovers candidates or inspects one supplied file. `plan` previews without
+creating a guest, replacing a disk or deleting a source. Inspect warnings and
+blockers before `run`.
+
+| Source | Example preview | Status argument |
+| --- | --- | --- |
+| Proxmox VE | `horcrux import proxmox plan --dir /mnt/pve --guest 101` | Job ID |
+| OVA or OVF | `horcrux import ova plan --source /var/lib/horcrux/images/web.ova` | VM ID |
+| VMware ESXi | `horcrux import esxi plan --host esxi.lan --datastore data --folder web` | VM ID |
+| libvirt/KVM | `horcrux import libvirt plan --domain web` | Job ID |
+| Hyper-V | `horcrux import hyperv plan --source /var/lib/horcrux/images/Export` | VM ID |
+| Disk image | `horcrux import image plan --source /var/lib/horcrux/images/os.raw` | VM ID |
+
+For ESXi, use `list --host esxi.lan` to find datastores and folders. The CLI prompts
+for a password or reads `--password-file PATH`. Keep the file readable only by its
+owner. Verify the ESXi certificate. See [ESXi and OVA](OVF_IMPORT.md) for details.
+
+Proxmox and libvirt wait for completion unless given `--no-wait`. Check a job with
+`horcrux import libvirt status JOB`. Other imports finish in the request and
+`status VM` reads the resulting VM. For Proxmox, OVA and libvirt, `cleanup` lists
+the node's pending offers across sources, `cleanup VM` previews the old files, and
+`cleanup VM --confirm` removes eligible items. Read any stale-copy warning before
+accepting it with `--confirm-stale`. ESXi source files remain on the host.
+
+### Disk replacement and Hyper-V
+
+The existing create-VM form and `POST /api/vms/{id}/import-disk` accept a local file
+or HTTP(S) URL. The new local preview endpoint is `POST /api/vms/import/image/preview`.
+Send `{"source":"/var/lib/horcrux/images/Export","hyperv":true}` to preview an export,
+then to the target VM's import-disk endpoint to replace disk zero. Use a storage
+pool or the node's image directory. Back up disk zero and stop the QEMU VM first.
+
+```sh
+horcrux import image run --source /var/lib/horcrux/images/os.raw --id web --replace-disk
+horcrux import hyperv run --source /var/lib/horcrux/images/Export --id win --replace-disk
+```
+
+Standalone qcow2, raw, single-file VMDK, VHD (QEMU vpc) and VHDX are converted
+by qemu-img. Merge checkpoints first. A [Hyper-V export](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/deploy/export-and-import-virtual-machines)
+must contain one .vmcx or legacy .xml under `Virtual Machines` and one VHD/VHDX
+under `Virtual Hard Disks`. Conversion reads the disk only. Match firmware,
+CPU, memory and networking on the destination. Saved state, virtual TPM and
+checkpoints do not transfer. Keep recovery keys available.
+
+### Inspect the node
+
+`horcrux inspect` provides read-only views. Use `interfaces`, `dns`, `ntp`,
+`health`, `services`, `isos`, `ipsets`, `aliases`, `firewall` or `firewall-log`.
+Regenerate shell completions with `horcrux completions bash` (or zsh, fish,
+powershell or elvish). The running binary generates them from the command tree.

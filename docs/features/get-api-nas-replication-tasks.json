@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/replication/tasks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/replication/tasks",
+  "web": {
+    "pages/nas/protection.rs#ProtectionPage": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

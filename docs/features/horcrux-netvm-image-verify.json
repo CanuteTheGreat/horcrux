@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux netvm image verify": {
+      "args": {
+        "dir": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "key": {
+          "defaults": [],
+          "required": true,
+          "text": "the OpenPGP public key file(s) to trust",
+          "values": []
+        },
+        "newest": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "refuse an image created before this unix time (the host's `newest accepted`)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check an image directory against a key file without touching any state (what the build workflow runs on the image it just signed). Prints the refusal's real reason and exits 1, or `ok <created> <fingerprint>`"
+    }
+  },
+  "feature": "horcrux netvm image verify",
+  "open": "P2",
+  "web": {}
+}

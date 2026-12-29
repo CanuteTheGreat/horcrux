@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/snapshot-quotas/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "PUT /api/snapshot-quotas/:id",
+  "web": {}
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux datastore show": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show one datastore, including its archive path"
+    }
+  },
+  "feature": "horcrux datastore show",
+  "open": "P2",
+  "web": {}
+}

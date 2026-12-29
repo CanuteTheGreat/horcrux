@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/storage/smart/disks",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/storage/smart/disks",
+  "web": {
+    "ui2/pages/storage/disks.rs#get_smart_disk_info": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/backup-jobs/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "PUT /api/backup-jobs/:id",
+  "web": {}
+}

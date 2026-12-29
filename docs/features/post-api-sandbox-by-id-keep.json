@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux sandbox keep": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Make a running sandbox a persistent VM"
+    }
+  },
+  "feature": "POST /api/sandbox/:id/keep",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "POST /api/sandbox/:id/keep",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/container-networks/:id/connect",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/container-networks/:id/connect",
+  "web": {}
+}

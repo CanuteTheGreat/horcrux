@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/logs/stream/ws/:ticket",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/logs/stream/ws/:ticket",
+  "web": {}
+}

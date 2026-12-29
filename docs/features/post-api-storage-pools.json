@@ -1,0 +1,47 @@
+{
+  "commands": {
+    "horcrux storage create": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Pool name",
+          "values": []
+        },
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": "Storage path",
+          "values": []
+        },
+        "storage-type": {
+          "defaults": [],
+          "required": true,
+          "text": "Storage type (zfs, ceph, lvm, directory, etc.)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a storage pool"
+    }
+  },
+  "feature": "POST /api/storage/pools",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/storage/pools",
+  "web": {
+    "pages/storage/pool_management.rs#StorageManagement": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/storage/pools.rs#AddStorage": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

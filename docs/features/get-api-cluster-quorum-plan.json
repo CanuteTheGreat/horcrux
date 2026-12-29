@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/quorum/plan",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/quorum/plan",
+  "web": {
+    "pages/ha/cluster_management.rs#get_quorum_plan": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

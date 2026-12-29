@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/templates/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "DELETE /api/templates/:id",
+  "web": {
+    "ui2/pages/guests/globals.rs#delete_template": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

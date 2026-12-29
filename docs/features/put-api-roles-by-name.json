@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/roles/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: PermissionsModify, path: \"/\" }",
+  "route": "PUT /api/roles/:name",
+  "web": {}
+}

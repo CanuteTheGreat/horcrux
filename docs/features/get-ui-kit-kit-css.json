@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /ui-kit/kit.css",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /ui-kit/kit.css",
+  "web": {}
+}

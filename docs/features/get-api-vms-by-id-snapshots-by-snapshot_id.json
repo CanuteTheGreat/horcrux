@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux snapshot show": {
+      "args": {
+        "snapshot_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot ID",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show snapshot details"
+    }
+  },
+  "feature": "GET /api/vms/:id/snapshots/:snapshot_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/snapshots/:snapshot_id",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/vms/:id/pending",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "DELETE /api/vms/:id/pending",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/ceph/osds/:id/:action",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/ceph/osds/:id/:action",
+  "web": {}
+}

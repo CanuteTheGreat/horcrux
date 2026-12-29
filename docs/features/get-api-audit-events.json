@@ -1,0 +1,41 @@
+{
+  "commands": {
+    "horcrux audit query": {
+      "args": {
+        "event-type": {
+          "defaults": [],
+          "required": false,
+          "text": "Event type filter",
+          "values": []
+        },
+        "limit": {
+          "defaults": [
+            "50"
+          ],
+          "required": false,
+          "text": "Limit results",
+          "values": []
+        },
+        "severity": {
+          "defaults": [],
+          "required": false,
+          "text": "Severity filter (info, warning, error, critical)",
+          "values": []
+        },
+        "user": {
+          "defaults": [],
+          "required": false,
+          "text": "User filter",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Query audit logs"
+    }
+  },
+  "feature": "GET /api/audit/events",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/audit/events",
+  "web": {}
+}

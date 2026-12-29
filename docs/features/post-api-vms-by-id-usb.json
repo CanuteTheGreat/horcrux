@@ -1,0 +1,33 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/:id/usb",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/usb",
+  "web": {
+    "ui2/pages/guests/hardware.rs#attach_usb": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

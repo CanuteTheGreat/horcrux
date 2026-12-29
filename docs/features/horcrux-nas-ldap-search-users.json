@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas ldap-search-users": {
+      "args": {
+        "filter": {
+          "defaults": [],
+          "required": true,
+          "text": "Search filter",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Search LDAP users"
+    }
+  },
+  "feature": "horcrux nas ldap-search-users",
+  "open": "P2",
+  "web": {}
+}

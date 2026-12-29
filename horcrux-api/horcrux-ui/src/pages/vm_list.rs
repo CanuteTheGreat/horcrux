@@ -370,11 +370,8 @@ pub fn VmList() -> impl IntoView {
                 <crate::components::sandbox::SandboxLaunch />
                 <A href="/vms/create" class="btn btn-primary">"Create VM"</A>
                 <A href="/vms/gaming/new" class="btn" id="vm-new-gaming">"New Gaming VM"</A>
-                <A href="/vms/import-ovf" class="btn">"Import OVF / OVA"</A>
-                <A href="/vms/import-esxi" class="btn">"Import from ESXi"</A>
-                <A href="/vms/import-libvirt" class="btn">"Import from libvirt"</A>
+                <A href="/vms/import" class="btn">"Import"</A>
                 <A href="/vms/incus" class="btn" id="vm-incus-instances">"Incus instances"</A>
-                <A href="/vms/import-proxmox" class="btn" id="vm-import-proxmox">"Import from Proxmox"</A>
             </div>
             <crate::pages::UnmanagedLibvirtBanner/>
             <nav class="filter-links" id="vm-state-filter" aria-label="Filter by state">

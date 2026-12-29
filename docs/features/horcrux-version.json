@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux version": {
+      "args": {},
+      "leaf": true,
+      "text": "This CLI's build: version, channel (release or daily), commit, build time (Pacific and UTC); -o json for tools"
+    }
+  },
+  "feature": "horcrux version",
+  "open": "P2",
+  "web": {}
+}

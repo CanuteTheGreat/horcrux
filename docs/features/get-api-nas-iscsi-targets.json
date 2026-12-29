@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas iscsi-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List iSCSI targets"
+    }
+  },
+  "feature": "GET /api/nas/iscsi/targets",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/iscsi/targets",
+  "web": {
+    "pages/nas/iscsi.rs#IscsiPage": [
+      "<option value=\"chap\"",
+      "<option value=\"mutual_chap\"",
+      "<option value=\"none\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

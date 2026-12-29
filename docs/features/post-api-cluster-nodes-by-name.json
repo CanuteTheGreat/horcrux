@@ -1,0 +1,43 @@
+{
+  "commands": {
+    "horcrux cluster add": {
+      "args": {
+        "address": {
+          "defaults": [],
+          "required": true,
+          "text": "Node address",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Node name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a node to cluster"
+    }
+  },
+  "feature": "POST /api/cluster/nodes/:name",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/cluster/nodes/:name",
+  "web": {
+    "pages/ha/cluster_management.rs#add_cluster_node": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

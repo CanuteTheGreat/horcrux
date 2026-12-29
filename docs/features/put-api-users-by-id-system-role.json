@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "PUT /api/users/:id/system-role",
+  "open": "P2",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/users\" }",
+  "route": "PUT /api/users/:id/system-role",
+  "web": {
+    "pages/auth/users.rs#set_system_role": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

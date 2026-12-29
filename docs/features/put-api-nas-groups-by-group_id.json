@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/nas/groups/:group_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "PUT /api/nas/groups/:group_id",
+  "web": {}
+}

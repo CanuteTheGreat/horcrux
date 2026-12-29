@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/ha/groups/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "PUT /api/ha/groups/:name",
+  "web": {}
+}

@@ -1,0 +1,33 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/nics",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/nics",
+  "web": {
+    "pages/ha/cluster_management.rs#get_local_nics": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/mgmt_link.rs#get_local_nics": [
+      "<option value=\"dhcp\"",
+      "<option value=\"fast\"",
+      "<option value=\"slow\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

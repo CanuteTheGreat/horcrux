@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/console/:vm_id/hxc/sessions/:session_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "DELETE /api/console/:vm_id/hxc/sessions/:session_id",
+  "web": {}
+}

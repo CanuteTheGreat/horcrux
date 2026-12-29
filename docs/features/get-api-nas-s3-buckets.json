@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux nas s3-buckets": {
+      "args": {},
+      "leaf": true,
+      "text": "List S3 buckets"
+    }
+  },
+  "feature": "GET /api/nas/s3/buckets",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/s3/buckets",
+  "web": {}
+}

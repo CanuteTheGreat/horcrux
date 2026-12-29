@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/roles/:name",
+  "open": "P2",
+  "privilege": "Privilege { privilege: PermissionsModify, path: \"/\" }",
+  "route": "DELETE /api/roles/:name",
+  "web": {
+    "pages/auth/roles.rs#delete_role": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

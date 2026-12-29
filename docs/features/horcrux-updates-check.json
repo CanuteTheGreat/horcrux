@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux updates check": {
+      "args": {},
+      "leaf": true,
+      "text": "Check now: sync the Horcrux overlay and show what an update would install (works under None)"
+    }
+  },
+  "feature": "horcrux updates check",
+  "open": "P2",
+  "web": {}
+}

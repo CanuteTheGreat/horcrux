@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux measured": {
+      "args": {
+        "args": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Occlumency measured boot: TPM-sealed unlock of an encrypted vault dataset, attestation of the boot (opt-in; docs/OCCLUMENCY-MEASURED.md)"
+    }
+  },
+  "feature": "horcrux measured",
+  "open": "P2",
+  "web": {}
+}

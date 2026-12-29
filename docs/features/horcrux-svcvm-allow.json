@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux svcvm allow": {
+      "args": {
+        "domain": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "read-only": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Say yes. A keyboard or pointer: no domain (it types into the console). Storage: --domain NAME, the ONE domain that gets it"
+    }
+  },
+  "feature": "horcrux svcvm allow",
+  "open": "P2",
+  "web": {}
+}

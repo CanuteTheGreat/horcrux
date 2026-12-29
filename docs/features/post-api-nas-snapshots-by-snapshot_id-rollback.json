@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas snapshot-rollback": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Rollback to a snapshot"
+    }
+  },
+  "feature": "POST /api/nas/snapshots/:snapshot_id/rollback",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/snapshots/:snapshot_id/rollback",
+  "web": {}
+}

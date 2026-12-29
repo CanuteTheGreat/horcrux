@@ -1,0 +1,24 @@
+{
+  "commands": {
+    "horcrux inspect interfaces": {
+      "args": {},
+      "leaf": true,
+      "text": "List network interfaces"
+    }
+  },
+  "feature": "GET /api/system/network/interfaces",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/network/interfaces",
+  "web": {
+    "pages/system/configuration.rs#get_network_interfaces": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/console/resume/offer",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "POST /api/console/resume/offer",
+  "web": {}
+}

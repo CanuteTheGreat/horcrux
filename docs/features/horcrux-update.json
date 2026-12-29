@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux update": {
+      "args": {
+        "no-config-merge": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Do not run the configuration merge afterwards",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Update this host (the nightly update job, then the config merge)"
+    }
+  },
+  "feature": "horcrux update",
+  "open": "P2",
+  "web": {}
+}

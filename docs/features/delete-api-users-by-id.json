@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux user delete": {
+      "args": {
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a user"
+    }
+  },
+  "feature": "DELETE /api/users/:id",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/users\" }",
+  "route": "DELETE /api/users/:id",
+  "web": {
+    "pages/auth/users.rs#delete_user": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

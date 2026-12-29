@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/console/:vm_id/vnc",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "POST /api/console/:vm_id/vnc",
+  "web": {}
+}

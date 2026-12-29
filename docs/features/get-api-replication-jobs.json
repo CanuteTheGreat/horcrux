@@ -1,0 +1,28 @@
+{
+  "commands": {
+    "horcrux replication list": {
+      "args": {},
+      "leaf": true,
+      "text": "List replication jobs"
+    }
+  },
+  "feature": "GET /api/replication/jobs",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/replication/jobs",
+  "web": {
+    "pages/replication_list.rs#get_replication_jobs": [
+      "<option value=\"\"",
+      "<option value=\"daily\"",
+      "<option value=\"hourly\"",
+      "<option value=\"manual\"",
+      "<option value=\"weekly\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/globals.rs#get_replication_jobs": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

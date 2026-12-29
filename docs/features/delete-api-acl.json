@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/acl",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "DELETE /api/acl",
+  "web": {
+    "pages/auth/access.rs#remove_acl": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

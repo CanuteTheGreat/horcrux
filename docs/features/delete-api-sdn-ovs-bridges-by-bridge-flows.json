@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/sdn/ovs/bridges/:bridge/flows",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/sdn/ovs/bridges/:bridge/flows",
+  "web": {}
+}

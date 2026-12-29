@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/power",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/power",
+  "web": {
+    "components/vm_power.rs#vm_power_status": []
+  }
+}

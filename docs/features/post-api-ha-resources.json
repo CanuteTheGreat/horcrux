@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux ha add": {
+      "args": {
+        "group": {
+          "defaults": [
+            "default"
+          ],
+          "required": false,
+          "text": "HA group",
+          "values": []
+        },
+        "priority": {
+          "defaults": [
+            "100"
+          ],
+          "required": false,
+          "text": "Priority (0-1000)",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add VM to HA"
+    }
+  },
+  "feature": "POST /api/ha/resources",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/resources",
+  "web": {}
+}

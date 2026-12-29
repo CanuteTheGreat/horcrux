@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux policy preview": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show what would change if FILE were applied. Changes nothing"
+    }
+  },
+  "feature": "horcrux policy preview",
+  "open": "P2",
+  "web": {}
+}

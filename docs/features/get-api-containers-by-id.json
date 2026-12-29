@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux container show": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show container details"
+    }
+  },
+  "feature": "GET /api/containers/:id",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers/:id\" }",
+  "route": "GET /api/containers/:id",
+  "web": {
+    "pages/container_firewall.rs#get_container_config": [],
+    "pages/lxc/mod.rs#get_container_config": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#ContainerPage": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

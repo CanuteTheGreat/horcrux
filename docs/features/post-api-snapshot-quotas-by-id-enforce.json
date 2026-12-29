@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/snapshot-quotas/:id/enforce",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/snapshot-quotas/:id/enforce",
+  "web": {}
+}

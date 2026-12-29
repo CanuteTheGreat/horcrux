@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/network-policies/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "PUT /api/network-policies/:id",
+  "web": {}
+}

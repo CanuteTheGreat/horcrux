@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux cluster remove": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Remove a node from cluster"
+    }
+  },
+  "feature": "DELETE /api/cluster/nodes/:name",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "DELETE /api/cluster/nodes/:name",
+  "web": {
+    "pages/ha/cluster_management.rs#remove_cluster_node": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

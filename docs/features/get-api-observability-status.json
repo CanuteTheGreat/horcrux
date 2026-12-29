@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/observability/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/observability/status",
+  "web": {
+    "pages/monitoring/observability.rs#ObservabilityPage": []
+  }
+}

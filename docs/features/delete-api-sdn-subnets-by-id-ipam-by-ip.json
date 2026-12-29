@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/sdn/subnets/:id/ipam/:ip",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/sdn/subnets/:id/ipam/:ip",
+  "web": {}
+}

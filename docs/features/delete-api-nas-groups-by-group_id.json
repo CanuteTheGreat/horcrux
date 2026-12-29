@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux nas group-delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Group ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a NAS group"
+    }
+  },
+  "feature": "DELETE /api/nas/groups/:group_id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/groups/:group_id",
+  "web": {
+    "pages/nas/groups.rs#GroupsPage": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

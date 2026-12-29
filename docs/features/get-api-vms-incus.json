@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/incus",
+  "open": "P1",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/vms\" }",
+  "route": "GET /api/vms/incus",
+  "web": {
+    "pages/vm_incus.rs#VmIncusPage": [
+      "create_signal(false)"
+    ]
+  }
+}

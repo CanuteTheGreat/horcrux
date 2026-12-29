@@ -1,0 +1,29 @@
+{
+  "commands": {
+    "horcrux import libvirt plan": {
+      "args": {
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Preview hardware and warnings without importing"
+    }
+  },
+  "feature": "POST /api/vms/import/libvirt/preview",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/libvirt/preview",
+  "web": {
+    "pages/vm_import_libvirt.rs#preview": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -197,7 +197,7 @@ async fn esxi_vm_is_listed_previewed_imported_and_unsafe_ones_refused() {
     srv.wait_healthy().await;
     let a = srv.api().await;
     let conn = |extra: serde_json::Value| {
-        let mut v = json!({"host": ip.to_string(), "port": port, "username": "root", "password": "esxi-pass"});
+        let mut v = json!({"host": ip.to_string(), "port": port, "username": "root", "password": "esxi-pass", "verify_tls": false});
         for (k, x) in extra.as_object().unwrap() {
             v[k] = x.clone();
         }

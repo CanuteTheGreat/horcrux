@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/netvm/restart",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/netvm/restart",
+  "web": {}
+}

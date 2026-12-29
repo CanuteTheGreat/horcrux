@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm stop": {
+      "args": {},
+      "leaf": true,
+      "text": "Stop the net VM and keep it down (the domains then have no network at all)"
+    }
+  },
+  "feature": "horcrux netvm stop",
+  "open": "P2",
+  "web": {}
+}

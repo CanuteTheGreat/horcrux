@@ -1,0 +1,28 @@
+{
+  "commands": {},
+  "feature": "POST /api/containers/:id/console-ticket",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/console-ticket",
+  "web": {
+    "pages/container_console.rs#get_container_console_ticket": [
+      "<option value=\"docker\"",
+      "<option value=\"incus\"",
+      "<option value=\"lxc\"",
+      "<option value=\"lxd\"",
+      "<option value=\"podman\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/console.rs#get_container_console_ticket": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

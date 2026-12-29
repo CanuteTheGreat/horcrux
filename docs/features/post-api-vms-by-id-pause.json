@@ -1,0 +1,28 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/:id/pause",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/pause",
+  "web": {
+    "components/vm_power.rs#pause_vm": [],
+    "ui2/pages/console/console.rs#pause_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#pause_vm": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

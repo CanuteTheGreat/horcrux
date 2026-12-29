@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/backup-jobs/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-jobs/:id",
+  "web": {}
+}

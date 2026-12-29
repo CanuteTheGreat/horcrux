@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/privileges",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/privileges",
+  "web": {}
+}

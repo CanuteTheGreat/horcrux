@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/storage/smart/alerts/:id/acknowledge",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/storage/smart/alerts/:id/acknowledge",
+  "web": {}
+}

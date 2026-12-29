@@ -1,0 +1,72 @@
+{
+  "commands": {
+    "horcrux vm stop": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop a VM (cold: for a resumable alternative use `power save`)"
+    }
+  },
+  "feature": "POST /api/vms/:id/stop",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/stop",
+  "web": {
+    "components/vm_power.rs#stop_vm": [],
+    "pages/vm_list.rs#stop_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/backups/snapshots.rs#stop_vm": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/console.rs#stop_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#stop_vm": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

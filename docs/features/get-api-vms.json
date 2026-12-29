@@ -1,0 +1,223 @@
+{
+  "commands": {
+    "horcrux vm list": {
+      "args": {},
+      "leaf": true,
+      "text": "List all VMs"
+    }
+  },
+  "feature": "GET /api/vms",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/vms\" }",
+  "route": "GET /api/vms",
+  "web": {
+    "pages/backup/common.rs#get_vms": [],
+    "pages/console.rs#VmConsole": [
+      "<option value=\"\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"serial\"",
+      "<option value=\"spice\"",
+      "<option value=\"type\"",
+      "<option value=\"vnc\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/dashboard/basic_dashboard.rs#Dashboard": [],
+    "pages/dashboard/basic_dashboard.rs#get_vms": [],
+    "pages/ha/ha_groups.rs#get_virtual_machines": [
+      "create_signal(1)",
+      "create_signal(1)",
+      "create_signal(100)",
+      "create_signal(3)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/ha/maintenance.rs#get_vms": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "pages/ha/migration_center.rs#MigrationCenterPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"offline\"",
+      "<option value=\"online\"",
+      "create_signal(2)",
+      "create_signal(5000)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/ha/migration_center.rs#get_virtual_machines": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"offline\"",
+      "<option value=\"online\"",
+      "create_signal(2)",
+      "create_signal(5000)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/replication_list.rs#get_vms": [
+      "<option value=\"\"",
+      "<option value=\"daily\"",
+      "<option value=\"hourly\"",
+      "<option value=\"manual\"",
+      "<option value=\"weekly\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/resource_pools.rs#get_vms": [],
+    "pages/snapshot_list.rs#get_vms": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_create.rs#VmCreate": [
+      "<option value=\"aarch64\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_create.rs#get_vms": [
+      "<option value=\"aarch64\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_firewall.rs#VmFirewallPage": [
+      "create_signal(false)"
+    ],
+    "pages/vm_hardware.rs#VmHardwarePage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_list.rs#get_vms": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/create_vm.rs#get_vms": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"bridge\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"disk\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"macvtap\"",
+      "<option value=\"net\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tis\"",
+      "<option value=\"x86_64\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/globals.rs#get_vms": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/list.rs#get_vms": [
+      "create_rw_signal(\"\")"
+    ],
+    "ui2/pages/network/bridges.rs#get_vms": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/shell_pages/gallery.rs#Gallery": [
+      "create_rw_signal(\"\")",
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "value=\"18 %\"",
+      "value=\"3\"",
+      "value=\"web-frontend\""
+    ],
+    "ui2/pages/storage/rpools.rs#get_vms": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

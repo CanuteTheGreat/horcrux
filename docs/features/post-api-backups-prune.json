@@ -1,0 +1,71 @@
+{
+  "commands": {
+    "horcrux backup prune": {
+      "args": {
+        "dry-run": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Only show what would be removed",
+          "values": []
+        },
+        "keep-daily": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N days",
+          "values": []
+        },
+        "keep-hourly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N hours",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the N newest backups",
+          "values": []
+        },
+        "keep-monthly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N months",
+          "values": []
+        },
+        "keep-weekly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N weeks",
+          "values": []
+        },
+        "keep-yearly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N years",
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": "Only this storage",
+          "values": []
+        },
+        "target_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM or container ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Apply a retention policy to one guest's backups"
+    }
+  },
+  "feature": "POST /api/backups/prune",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage\" }",
+  "route": "POST /api/backups/prune",
+  "web": {}
+}

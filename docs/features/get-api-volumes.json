@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/volumes",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers\" }",
+  "route": "GET /api/volumes",
+  "web": {
+    "pages/container_volumes.rs#get_container_volumes": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#get_container_volumes": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

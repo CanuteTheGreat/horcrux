@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/infra-map",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/infra-map",
+  "web": {}
+}

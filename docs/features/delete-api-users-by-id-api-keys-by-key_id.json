@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/users/:id/api-keys/:key_id",
+  "open": "P2",
+  "privilege": "SelfOr { user: \":id\", privilege: UserModify, path: \"/access/users\" }",
+  "route": "DELETE /api/users/:id/api-keys/:key_id",
+  "web": {
+    "pages/auth/api_keys.rs#delete_api_token": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "value=\"30days\"",
+      "value=\"365days\"",
+      "value=\"90days\"",
+      "value=\"custom\"",
+      "value=\"never\""
+    ]
+  }
+}

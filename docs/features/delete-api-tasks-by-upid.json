@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/tasks/:upid",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "DELETE /api/tasks/:upid",
+  "web": {
+    "pages/system/tasks.rs#stop_task": [
+      "<option value=\"\"",
+      "<option value=\"error\"",
+      "<option value=\"ok\"",
+      "<option value=\"running\"",
+      "<option value=\"stopped\""
+    ]
+  }
+}

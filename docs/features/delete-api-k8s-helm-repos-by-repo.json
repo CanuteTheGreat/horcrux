@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/k8s/helm/repos/:repo",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "DELETE /api/k8s/helm/repos/:repo",
+  "web": {
+    "pages/kubernetes/helm/repositories.rs#remove_helm_repository": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

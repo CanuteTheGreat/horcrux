@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux cluster architecture": {
+      "args": {},
+      "leaf": true,
+      "text": "Show cluster architecture summary"
+    }
+  },
+  "feature": "GET /api/cluster/architecture",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/architecture",
+  "web": {
+    "pages/ha/cluster_management.rs#get_cluster_architecture": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"compute\"",
+      "<option value=\"ffsplit\"",
+      "<option value=\"lms\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"storage\"",
+      "<option value=\"witness\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/ha/dashboard.rs#get_cluster_architecture": [
+      "create_signal(false)"
+    ]
+  }
+}

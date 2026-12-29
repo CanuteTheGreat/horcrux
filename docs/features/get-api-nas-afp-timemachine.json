@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/afp/timemachine",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/afp/timemachine",
+  "web": {}
+}

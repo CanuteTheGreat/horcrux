@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/container-networks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/container-networks",
+  "web": {
+    "pages/container_networks.rs#create_container_network": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#create_container_network": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/:id/changes",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/changes",
+  "web": {}
+}

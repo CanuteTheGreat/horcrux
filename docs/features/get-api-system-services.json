@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux inspect services": {
+      "args": {},
+      "leaf": true,
+      "text": "Show service states"
+    }
+  },
+  "feature": "GET /api/system/services",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/services",
+  "web": {
+    "pages/system/services.rs#get_services_status": [
+      "<option value=\"active\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"inactive\"",
+      "create_signal(false)"
+    ]
+  }
+}

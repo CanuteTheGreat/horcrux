@@ -1,0 +1,91 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/monitoring/dashboards/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/monitoring/dashboards/:id",
+  "web": {
+    "pages/backup/dashboard.rs#delete": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"dedup\"",
+      "<option value=\"gzip\"",
+      "<option value=\"lzo\"",
+      "<option value=\"none\"",
+      "<option value=\"snapshot\"",
+      "<option value=\"stop\"",
+      "<option value=\"suspend\"",
+      "<option value=\"zstd\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/ceph.rs#delete": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"cephfs\"",
+      "<option value=\"chassis\"",
+      "<option value=\"hdd\"",
+      "<option value=\"host\"",
+      "<option value=\"nvme\"",
+      "<option value=\"osd\"",
+      "<option value=\"rack\"",
+      "<option value=\"rbd\"",
+      "<option value=\"rgw\"",
+      "<option value=\"ssd\""
+    ],
+    "pages/monitoring/dashboards.rs#delete": [
+      "<option value=\"1\"",
+      "<option value=\"2\"",
+      "create_signal(false)"
+    ],
+    "pages/system/console_settings.rs#delete": [
+      "<option value=\"always\"",
+      "<option value=\"auto\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"never\"",
+      "<option value=\"touch\"",
+      "<option value=\"trackpad\"",
+      "<option value=\"type\"",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/backups/overview.rs#delete": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#delete": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/backup.rs#delete": [
+      "<option value=\"snapshot\"",
+      "<option value=\"stop\"",
+      "<option value=\"suspend\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/snapshots.rs#delete": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

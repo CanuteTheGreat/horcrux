@@ -1,0 +1,17 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/ingresses",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/ingresses",
+  "web": {
+    "pages/kubernetes/workloads/ingresses.rs#create_ingress": [
+      "<option value=\"Exact\"",
+      "<option value=\"Prefix\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

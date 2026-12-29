@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "POST /api/network/bridges/:name/confirm",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/network/bridges/:name/confirm",
+  "web": {
+    "ui2/pages/network/bridges.rs#confirm_bridge_change": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

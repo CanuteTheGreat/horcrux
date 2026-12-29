@@ -1,0 +1,93 @@
+{
+  "commands": {
+    "horcrux backup schedule": {
+      "args": {
+        "compression": {
+          "defaults": [
+            "zstd"
+          ],
+          "required": false,
+          "text": "Compression type (none, lzo, gzip, zstd)",
+          "values": []
+        },
+        "keep-daily": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N days",
+          "values": []
+        },
+        "keep-hourly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N hours",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the N newest backups",
+          "values": []
+        },
+        "keep-monthly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N months",
+          "values": []
+        },
+        "keep-weekly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N weeks",
+          "values": []
+        },
+        "keep-yearly": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest backup of the last N years",
+          "values": []
+        },
+        "mode": {
+          "defaults": [
+            "snapshot"
+          ],
+          "required": false,
+          "text": "Backup mode (snapshot, suspend, stop)",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        },
+        "schedule": {
+          "defaults": [],
+          "required": true,
+          "text": "Cron schedule (\"0 2 * * *\") or daily/weekly/monthly",
+          "values": []
+        },
+        "storage": {
+          "defaults": [
+            "local"
+          ],
+          "required": false,
+          "text": "Storage: \"local\", a storage pool id, or an absolute directory",
+          "values": []
+        },
+        "vms": {
+          "defaults": [],
+          "required": true,
+          "text": "VMs/containers to back up (comma-separated)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a scheduled backup job"
+    }
+  },
+  "feature": "POST /api/backup-jobs",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-jobs",
+  "web": {}
+}

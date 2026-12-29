@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/directory/ad/leave",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/directory/ad/leave",
+  "web": {
+    "pages/nas/directory.rs#AdPanel": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

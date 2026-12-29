@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/dhcp/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network/dhcp/:id",
+  "web": {}
+}

@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux nas smb-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show SMB connections"
+    }
+  },
+  "feature": "GET /api/nas/smb/connections",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/smb/connections",
+  "web": {}
+}

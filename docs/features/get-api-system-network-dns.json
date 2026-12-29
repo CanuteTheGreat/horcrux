@@ -1,0 +1,24 @@
+{
+  "commands": {
+    "horcrux inspect dns": {
+      "args": {},
+      "leaf": true,
+      "text": "Show DNS servers and search domains"
+    }
+  },
+  "feature": "GET /api/system/network/dns",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/network/dns",
+  "web": {
+    "pages/system/configuration.rs#get_dns_configuration": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

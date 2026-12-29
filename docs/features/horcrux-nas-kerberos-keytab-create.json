@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux nas kerberos-keytab-create": {
+      "args": {
+        "keytab": {
+          "defaults": [],
+          "required": false,
+          "text": "Keytab file path",
+          "values": []
+        },
+        "principal": {
+          "defaults": [],
+          "required": true,
+          "text": "Principal name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create keytab entry"
+    }
+  },
+  "feature": "horcrux nas kerberos-keytab-create",
+  "open": "P2",
+  "web": {}
+}

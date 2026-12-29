@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/services",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/services",
+  "web": {
+    "pages/kubernetes/workloads/services.rs#create_service": [
+      "<option value=\"\"",
+      "<option value=\"ClusterIP\"",
+      "<option value=\"ClusterIP\"",
+      "<option value=\"ExternalName\"",
+      "<option value=\"LoadBalancer\"",
+      "<option value=\"LoadBalancer\"",
+      "<option value=\"NodePort\"",
+      "<option value=\"NodePort\"",
+      "<option value=\"TCP\"",
+      "<option value=\"UDP\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

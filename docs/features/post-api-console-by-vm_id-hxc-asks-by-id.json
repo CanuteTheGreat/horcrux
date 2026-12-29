@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/console/:vm_id/hxc/asks/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:vm_id\" }",
+  "route": "POST /api/console/:vm_id/hxc/asks/:id",
+  "web": {}
+}

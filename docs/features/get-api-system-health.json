@@ -1,0 +1,18 @@
+{
+  "commands": {
+    "horcrux inspect health": {
+      "args": {},
+      "leaf": true,
+      "text": "Check node health"
+    }
+  },
+  "feature": "GET /api/system/health",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/health",
+  "web": {
+    "pages/dashboard/basic_dashboard.rs#Dashboard": [],
+    "pages/system/health.rs#get_system_health": [
+      "create_signal(false)"
+    ]
+  }
+}

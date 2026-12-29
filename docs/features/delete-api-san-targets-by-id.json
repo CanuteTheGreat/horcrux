@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/san/targets/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "DELETE /api/san/targets/:id",
+  "web": {
+    "pages/nas/iscsi.rs#delete_target": [
+      "<option value=\"chap\"",
+      "<option value=\"mutual_chap\"",
+      "<option value=\"none\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

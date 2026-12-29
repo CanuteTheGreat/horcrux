@@ -240,7 +240,7 @@ fn danger(text: &str, icon: &'static str, f: impl Fn() + 'static) -> MenuEntry {
     MenuEntry::Item(MenuItem::new(text, f).icon(icon).danger())
 }
 
-/// What the old list had as extra buttons: gaming VM, the four importers and the Incus instances (their pages stay as they are).
+/// Additional guest actions, including the shared import page.
 pub fn more_menu() -> Vec<MenuEntry> {
     let go = |text: &'static str, icon: &'static str, path: &'static str| {
         MenuEntry::Item(MenuItem::new(text, move || links::go(path)).icon(icon))
@@ -248,10 +248,7 @@ pub fn more_menu() -> Vec<MenuEntry> {
     vec![
         go("New gaming VM", "play", "/vms/gaming/new"),
         MenuEntry::Sep,
-        go("Import OVF / OVA", "file", "/vms/import-ovf"),
-        go("Import from ESXi", "file", "/vms/import-esxi"),
-        go("Import from libvirt", "file", "/vms/import-libvirt"),
-        go("Import from Proxmox", "file", "/vms/import-proxmox"),
+        go("Import", "file", "/vms/import"),
         MenuEntry::Sep,
         go("Incus instances", "vm", "/vms/incus"),
     ]

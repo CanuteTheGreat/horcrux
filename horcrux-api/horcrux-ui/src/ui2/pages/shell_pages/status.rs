@@ -29,7 +29,7 @@ pub fn EmptyDemo() -> impl IntoView {
             <PageHead title="Empty state" sub="what a list shows when there is nothing in it yet".to_string()/>
             <EmptyState icon="vm" title="No virtual machines yet" text="A virtual machine is a whole computer that runs inside this node. Create one from an installer image, or import one from another system.">
                 <a class="btn pri" href=links::create_vm() rel="external">"Create a virtual machine"</a>
-                <a class="btn" href="/vms/import-libvirt" rel="external">"Import"</a>
+                <a class="btn" href="/vms/import" rel="external">"Import"</a>
             </EmptyState>
         </div>
     }

@@ -1,0 +1,38 @@
+{
+  "commands": {
+    "horcrux audit failed-logins": {
+      "args": {
+        "limit": {
+          "defaults": [
+            "20"
+          ],
+          "required": false,
+          "text": "Limit results",
+          "values": []
+        },
+        "user": {
+          "defaults": [],
+          "required": false,
+          "text": "User filter",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show failed login attempts"
+    }
+  },
+  "feature": "GET /api/audit/failed-logins",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/audit/failed-logins",
+  "web": {
+    "pages/audit/audit_log.rs#get_audit_failed_logins": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"security\""
+    ]
+  }
+}

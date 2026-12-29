@@ -1,0 +1,39 @@
+{
+  "commands": {
+    "horcrux nas ad-join": {
+      "args": {
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": "AD domain (e.g., CORP.EXAMPLE.COM)",
+          "values": []
+        },
+        "ou": {
+          "defaults": [],
+          "required": false,
+          "text": "Computer OU path (optional)",
+          "values": []
+        },
+        "register-dns": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Register DNS record",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Admin username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Join Active Directory domain"
+    }
+  },
+  "feature": "horcrux nas ad-join",
+  "open": "P2",
+  "web": {}
+}

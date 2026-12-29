@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux versions": {
+      "args": {},
+      "leaf": true,
+      "text": "Kernel, QEMU, Incus/LXC, OpenZFS and Ceph versions on this node"
+    }
+  },
+  "feature": "horcrux versions",
+  "open": "P2",
+  "web": {}
+}

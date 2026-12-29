@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "PUT /api/console/settings",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "PUT /api/console/settings",
+  "web": {
+    "pages/system/console_settings.rs#ConsoleSettingsPage": [
+      "<option value=\"always\"",
+      "<option value=\"auto\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"never\"",
+      "<option value=\"touch\"",
+      "<option value=\"trackpad\"",
+      "<option value=\"type\"",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

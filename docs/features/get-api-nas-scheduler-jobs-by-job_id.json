@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/scheduler/jobs/:job_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/scheduler/jobs/:job_id",
+  "web": {}
+}

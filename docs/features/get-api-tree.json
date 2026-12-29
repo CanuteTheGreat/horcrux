@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/tree",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/tree",
+  "web": {
+    "pages/resources.rs#get_resource_tree": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"container\"",
+      "<option value=\"pool\"",
+      "<option value=\"running\"",
+      "<option value=\"stopped\"",
+      "<option value=\"storage\"",
+      "<option value=\"vm\""
+    ]
+  }
+}

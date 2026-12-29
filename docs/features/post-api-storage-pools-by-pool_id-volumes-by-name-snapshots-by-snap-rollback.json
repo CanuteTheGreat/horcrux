@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/storage/pools/:pool_id/volumes/:name/snapshots/:snap/rollback",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage/:pool_id\" }",
+  "route": "POST /api/storage/pools/:pool_id/volumes/:name/snapshots/:snap/rollback",
+  "web": {}
+}

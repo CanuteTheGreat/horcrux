@@ -1,0 +1,29 @@
+{
+  "commands": {
+    "horcrux nas pool-scrub": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Pool ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Start pool scrub"
+    }
+  },
+  "feature": "POST /api/nas/pools/:pool_id/scrub",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/pools/:pool_id/scrub",
+  "web": {
+    "pages/nas/pools.rs#PoolsPage": [
+      "<option value=\"mirror\"",
+      "<option value=\"raidz1\"",
+      "<option value=\"raidz2\"",
+      "<option value=\"raidz3\"",
+      "<option value=\"stripe\"",
+      "create_signal(true)"
+    ]
+  }
+}

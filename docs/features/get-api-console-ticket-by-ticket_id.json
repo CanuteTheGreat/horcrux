@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/console/ticket/:ticket_id",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/console/ticket/:ticket_id",
+  "web": {}
+}

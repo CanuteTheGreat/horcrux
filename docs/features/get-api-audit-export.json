@@ -1,0 +1,30 @@
+{
+  "commands": {
+    "horcrux audit export": {
+      "args": {
+        "output": {
+          "defaults": [],
+          "required": true,
+          "text": "Output file path",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Export audit logs"
+    }
+  },
+  "feature": "GET /api/audit/export",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/audit/export",
+  "web": {
+    "pages/audit/audit_log.rs#export_audit": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"security\""
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas job-resume": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Resume a paused scheduled job"
+    }
+  },
+  "feature": "horcrux nas job-resume",
+  "open": "P2",
+  "web": {}
+}

@@ -115,6 +115,32 @@ security:
   - apiKeyAuth: []
 
 paths:
+  /api/vms/import/image/preview:
+    post:
+      summary: Inspect a local disk or single-disk Hyper-V export
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportDisk'
+      responses:
+        '200':
+          description: Resolved disk, format, size in bytes and replacement warning
+  /api/vms/{id}/import-disk:
+    post:
+      summary: Replace the first disk of a stopped QEMU VM
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportDisk'
+      responses:
+        '200':
+          description: Updated VM
   /api/health:
     get:
       tags: [Health]
@@ -1067,6 +1093,22 @@ components:
         example: "snap-123456"
 
   schemas:
+    ImportDisk:
+      type: object
+      required: [source]
+      properties:
+        source: {"type":"string","description":"Source path on node"}
+        hyperv: {"type":"boolean","default":false,"description":"Hyper-V export or VHDX"}
+      x-image-label: "Disk image (qcow2, raw, VMDK, VHD, VHDX)"
+    EsxiConnection:
+      type: object
+      required: [host, password]
+      properties:
+        host: {"type":"string","description":"ESXi host"}
+        username: {"type":"string","default":"root","description":"ESXi user"}
+        password: {"type":"string","format":"password","writeOnly":true}
+        verify_tls: {"type":"boolean","default":true,"description":"Verify the ESXi certificate"}
+        port: {"type":"integer","minimum":1,"maximum":65535}
     LoginRequest:
       type: object
       required: [username, password]

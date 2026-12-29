@@ -1,0 +1,15 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/storage/isos/:name",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "DELETE /api/storage/isos/:name",
+  "web": {
+    "pages/iso_library.rs#delete_iso": [],
+    "ui2/pages/storage/isos.rs#delete_iso": [
+      "create_rw_signal(\"url\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

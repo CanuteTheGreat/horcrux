@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/storage/pools/:pool_id/content",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage/:pool_id\" }",
+  "route": "GET /api/storage/pools/:pool_id/content",
+  "web": {
+    "pages/storage_content.rs#list_pool_content": [
+      "create_signal(false)"
+    ],
+    "ui2/pages/storage/pools.rs#list_pool_content": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

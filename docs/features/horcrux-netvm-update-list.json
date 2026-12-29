@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm update list": {
+      "args": {},
+      "leaf": true,
+      "text": "Verified bundles in the spool (the host verified signature and hashes before they got here)"
+    }
+  },
+  "feature": "horcrux netvm update list",
+  "open": "P2",
+  "web": {}
+}

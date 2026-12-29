@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/migration/peer/:job/file/:kind/sha256",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/migration/peer/:job/file/:kind/sha256",
+  "web": {}
+}

@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/monitoring/history-multi",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/monitoring/history-multi",
+  "web": {
+    "ui2/pages/console/containers.rs#fetch": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/summary.rs#fetch": [
+      "create_rw_signal(\"\")",
+      "create_rw_signal(\"24h\")"
+    ],
+    "ui2/pages/shell_pages/overview.rs#fetch": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(\"cpu\")"
+    ]
+  }
+}

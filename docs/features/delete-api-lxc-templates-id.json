@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux container delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a container"
+    },
+    "horcrux container template delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a downloaded template (distro/release/arch/variant)"
+    }
+  },
+  "feature": "DELETE /api/lxc/templates/*id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage\" }",
+  "route": "DELETE /api/lxc/templates/*id",
+  "web": {}
+}

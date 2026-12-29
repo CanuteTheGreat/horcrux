@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/policy/asks/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/policy/asks/:id",
+  "web": {
+    "pages/system/occ_policy.rs#DomainPolicyPage": []
+  }
+}

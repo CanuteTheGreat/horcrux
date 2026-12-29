@@ -1,0 +1,22 @@
+{
+  "commands": {
+    "horcrux nas pool-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List NAS storage pools"
+    }
+  },
+  "feature": "GET /api/nas/pools",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/pools",
+  "web": {
+    "pages/nas/pools.rs#PoolsPage": [
+      "<option value=\"mirror\"",
+      "<option value=\"raidz1\"",
+      "<option value=\"raidz2\"",
+      "<option value=\"raidz3\"",
+      "<option value=\"stripe\"",
+      "create_signal(true)"
+    ]
+  }
+}

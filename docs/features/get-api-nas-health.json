@@ -1,0 +1,17 @@
+{
+  "commands": {
+    "horcrux nas health": {
+      "args": {},
+      "leaf": true,
+      "text": "Show NAS health status"
+    }
+  },
+  "feature": "GET /api/nas/health",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/health",
+  "web": {
+    "pages/nas/dashboard.rs#NasDashboard": [
+      "create_signal(true)"
+    ]
+  }
+}

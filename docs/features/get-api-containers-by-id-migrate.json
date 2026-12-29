@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/containers/:id/migrate",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers/:id\" }",
+  "route": "GET /api/containers/:id/migrate",
+  "web": {
+    "pages/ha/migration_center.rs#container_migration": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"offline\"",
+      "<option value=\"online\"",
+      "create_signal(2)",
+      "create_signal(5000)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

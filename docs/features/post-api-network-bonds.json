@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "POST /api/network/bonds",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/network/bonds",
+  "web": {
+    "ui2/pages/network/bridges.rs#create_bond": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

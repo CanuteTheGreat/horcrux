@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/defaults",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/vms/defaults",
+  "web": {
+    "pages/system/configuration.rs#put_vm_defaults": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

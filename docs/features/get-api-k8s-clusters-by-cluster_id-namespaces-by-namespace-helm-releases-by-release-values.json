@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/releases/:release/values",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/releases/:release/values",
+  "web": {
+    "pages/kubernetes/helm/releases.rs#get_helm_release_values": [
+      "<option value=\"\"",
+      "<option value=\"deployed\"",
+      "<option value=\"failed\"",
+      "<option value=\"pending-install\"",
+      "<option value=\"pending-upgrade\"",
+      "<option value=\"uninstalled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

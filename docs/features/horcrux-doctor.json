@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux doctor": {
+      "args": {
+        "args": {
+          "defaults": [],
+          "required": false,
+          "text": "Flags for the check: --repair, --bundle [DIR], --json",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check this node's management network and web UI (PASS/FAIL with the exact fix); --repair fixes it, --bundle writes a support bundle"
+    }
+  },
+  "feature": "horcrux doctor",
+  "open": "P2",
+  "web": {}
+}

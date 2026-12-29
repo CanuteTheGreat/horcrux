@@ -1,0 +1,85 @@
+{
+  "commands": {
+    "horcrux vm shutdown": {
+      "args": {
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Force it off if the guest ignores the power button",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "timeout": {
+          "defaults": [
+            "60"
+          ],
+          "required": false,
+          "text": "Seconds to wait for the guest to power off",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Clean shutdown: press the VM's power button and wait until it has really powered off (fails after the timeout, VM still running)"
+    }
+  },
+  "feature": "POST /api/vms/:id/shutdown",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/shutdown",
+  "web": {
+    "components/vm_power.rs#shutdown_vm": [],
+    "pages/vm_list.rs#shutdown_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/console.rs#shutdown_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/hardware.rs#shutdown_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/list.rs#shutdown_vm": [
+      "create_rw_signal(\"\")"
+    ]
+  }
+}

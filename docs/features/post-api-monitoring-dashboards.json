@@ -1,0 +1,15 @@
+{
+  "commands": {},
+  "feature": "POST /api/monitoring/dashboards",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/monitoring/dashboards",
+  "web": {
+    "ui2/pages/console/runtime.rs#create": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

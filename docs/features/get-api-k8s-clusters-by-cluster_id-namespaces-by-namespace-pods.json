@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/clusters/:cluster_id/namespaces/:namespace/pods",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/clusters/:cluster_id/namespaces/:namespace/pods",
+  "web": {
+    "pages/kubernetes/workloads/pods.rs#get_pods": [
+      "<option value=\"\"",
+      "<option value=\"Failed\"",
+      "<option value=\"Pending\"",
+      "<option value=\"Running\"",
+      "<option value=\"Succeeded\"",
+      "<option value=\"Unknown\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

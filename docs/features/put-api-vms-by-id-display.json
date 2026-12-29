@@ -1,0 +1,55 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/:id/display",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/display",
+  "web": {
+    "pages/console.rs#set_vm_display": [
+      "<option value=\"\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"serial\"",
+      "<option value=\"spice\"",
+      "<option value=\"type\"",
+      "<option value=\"vnc\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/console.rs#set_vm_display": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/hardware.rs#set_vm_display": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

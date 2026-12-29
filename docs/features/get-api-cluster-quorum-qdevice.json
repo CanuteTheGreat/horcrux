@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/quorum/qdevice",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/quorum/qdevice",
+  "web": {}
+}

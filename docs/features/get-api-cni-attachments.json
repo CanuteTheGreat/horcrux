@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/cni/attachments",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/cni/attachments",
+  "web": {
+    "ui2/pages/network/cni.rs#list_attachments": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"bridge\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"macvlan\"",
+      "create_rw_signal(\"networks\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

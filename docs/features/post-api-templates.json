@@ -1,0 +1,17 @@
+{
+  "commands": {},
+  "feature": "POST /api/templates",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/templates",
+  "web": {
+    "ui2/pages/guests/common.rs#create_template": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/:id/protection",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/protection",
+  "web": {
+    "ui2/pages/guests/options.rs#Options": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

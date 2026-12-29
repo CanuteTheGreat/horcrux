@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/management",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/network/management",
+  "web": {
+    "pages/mgmt_link.rs#get_mgmt_link": [
+      "<option value=\"dhcp\"",
+      "<option value=\"fast\"",
+      "<option value=\"slow\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/network/netapi.rs#mgmt_view": []
+  }
+}

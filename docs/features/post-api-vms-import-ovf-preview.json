@@ -1,0 +1,38 @@
+{
+  "commands": {
+    "horcrux import ova list": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Inspect one appliance"
+    },
+    "horcrux import ova plan": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Preview hardware and warnings without importing"
+    }
+  },
+  "feature": "POST /api/vms/import/ovf/preview",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/ovf/preview",
+  "web": {
+    "pages/vm_import_ovf.rs#preview": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ]
+  }
+}

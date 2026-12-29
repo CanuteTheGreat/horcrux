@@ -8,7 +8,7 @@ Horcrux VM.
 
 ## In the web UI
 
-**Virtual Machines > Import OVF / OVA** (`/vms/import-ovf`):
+**Virtual Machines > Import > OVA / OVF** (`/vms/import-ovf`):
 
 1. Enter the source: a file under the images directory (`<data dir>/images`) or a
    storage pool directory (upload it with **Storage Content > Disk images**, which
@@ -60,7 +60,7 @@ node itself or at link-local / cloud-metadata addresses.
 
 ## Importing straight from an ESXi host
 
-**Virtual Machines > Import from ESXi** (`/vms/import-esxi`) lists the VMs of a standalone ESXi
+**Virtual Machines > Import > VMware ESXi** (`/vms/import-esxi`) lists the VMs of a standalone ESXi
 host, previews one and copies it over HTTPS (the host's datastore browser, `https://<host>/folder/...`,
 HTTP basic auth with an ESXi account such as `root`), then converts the disks and creates the VM
 with the same mapping, safety checks and rollback as the OVF importer.
@@ -78,8 +78,8 @@ POST /api/vms/import/esxi           {..., "datastore": "datastore1", "folder": "
 - The `.vmx` is mapped like an OVF: `numvcpus`, `memsize`, `firmware = "efi"`, SCSI/SATA/IDE/NVMe
   disk buses, `ethernetN.virtualDev` (e1000/e1000e stay `e1000`, others `virtio`, Windows `e1000`),
   CD-ROM / sound / USB reported as warnings.
-- Certificates: ESXi ships a self-signed one, so verification is off unless you tick **Verify
-  certificate**. The credentials are used for the request only (not stored, not logged, not echoed).
+- The API, CLI and web page verify TLS by default. For an isolated self-signed host, clear **Verify the ESXi
+  certificate** or pass `--insecure-esxi`. Direct API clients should set `verify_tls: true`. The credentials are used for the request only (not stored, not logged, not echoed).
 - The node itself, loopback and link-local / cloud-metadata addresses are refused (403), like URL
   imports. A VM on vCenter: export it as OVA and use the OVF importer, or point the importer at the ESXi
   host that runs it. `host` may carry a port (`esxi1.lab:8443`).

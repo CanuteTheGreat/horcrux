@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux backup verify": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Verify a backup archive (checksums, unpack, qemu-img check)"
+    }
+  },
+  "feature": "POST /api/backups/:id/verify",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "POST /api/backups/:id/verify",
+  "web": {}
+}

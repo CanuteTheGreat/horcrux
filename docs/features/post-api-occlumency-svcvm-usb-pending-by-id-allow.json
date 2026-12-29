@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/svcvm/usb/pending/:id/allow",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/svcvm/usb/pending/:id/allow",
+  "web": {}
+}

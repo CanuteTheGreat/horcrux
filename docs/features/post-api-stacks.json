@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/stacks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "POST /api/stacks",
+  "web": {
+    "pages/container_stacks.rs#deploy_stack": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#deploy_stack": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

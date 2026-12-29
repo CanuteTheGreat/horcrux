@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/console/:vm_id/hxc",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "GET /api/console/:vm_id/hxc",
+  "web": {
+    "ui2/pages/console/console.rs#VmConsolePage": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "commands": {
+    "horcrux snapshot create": {
+      "args": {
+        "description": {
+          "defaults": [],
+          "required": false,
+          "text": "Description",
+          "values": []
+        },
+        "include-memory": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Include memory (for running VMs)",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot name",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a snapshot"
+    }
+  },
+  "feature": "POST /api/vms/:id/snapshots",
+  "privilege": "Privilege { privilege: VmSnapshot, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/snapshots",
+  "web": {
+    "pages/snapshot_list.rs#create_snapshot": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/backups/snapshots.rs#create_vm_snapshot": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/snapshots.rs#create_snapshot": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

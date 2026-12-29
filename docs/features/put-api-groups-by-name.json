@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/groups/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/groups\" }",
+  "route": "PUT /api/groups/:name",
+  "web": {}
+}

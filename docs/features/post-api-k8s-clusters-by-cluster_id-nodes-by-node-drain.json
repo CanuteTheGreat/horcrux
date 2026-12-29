@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/nodes/:node/drain",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/nodes/:node/drain",
+  "web": {}
+}

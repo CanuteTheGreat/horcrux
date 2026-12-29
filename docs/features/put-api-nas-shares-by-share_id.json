@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "PUT /api/nas/shares/:share_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "PUT /api/nas/shares/:share_id",
+  "web": {
+    "pages/nas/shares.rs#SharesPage": [
+      "create_signal(true)"
+    ]
+  }
+}

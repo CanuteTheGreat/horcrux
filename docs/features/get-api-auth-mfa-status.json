@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/mfa/status",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/auth/mfa/status",
+  "web": {
+    "pages/auth/mfa.rs#get_mfa_status": []
+  }
+}

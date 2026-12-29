@@ -1,0 +1,46 @@
+{
+  "commands": {
+    "horcrux domain label": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "text": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "trust": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": [
+            "red",
+            "orange",
+            "yellow",
+            "green",
+            "blue",
+            "black"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "Change the label (the host signs it again)"
+    }
+  },
+  "feature": "PUT /api/domains/:id/label",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/domains/:id/label",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

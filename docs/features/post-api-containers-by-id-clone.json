@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux container clone": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Full clone of a container (`pct clone --full`)"
+    }
+  },
+  "feature": "POST /api/containers/:id/clone",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmClone, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/clone",
+  "web": {}
+}

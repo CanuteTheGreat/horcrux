@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "PUT /api/auth/mfa/policy",
+  "open": "P2",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access\" }",
+  "route": "PUT /api/auth/mfa/policy",
+  "web": {
+    "pages/auth/mfa.rs#update_mfa_enforcement_policy": []
+  }
+}

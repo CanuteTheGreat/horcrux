@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/firewall/ipsets/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/firewall/ipsets/:name",
+  "web": {}
+}

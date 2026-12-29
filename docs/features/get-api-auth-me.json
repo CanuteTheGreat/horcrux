@@ -1,0 +1,25 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/me",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/auth/me",
+  "web": {
+    "pages/auth/mfa.rs#get_me": [],
+    "pages/auth/user_menu.rs#get_me": [],
+    "pages/auth/users.rs#get_me": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/dashboard/basic_dashboard.rs#get_me": [],
+    "ui2/components/shell.rs#get_me": []
+  }
+}

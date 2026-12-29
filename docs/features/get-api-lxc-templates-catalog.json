@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux container template available": {
+      "args": {
+        "arch": {
+          "defaults": [],
+          "required": false,
+          "text": "amd64, arm64, ... or \"all\" (default: this host's)",
+          "values": []
+        },
+        "distro": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Templates on images.linuxcontainers.org (`pveam available`)"
+    }
+  },
+  "feature": "GET /api/lxc/templates/catalog",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/lxc/templates/catalog",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/containers/:id/power",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers/:id\" }",
+  "route": "GET /api/containers/:id/power",
+  "web": {}
+}
