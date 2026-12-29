@@ -204,6 +204,9 @@ macro_rules! checked_string {
     };
 }
 
+pub mod san_types;
+pub use san_types::*;
+
 checked_string!(
     /// An nftables table name: a letter, then letters, digits, `_`, `-`; at most 32.
     NftTable,
@@ -1461,6 +1464,118 @@ pub enum Op {
         snap: SnapLabel,
         apply: bool,
     },
+    // ---- SAN: iSCSI initiator and target, NVMe-oF, multipath (answers: ok, stdout, stderr of the one fixed command) ----
+    IscsiDiscover {
+        portal: IscsiPortal,
+        timeout_secs: u32,
+    },
+    IscsiEnsurePath {
+        iqn: IscsiIqn,
+        portal: IscsiPortal,
+        startup_automatic: bool,
+        replacement_timeout_secs: u32,
+        login_timeout_secs: u32,
+        chap: Option<IscsiChap>,
+        timeout_secs: u32,
+    },
+    IscsiLogin {
+        iqn: IscsiIqn,
+        portal: IscsiPortal,
+        timeout_secs: u32,
+    },
+    IscsiLogout {
+        iqn: IscsiIqn,
+        portal: IscsiPortal,
+        timeout_secs: u32,
+    },
+    IscsiRemovePath {
+        iqn: IscsiIqn,
+        portal: IscsiPortal,
+        timeout_secs: u32,
+    },
+    IscsiSessions {
+        detail: bool,
+        timeout_secs: u32,
+    },
+    IscsiSetChap {
+        iqn: IscsiIqn,
+        portal: IscsiPortal,
+        chap: IscsiChap,
+    },
+    /// A file-backed LUN on the local target (`targetcli`): the image goes below a target root, new, marked as the helper's.
+    TargetLunCreate {
+        iqn: IscsiIqn,
+        lun_id: u16,
+        size_bytes: u64,
+    },
+    TargetLunDelete {
+        iqn: IscsiIqn,
+        lun_id: u16,
+    },
+    NvmeLoadTransport {
+        transport: NvmeTr,
+    },
+    NvmeEnsureHostnqn {},
+    NvmeDiscover {
+        transport: NvmeTr,
+        host: MountHost,
+        port: u16,
+        timeout_secs: u32,
+    },
+    NvmeConnect {
+        transport: NvmeTr,
+        host: MountHost,
+        port: u16,
+        subnqn: NvmeNqn,
+        /// -1 = never give up (nvme-cli's own meaning)
+        ctrl_loss_tmo_secs: i32,
+        reconnect_delay_secs: u32,
+        timeout_secs: u32,
+    },
+    NvmeDisconnect {
+        ctrl: NvmeCtrl,
+        timeout_secs: u32,
+    },
+    MultipathTool {
+        what: MpWhat,
+        timeout_secs: u32,
+    },
+    SanConfWrite {
+        conf: SanConf,
+    },
+    SanConfRemove {
+        conf: SanConf,
+    },
+    // san-lvm: verbs of shared LVM on a SAN LUN (lvmlockd + sanlock)
+    LvmVgLockType {
+        vg: LvmName,
+        timeout_secs: u32,
+    },
+    /// The only call that writes a device: refused unless a disk guard passes (listed in `san_devices`, not mounted, not a holder or
+    /// member of anything, not swap, not a VM's, no signature).
+    LvmVgCreateShared {
+        vg: LvmName,
+        device: AbsPath,
+        timeout_secs: u32,
+    },
+    LvmLock {
+        vg: LvmName,
+        start: bool,
+        timeout_secs: u32,
+    },
+    LvmActivate {
+        vg: LvmName,
+        lv: LvmName,
+        active: bool,
+        timeout_secs: u32,
+    },
+    LvmScrub {
+        vg: LvmName,
+        lv: LvmName,
+        wipe: bool,
+        discard: bool,
+        timeout_secs: u32,
+    },
 }
 
 impl Op {
@@ -1542,6 +1657,28 @@ impl Op {
             Op::BtrfsQuery { .. } => "btrfs_query",
             Op::BtrfsSetCompression { .. } => "btrfs_set_compression",
             Op::BtrfsDefrag { .. } => "btrfs_defrag",
+            Op::IscsiDiscover { .. } => "iscsi_discover",
+            Op::IscsiEnsurePath { .. } => "iscsi_ensure_path",
+            Op::IscsiLogin { .. } => "iscsi_login",
+            Op::IscsiLogout { .. } => "iscsi_logout",
+            Op::IscsiRemovePath { .. } => "iscsi_remove_path",
+            Op::IscsiSessions { .. } => "iscsi_sessions",
+            Op::IscsiSetChap { .. } => "iscsi_set_chap",
+            Op::TargetLunCreate { .. } => "target_lun_create",
+            Op::TargetLunDelete { .. } => "target_lun_delete",
+            Op::NvmeLoadTransport { .. } => "nvme_load_transport",
+            Op::NvmeEnsureHostnqn { .. } => "nvme_ensure_hostnqn",
+            Op::NvmeDiscover { .. } => "nvme_discover",
+            Op::NvmeConnect { .. } => "nvme_connect",
+            Op::NvmeDisconnect { .. } => "nvme_disconnect",
+            Op::MultipathTool { .. } => "multipath_tool",
+            Op::SanConfWrite { .. } => "san_conf_write",
+            Op::SanConfRemove { .. } => "san_conf_remove",
+            Op::LvmVgLockType { .. } => "lvm_vg_lock_type",
+            Op::LvmVgCreateShared { .. } => "lvm_vg_create_shared",
+            Op::LvmLock { .. } => "lvm_lock",
+            Op::LvmActivate { .. } => "lvm_activate",
+            Op::LvmScrub { .. } => "lvm_scrub",
         }
     }
     /// The thing this operation changes, for serialising operations on one object (a VM, or a ZFS dataset).
@@ -1568,6 +1705,22 @@ impl Op {
             Op::ImageConvert { dst, .. } | Op::ImageCopy { dst, .. } => {
                 Some(format!("image:{}", dst.as_str()))
             }
+            Op::IscsiEnsurePath { iqn, portal, .. }
+            | Op::IscsiLogin { iqn, portal, .. }
+            | Op::IscsiLogout { iqn, portal, .. }
+            | Op::IscsiRemovePath { iqn, portal, .. }
+            | Op::IscsiSetChap { iqn, portal, .. } => {
+                Some(format!("iscsi:{}:{}", iqn.as_str(), portal.as_str()))
+            }
+            Op::TargetLunCreate { iqn, .. } | Op::TargetLunDelete { iqn, .. } => {
+                Some(format!("target:{}", iqn.as_str()))
+            }
+            Op::NvmeConnect { subnqn, .. } => Some(format!("nvme:{}", subnqn.as_str())),
+            Op::LvmLock { vg, .. }
+            | Op::LvmActivate { vg, .. }
+            | Op::LvmScrub { vg, .. }
+            | Op::LvmVgCreateShared { vg, .. } => Some(format!("vg:{}", vg.as_str())),
+            Op::SanConfWrite { .. } | Op::SanConfRemove { .. } => Some("sanconf".to_string()),
             Op::ZfsClone { target, .. }
             | Op::ZfsCopy { target, .. }
             | Op::ZfsReceiveFromFile { target, .. } => Some(format!("zfs:{}", target.as_str())),
@@ -1675,6 +1828,28 @@ impl Op {
             | Op::BtrfsQuery { .. }
             | Op::BtrfsSetCompression { .. }
             | Op::BtrfsDefrag { .. }
+            | Op::IscsiDiscover { .. }
+            | Op::IscsiEnsurePath { .. }
+            | Op::IscsiLogin { .. }
+            | Op::IscsiLogout { .. }
+            | Op::IscsiRemovePath { .. }
+            | Op::IscsiSessions { .. }
+            | Op::IscsiSetChap { .. }
+            | Op::TargetLunCreate { .. }
+            | Op::TargetLunDelete { .. }
+            | Op::NvmeLoadTransport { .. }
+            | Op::NvmeEnsureHostnqn { .. }
+            | Op::NvmeDiscover { .. }
+            | Op::NvmeConnect { .. }
+            | Op::NvmeDisconnect { .. }
+            | Op::MultipathTool { .. }
+            | Op::SanConfWrite { .. }
+            | Op::SanConfRemove { .. }
+            | Op::LvmVgLockType { .. }
+            | Op::LvmVgCreateShared { .. }
+            | Op::LvmLock { .. }
+            | Op::LvmActivate { .. }
+            | Op::LvmScrub { .. }
             | Op::ImageSnapshot { .. }
             | Op::Mount { .. }
             | Op::Umount { .. } => None,
@@ -1789,6 +1964,59 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         {
             return Err(ProtoError::Refused(
                 "image size must be a whole number of MiB, between 1 MiB and 1 EiB".into(),
+            ));
+        }
+        Op::TargetLunCreate { size_bytes, .. }
+            if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "LUN size must be a multiple of 512 bytes, between 1 MiB and 1 EiB".into(),
+            ));
+        }
+        Op::SanConfWrite {
+            conf: SanConf::Lvmlocal { host_id },
+        } if !(1..=2000).contains(host_id) => {
+            return Err(ProtoError::Refused("sanlock host id must be 1-2000".into()));
+        }
+        Op::IscsiDiscover { timeout_secs, .. }
+        | Op::IscsiEnsurePath { timeout_secs, .. }
+        | Op::IscsiLogin { timeout_secs, .. }
+        | Op::IscsiLogout { timeout_secs, .. }
+        | Op::IscsiRemovePath { timeout_secs, .. }
+        | Op::IscsiSessions { timeout_secs, .. }
+        | Op::NvmeDiscover { timeout_secs, .. }
+        | Op::NvmeConnect { timeout_secs, .. }
+        | Op::NvmeDisconnect { timeout_secs, .. }
+        | Op::MultipathTool { timeout_secs, .. }
+        | Op::LvmVgLockType { timeout_secs, .. }
+        | Op::LvmVgCreateShared { timeout_secs, .. }
+        | Op::LvmLock { timeout_secs, .. }
+        | Op::LvmActivate { timeout_secs, .. }
+        | Op::LvmScrub { timeout_secs, .. }
+            if !(1..=600).contains(timeout_secs) =>
+        {
+            return Err(ProtoError::Refused("timeout must be 1-600 seconds".into()));
+        }
+        Op::IscsiEnsurePath {
+            replacement_timeout_secs,
+            login_timeout_secs,
+            ..
+        } if *replacement_timeout_secs > 86_400 || *login_timeout_secs > 600 => {
+            return Err(ProtoError::Refused("iSCSI timeout out of range".into()));
+        }
+        Op::NvmeConnect {
+            ctrl_loss_tmo_secs,
+            reconnect_delay_secs,
+            ..
+        } if !(-1..=86_400 * 7).contains(ctrl_loss_tmo_secs) || *reconnect_delay_secs > 3600 => {
+            return Err(ProtoError::Refused("NVMe timeout out of range".into()));
+        }
+        Op::MultipathTool {
+            what: MpWhat::Settle { secs },
+            ..
+        } if !(1..=600).contains(secs) => {
+            return Err(ProtoError::Refused(
+                "settle time must be 1-600 seconds".into(),
             ));
         }
         Op::VlanCreate { id, .. } if !(1..=4094).contains(id) => {

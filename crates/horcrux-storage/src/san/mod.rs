@@ -20,6 +20,7 @@
 //!   peer channel.
 
 pub mod fc;
+pub mod hx;
 pub mod iscsi;
 pub mod lvm_shared;
 pub mod multipath;

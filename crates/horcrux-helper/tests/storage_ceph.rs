@@ -5,7 +5,7 @@ use horcrux_helper::proto::{Code, Reply};
 use horcrux_helper::server;
 use serde_json::json;
 use std::io::{Read, Write};
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::{PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};

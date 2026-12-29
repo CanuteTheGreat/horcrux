@@ -74,6 +74,32 @@ pub struct PolicyFile {
     /// Servers (host names or addresses, exact) NFS, CIFS and GlusterFS may be mounted from; `*` = any. Empty by default: no mount.
     #[serde(default)]
     pub mount_servers: Vec<String>,
+    /// iSCSI portals the initiator may talk to (`host`, or `host:port`; `*` = any). Empty = none.
+    #[serde(default)]
+    pub iscsi_portals: Vec<String>,
+    /// iSCSI target names the initiator may log in to (exact, or a prefix ending in `*`; `*` = any). Empty = none.
+    #[serde(default)]
+    pub iscsi_iqns: Vec<String>,
+    /// Target names (local `targetcli`) whose file-backed LUNs the helper manages. Empty = none.
+    #[serde(default)]
+    pub iscsi_targets: Vec<String>,
+    /// Directories the file images of local iSCSI LUNs go below.
+    #[serde(default = "d_target_roots")]
+    pub iscsi_target_roots: Vec<PathBuf>,
+    /// NVMe-oF hosts (addresses) and subsystem names that may be connected. Empty = none.
+    #[serde(default)]
+    pub nvme_hosts: Vec<String>,
+    #[serde(default)]
+    pub nvme_subsystems: Vec<String>,
+    /// May the helper tell multipathd about WWIDs and paths (`multipath -a`, `multipathd add ...`)?
+    #[serde(default)]
+    pub san_multipath: bool,
+    /// Volume groups of shared LVM on SAN storage the helper locks, activates and scrubs in. Empty = none.
+    #[serde(default)]
+    pub san_vgs: Vec<String>,
+    /// Devices (globs, as `devices`) a shared VG may be created on. Empty = none.
+    #[serde(default)]
+    pub san_devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -98,6 +124,9 @@ fn d_run_dir() -> PathBuf {
 }
 fn d_mount_roots() -> Vec<PathBuf> {
     vec!["/var/lib/horcrux/mnt".into()]
+}
+fn d_target_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/iscsi".into()]
 }
 fn d_rw_roots() -> Vec<PathBuf> {
     vec![
@@ -173,6 +202,15 @@ pub struct Policy {
     pub mount_roots: Vec<PathBuf>,
     pub mount_servers: Vec<String>,
     pub lvm_vgs: Vec<String>,
+    pub iscsi_portals: Vec<String>,
+    pub iscsi_iqns: Vec<String>,
+    pub iscsi_targets: Vec<String>,
+    pub iscsi_target_roots: Vec<PathBuf>,
+    pub nvme_hosts: Vec<String>,
+    pub nvme_subsystems: Vec<String>,
+    pub san_multipath: bool,
+    pub san_vgs: Vec<String>,
+    pub san_devices: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -263,6 +301,7 @@ impl Policy {
             .chain(&p.ro_roots)
             .chain(&p.socket_roots)
             .chain(&p.mount_roots)
+            .chain(&p.iscsi_target_roots)
         {
             if !r.is_absolute()
                 || r.components()
@@ -298,6 +337,15 @@ impl Policy {
             mount_roots: f.mount_roots,
             mount_servers: f.mount_servers,
             lvm_vgs: f.lvm_vgs,
+            iscsi_portals: f.iscsi_portals,
+            iscsi_iqns: f.iscsi_iqns,
+            iscsi_targets: f.iscsi_targets,
+            iscsi_target_roots: f.iscsi_target_roots,
+            nvme_hosts: f.nvme_hosts,
+            nvme_subsystems: f.nvme_subsystems,
+            san_multipath: f.san_multipath,
+            san_vgs: f.san_vgs,
+            san_devices: f.san_devices,
             callers: vec![0],
             api: None,
             untrusted: vec![],

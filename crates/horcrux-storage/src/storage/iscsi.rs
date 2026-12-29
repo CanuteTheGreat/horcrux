@@ -7,11 +7,17 @@
 
 use super::StoragePool;
 use horcrux_common::Result;
+use horcrux_helper::proto::{ChapSecret, ChapUser, IscsiChap, IscsiIqn, IscsiPortal, Op};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command as StdCommand;
-use tokio::process::Command;
 use tracing::{error, info};
+
+fn iqn_portal(target: &IscsiTarget) -> Result<(IscsiIqn, IscsiPortal)> {
+    Ok((
+        IscsiIqn::new(&target.iqn).map_err(super::helper::bad)?,
+        IscsiPortal::new(&target.portal).map_err(super::helper::bad)?,
+    ))
+}
 
 /// iSCSI storage manager
 pub struct IscsiManager {}
@@ -55,62 +61,38 @@ impl IscsiManager {
     /// Discover iSCSI targets on a portal
     pub async fn discover_target(&self, portal: &str) -> Result<Vec<String>> {
         info!("Discovering iSCSI targets on portal: {}", portal);
-
-        let output = Command::new("iscsiadm")
-            .args(["-m", "discovery", "-t", "st", "-p", portal])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to discover iSCSI targets: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let v = super::helper::call(Op::IscsiDiscover {
+            portal: IscsiPortal::new(portal).map_err(super::helper::bad)?,
+            timeout_secs: 60,
+        })
+        .await?;
+        if !v["ok"].as_bool().unwrap_or(false) {
             return Err(horcrux_common::Error::System(format!(
                 "iSCSI discovery failed: {}",
-                stderr
+                v["stderr"].as_str().unwrap_or_default()
             )));
         }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = v["stdout"].as_str().unwrap_or_default();
         let targets: Vec<String> = stdout
             .lines()
-            .filter_map(|line| {
-                // Parse format: "portal:port,tag iqn.target.name"
-                line.split_whitespace().nth(1).map(|s| s.to_string())
-            })
+            .filter_map(|line| line.split_whitespace().nth(1).map(|s| s.to_string()))
             .collect();
-
         Ok(targets)
     }
 
     /// Login to an iSCSI target
     pub async fn login_target(&self, target: &IscsiTarget) -> Result<()> {
         info!("Logging into iSCSI target: {}", target.iqn);
-
-        // Discovery first if needed
         self.discover_target(&target.portal).await?;
-
-        // Login to target
-        let output = Command::new("iscsiadm")
-            .args([
-                "-m",
-                "node",
-                "-T",
-                &target.iqn,
-                "-p",
-                &target.portal,
-                "--login",
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to login to iSCSI target: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // Ignore "already logged in" errors
+        let (iqn, portal) = iqn_portal(target)?;
+        let v = super::helper::call(Op::IscsiLogin {
+            iqn,
+            portal,
+            timeout_secs: 120,
+        })
+        .await?;
+        if !v["ok"].as_bool().unwrap_or(false) {
+            let stderr = v["stderr"].as_str().unwrap_or_default();
             if !stderr.contains("already present") {
                 return Err(horcrux_common::Error::System(format!(
                     "iSCSI login failed: {}",
@@ -118,89 +100,52 @@ impl IscsiManager {
                 )));
             }
         }
-
         Ok(())
     }
 
     /// Logout from an iSCSI target
     pub async fn logout_target(&self, target: &IscsiTarget) -> Result<()> {
         info!("Logging out from iSCSI target: {}", target.iqn);
-
-        let output = Command::new("iscsiadm")
-            .args([
-                "-m",
-                "node",
-                "-T",
-                &target.iqn,
-                "-p",
-                &target.portal,
-                "--logout",
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to logout from iSCSI target: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let (iqn, portal) = iqn_portal(target)?;
+        let v = super::helper::call(Op::IscsiLogout {
+            iqn,
+            portal,
+            timeout_secs: 120,
+        })
+        .await?;
+        if !v["ok"].as_bool().unwrap_or(false) {
+            let stderr = v["stderr"].as_str().unwrap_or_default();
             error!("iSCSI logout failed: {}", stderr);
             return Err(horcrux_common::Error::System(format!(
                 "iSCSI logout failed: {}",
                 stderr
             )));
         }
-
         Ok(())
     }
 
     /// List active iSCSI sessions
     pub async fn list_sessions(&self) -> Result<Vec<IscsiSession>> {
-        let output = Command::new("iscsiadm")
-            .args(["-m", "session"])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to list iSCSI sessions: {}", e))
-            })?;
-
-        if !output.status.success() {
-            // No active sessions is not an error
+        let v = super::helper::call(Op::IscsiSessions {
+            detail: false,
+            timeout_secs: 60,
+        })
+        .await?;
+        if !v["ok"].as_bool().unwrap_or(false) {
             return Ok(vec![]);
         }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let sessions: Vec<IscsiSession> = stdout.lines().filter_map(IscsiSession::parse).collect();
-
-        Ok(sessions)
+        let stdout = v["stdout"].as_str().unwrap_or_default();
+        Ok(stdout.lines().filter_map(IscsiSession::parse).collect())
     }
 
     /// Get block devices for an iSCSI target
     pub async fn get_block_devices(&self, target: &IscsiTarget) -> Result<Vec<String>> {
-        // After login, find the block devices created
-        let output = Command::new("lsscsi").output().await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to list SCSI devices: {}", e))
-        })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to list SCSI devices".to_string(),
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let devices: Vec<String> = stdout
-            .lines()
-            .filter_map(|line| {
-                // Parse format: "[0:0:0:0]    disk    IET      ...  /dev/sda"
-                if line.contains(&target.iqn) || line.contains("iSCSI") {
-                    line.split_whitespace().last().map(|s| s.to_string())
-                } else {
-                    None
-                }
-            })
+        // the kernel's own list of this target's disks (`/dev/disk/by-path/ip-<portal>-iscsi-<iqn>-lun-<n>`), no tool
+        let mut devices: Vec<String> = Self::list_luns(target)
+            .into_iter()
+            .map(|l| l.path)
             .collect();
-
+        devices.sort();
         Ok(devices)
     }
 
@@ -279,84 +224,26 @@ impl IscsiManager {
             "Creating iSCSI volume: {} LUN {} ({}GB)",
             target.iqn, lun_id, size_gb
         );
-
-        // This assumes we're using targetcli for local iSCSI target management
-        // For remote SAN arrays, this would use vendor-specific APIs
-
-        // Create backstores/fileio
-        let backstore_name = format!("disk{}", lun_id);
-        let file_path = format!("/var/lib/iscsi/{}.img", backstore_name);
-
-        let output = Command::new("targetcli")
-            .args([
-                "/backstores/fileio",
-                "create",
-                &backstore_name,
-                &file_path,
-                &format!("{}G", size_gb),
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create iSCSI backstore: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create iSCSI backstore: {}",
-                stderr
-            )));
-        }
-
-        // Create LUN
-        let output = Command::new("targetcli")
-            .args([
-                &format!("/iscsi/{}/tpg1/luns", target.iqn),
-                "create",
-                &format!("/backstores/fileio/{}", backstore_name),
-                &lun_id.to_string(),
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create iSCSI LUN: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create iSCSI LUN: {}",
-                stderr
-            )));
-        }
-
+        // a file-backed LUN: the helper makes the image below its target root and adds the LUN
+        super::helper::call(Op::TargetLunCreate {
+            iqn: IscsiIqn::new(&target.iqn).map_err(super::helper::bad)?,
+            lun_id: u16::try_from(lun_id)
+                .map_err(|_| horcrux_common::Error::Validation("LUN id out of range".into()))?,
+            size_bytes: size_gb.saturating_mul(1024 * 1024 * 1024),
+        })
+        .await?;
         Ok(format!("{} LUN {}", target.iqn, lun_id))
     }
 
     /// Delete an iSCSI volume (LUN)
     pub async fn delete_volume(&self, target: &IscsiTarget, lun_id: u32) -> Result<()> {
         info!("Deleting iSCSI volume: {} LUN {}", target.iqn, lun_id);
-
-        let output = Command::new("targetcli")
-            .args([
-                &format!("/iscsi/{}/tpg1/luns/lun{}", target.iqn, lun_id),
-                "delete",
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete iSCSI LUN: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete iSCSI LUN: {}",
-                stderr
-            )));
-        }
-
+        super::helper::call(Op::TargetLunDelete {
+            iqn: IscsiIqn::new(&target.iqn).map_err(super::helper::bad)?,
+            lun_id: u16::try_from(lun_id)
+                .map_err(|_| horcrux_common::Error::Validation("LUN id out of range".into()))?,
+        })
+        .await?;
         Ok(())
     }
 
@@ -368,95 +255,23 @@ impl IscsiManager {
         password: &str,
     ) -> Result<()> {
         info!("Configuring CHAP authentication for target: {}", target.iqn);
-
-        let output = Command::new("iscsiadm")
-            .args([
-                "-m",
-                "node",
-                "-T",
-                &target.iqn,
-                "-p",
-                &target.portal,
-                "--op=update",
-                "--name",
-                "node.session.auth.authmethod",
-                "--value=CHAP",
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to set CHAP auth method: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to set CHAP auth method".to_string(),
-            ));
-        }
-
-        // Set username
-        let output = Command::new("iscsiadm")
-            .args([
-                "-m",
-                "node",
-                "-T",
-                &target.iqn,
-                "-p",
-                &target.portal,
-                "--op=update",
-                "--name",
-                "node.session.auth.username",
-                "--value",
-                username,
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to set CHAP username: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to set CHAP username".to_string(),
-            ));
-        }
-
-        // Set password
-        let output = Command::new("iscsiadm")
-            .args([
-                "-m",
-                "node",
-                "-T",
-                &target.iqn,
-                "-p",
-                &target.portal,
-                "--op=update",
-                "--name",
-                "node.session.auth.password",
-                "--value",
-                password,
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to set CHAP password: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to set CHAP password".to_string(),
-            ));
-        }
-
+        let (iqn, portal) = iqn_portal(target)?;
+        // the secret goes into the node record the helper owns, never onto a command line
+        super::helper::call(Op::IscsiSetChap {
+            iqn,
+            portal,
+            chap: IscsiChap {
+                user: ChapUser::new(username).map_err(super::helper::bad)?,
+                secret: ChapSecret::new(password).map_err(super::helper::bad)?,
+            },
+        })
+        .await?;
         Ok(())
     }
 
     /// Check if iSCSI tools are available
     pub fn check_iscsi_available() -> bool {
-        StdCommand::new("iscsiadm")
-            .arg("--version")
-            .output()
-            .is_ok()
+        crate::san::tools::have("iscsiadm")
     }
 }
 

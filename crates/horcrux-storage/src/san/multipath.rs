@@ -3,7 +3,9 @@
 //! registration for `find_multipaths strict`, and the map/path state from
 //! `multipathd show maps json`.
 
+use super::hx;
 use super::{DeviceMatch, MultipathSettings};
+use horcrux_helper::proto::{BlockName, MpWhat, Op, Wwid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::Path;
@@ -239,57 +241,40 @@ pub fn wwid_from_udev_props(text: &str) -> Option<String> {
 }
 
 pub async fn wwid_of(dev: &str, timeout: Duration) -> Option<String> {
-    let path = format!("/dev/{dev}");
-    if let Ok(r) = super::iscsi::run(
-        "udevadm",
-        &["info", "--query=property", "--name", &path],
-        timeout,
-    )
+    let v = hx::call(Op::MultipathTool {
+        what: MpWhat::WwidOf {
+            dev: BlockName::new(dev).ok()?,
+        },
+        timeout_secs: hx::secs(timeout),
+    })
     .await
-    {
-        if let Some(w) = wwid_from_udev_props(&r.stdout).filter(|_| r.ok) {
-            return Some(w);
-        }
-    }
-    for prog in ["/usr/lib/udev/scsi_id", "/lib/udev/scsi_id"] {
-        if Path::new(prog).exists() {
-            if let Ok(r) = super::iscsi::run(prog, &["-g", "-u", "-d", &path], timeout).await {
-                let w = r.stdout.trim().to_string();
-                if r.ok && !w.is_empty() {
-                    return Some(w);
-                }
-            }
-        }
-    }
-    None
+    .ok()?;
+    v["wwid"].as_str().map(str::to_string)
 }
 
 /// Tell multipathd about a WWID (needed with `find_multipaths strict`).
 pub async fn add_wwid(wwid: &str, timeout: Duration) -> Result<(), String> {
-    if wwid.is_empty()
-        || !wwid
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
-    {
-        return Err(format!("bad wwid {wwid:?}"));
-    }
-    // `multipath -a` records it in /etc/multipath/wwids; `multipathd add map`
-    // then builds the map without a rescan.
-    let r = super::iscsi::run("multipath", &["-a", wwid], timeout).await?;
-    if !r.ok && !r.stdout.contains("already") && !r.stderr.contains("already") {
-        return Err(format!("multipath -a {wwid}: {}", r.stderr.trim()));
-    }
-    let _ = super::iscsi::run("multipathd", &["add", "map", wwid], timeout).await;
-    Ok(())
+    // `multipath -a` records it in /etc/multipath/wwids; `multipathd add map` then builds the map without a rescan.
+    hx::call(Op::MultipathTool {
+        what: MpWhat::AddWwid {
+            wwid: Wwid::new(wwid).map_err(hx::bad)?,
+        },
+        timeout_secs: hx::secs(timeout),
+    })
+    .await
+    .map(|_| ())
 }
 
 /// Make multipathd take a path it skipped (a disk that appeared before
 /// its WWID was registered is never re-evaluated by multipathd itself).
 pub async fn add_path(dev: &str, timeout: Duration) -> Result<(), String> {
-    if dev.is_empty() || !dev.chars().all(|c| c.is_ascii_alphanumeric()) {
-        return Err(format!("bad device {dev:?}"));
-    }
-    let r = super::iscsi::run("multipathd", &["add", "path", dev], timeout).await?;
+    let r = hx::raw(Op::MultipathTool {
+        what: MpWhat::AddPath {
+            dev: BlockName::new(dev).map_err(hx::bad)?,
+        },
+        timeout_secs: hx::secs(timeout),
+    })
+    .await?;
     if r.ok && !r.stdout.contains("fail") {
         Ok(())
     } else {
@@ -303,13 +288,22 @@ pub async fn add_path(dev: &str, timeout: Duration) -> Result<(), String> {
 
 /// Wait for udev to finish the events of freshly attached disks.
 pub async fn settle(timeout: Duration) {
-    let secs = format!("--timeout={}", timeout.as_secs().max(1));
-    let _ = super::iscsi::run("udevadm", &["settle", &secs], timeout).await;
+    let _ = hx::raw(Op::MultipathTool {
+        what: MpWhat::Settle {
+            secs: timeout.as_secs().clamp(1, 600) as u32,
+        },
+        timeout_secs: hx::secs(timeout),
+    })
+    .await;
 }
 
 /// Make multipathd read the config again.
 pub async fn reconfigure(timeout: Duration) -> Result<(), String> {
-    let r = super::iscsi::run("multipathd", &["reconfigure"], timeout).await?;
+    let r = hx::raw(Op::MultipathTool {
+        what: MpWhat::Reconfigure {},
+        timeout_secs: hx::secs(timeout),
+    })
+    .await?;
     if r.ok && !r.stdout.contains("fail") {
         Ok(())
     } else {
@@ -323,7 +317,11 @@ pub async fn reconfigure(timeout: Duration) -> Result<(), String> {
 
 /// The maps multipathd knows.
 pub async fn maps(timeout: Duration) -> Result<Vec<Map>, String> {
-    let r = super::iscsi::run("multipathd", &["show", "maps", "json"], timeout).await?;
+    let r = hx::raw(Op::MultipathTool {
+        what: MpWhat::ShowMaps {},
+        timeout_secs: hx::secs(timeout),
+    })
+    .await?;
     if !r.ok {
         return Err(format!("multipathd show maps json: {}", r.stderr.trim()));
     }

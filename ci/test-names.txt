@@ -1458,8 +1458,6 @@ it san::iscsi::tests::discovery_collects_every_advertised_portal
 it san::iscsi::tests::login_portals_follow_the_setting
 it san::iscsi::tests::portals
 it san::iscsi::tests::sessions_parse
-it san::lvm_shared::tests::lvmlocal
-it san::lvm_shared::tests::owned_files_keep_the_packaged_default_and_never_take_admin_settings
 it san::lvm_shared::tests::removal_order
 it san::lvm_shared::tests::vg_lock_type_parse
 it san::multipath::tests::default_render

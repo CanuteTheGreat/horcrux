@@ -33,6 +33,12 @@ pub struct StorageEnv {
     /// `/sys/bus/rbd/devices` and `/dev`
     pub sys_rbd: PathBuf,
     pub dev_dir: PathBuf,
+    /// SAN tools (`iscsiadm`, `targetcli`, `nvme`, `multipath`, `vgs`, ...): a directory to take them from instead of `$PATH` (tests)
+    pub san_tool_dir: Option<PathBuf>,
+    /// `/`: the tree `/etc/lvm`, `/etc/sanlock`, `/etc/nvme`, `/var/lib/iscsi` are below (tests)
+    pub root: PathBuf,
+    /// tests only: the device in a disk guard is a plain file, not a block device
+    pub allow_nonblock: bool,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -59,6 +65,9 @@ impl StorageEnv {
             ceph_tool: vec![],
             sys_rbd: "/sys/bus/rbd/devices".into(),
             dev_dir: "/dev".into(),
+            san_tool_dir: None,
+            root: "/".into(),
+            allow_nonblock: false,
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),
@@ -93,6 +102,94 @@ pub const MAX_OUT: usize = 48 * 1024;
 /// Run one program with a fixed environment and no input; stdout on success, the tool's stderr as the error.
 pub fn run(tool: &[String], args: &[&str]) -> Result<String, OpError> {
     run_env(tool, args, &[])
+}
+
+/// The result of a tool that ran: its exit status and both streams (cut), for callers that read the text of a failure.
+pub struct Raw {
+    pub ok: bool,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl Raw {
+    pub fn json(&self) -> serde_json::Value {
+        serde_json::json!({"ok": self.ok, "stdout": self.stdout, "stderr": self.stderr})
+    }
+}
+
+fn cut(b: &[u8]) -> String {
+    let mut s = String::from_utf8_lossy(b).to_string();
+    if s.len() > MAX_OUT {
+        let mut c = MAX_OUT;
+        while !s.is_char_boundary(c) {
+            c -= 1;
+        }
+        s.truncate(c);
+    }
+    s
+}
+
+/// A SAN tool by name: from the test directory, else the name (looked up in `$PATH`).
+pub fn san_tool(ctx: &Ctx, name: &str) -> Vec<String> {
+    match &ctx.store.san_tool_dir {
+        Some(d) => vec![d.join(name).display().to_string()],
+        None => vec![name.to_string()],
+    }
+}
+
+/// Run one program with a fixed environment, no input and a deadline; never fails on a non-zero exit (the caller reads `ok`).
+pub fn run_raw(tool: &[String], args: &[&str], secs: u32) -> Result<Raw, OpError> {
+    use std::io::Read;
+    let mut child = Command::new(&tool[0])
+        .args(&tool[1..])
+        .args(args)
+        .env_clear()
+        .env("PATH", tool_path())
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;
+    let mut so = child.stdout.take().expect("piped");
+    let mut se = child.stderr.take().expect("piped");
+    let t1 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = so.by_ref().take(1 << 20).read_to_end(&mut b);
+        b
+    });
+    let t2 = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.by_ref().take(1 << 20).read_to_end(&mut b);
+        b
+    });
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(secs.max(1) as u64);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if std::time::Instant::now() < end => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            Err(e) => return Err(OpError::failed(format!("{}: {e}", tool[0]))),
+        }
+    };
+    let (out, err) = (t1.join().unwrap_or_default(), t2.join().unwrap_or_default());
+    match status {
+        Some(s) => Ok(Raw {
+            ok: s.success(),
+            stdout: cut(&out),
+            stderr: cut(&err),
+        }),
+        None => Err(OpError::failed(format!(
+            "{} did not finish within {secs}s",
+            tool[0]
+        ))),
+    }
 }
 
 /// As [`run`], with extra environment variables (a secret goes here, never into the argument list).

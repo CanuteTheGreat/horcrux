@@ -12,13 +12,15 @@
 //! every path is its own block device and dm-multipath maps them by WWID
 //! like iSCSI LUNs.
 
-use super::iscsi::{Portal, Run};
+use super::hx;
+use super::iscsi::Portal;
 use super::paths::{LunView, PathState, PathView};
 use super::{valid_id, yes};
+use horcrux_helper::proto::{MountHost, NvmeCtrl, NvmeNqn, NvmeTr, Op};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 /// IANA port of NVMe-oF I/O controllers (NVMe/TCP and RDMA).
@@ -626,42 +628,26 @@ pub fn assemble(
 
 // ------------------------------------------------------------ host tools
 
-async fn run(prog: &str, args: &[&str], t: Duration) -> Result<Run, String> {
-    super::iscsi::run(prog, args, t).await
+fn tr(t: NvmeTransport) -> NvmeTr {
+    match t {
+        NvmeTransport::Tcp => NvmeTr::Tcp,
+        NvmeTransport::Rdma => NvmeTr::Rdma,
+    }
 }
 
 /// Make sure the fabrics transport module is loaded; `Err` = the kernel
 /// has no such transport (a 424 for the API).
-pub async fn load_transport(tr: NvmeTransport, t: Duration) -> Result<(), String> {
-    let m = tr.module();
-    if Path::new("/sys/module").join(m).exists() {
-        return Ok(());
-    }
-    let _ = run("modprobe", &[m], t).await;
-    if Path::new("/sys/module").join(m).exists() {
-        Ok(())
-    } else {
-        Err(format!("kernel module {m} is not available"))
-    }
+pub async fn load_transport(tr_: NvmeTransport, _t: Duration) -> Result<(), String> {
+    hx::call(Op::NvmeLoadTransport { transport: tr(tr_) })
+        .await
+        .map(|_| ())
 }
 
 /// Give the host a stable NQN (`/etc/nvme/hostnqn`) when it has none, so
 /// arrays see the same initiator after every reboot. Never overwrites one.
-pub async fn ensure_hostnqn(t: Duration) -> Result<Option<String>, String> {
-    let p = PathBuf::from(HOSTNQN_PATH);
-    if read(&p).is_some_and(|s| valid_nqn(&s)) {
-        return Ok(None);
-    }
-    let r = run("nvme", &["gen-hostnqn"], t).await?;
-    let nqn = r.stdout.trim().to_string();
-    if !r.ok || !valid_nqn(&nqn) {
-        return Err(format!("nvme gen-hostnqn: {}", r.stderr.trim()));
-    }
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    std::fs::write(&p, format!("{nqn}\n")).map_err(|e| format!("{HOSTNQN_PATH}: {e}"))?;
-    Ok(Some(nqn))
+pub async fn ensure_hostnqn(_t: Duration) -> Result<Option<String>, String> {
+    let v = hx::call(Op::NvmeEnsureHostnqn {}).await?;
+    Ok(v["nqn"].as_str().map(str::to_string))
 }
 
 /// Discovery through every listed address; one that does not answer is
@@ -674,24 +660,19 @@ pub async fn discover(
     let mut recs = Vec::new();
     let mut errs = Vec::new();
     for a in addresses {
-        let port = a.port.to_string();
-        let r = run(
-            "nvme",
-            &[
-                "discover",
-                "-t",
-                transport.as_str(),
-                "-a",
-                &a.host,
-                "-s",
-                &port,
-                "-o",
-                "json",
-            ],
-            t,
-        )
-        .await;
-        match r {
+        let op = match MountHost::new(&a.host) {
+            Ok(host) => Op::NvmeDiscover {
+                transport: tr(transport),
+                host,
+                port: a.port,
+                timeout_secs: hx::secs(t),
+            },
+            Err(e) => {
+                errs.push(format!("{a}: {e}"));
+                continue;
+            }
+        };
+        match hx::raw(op).await {
             Ok(r) if r.ok => match parse_discover_json(&r.stdout) {
                 Ok(v) => recs.extend(v),
                 Err(e) => errs.push(format!("{a}: {e}")),
@@ -733,9 +714,16 @@ pub async fn ensure_path(spec: &NvmeTargetSpec, a: &Portal, t: Duration) -> Resu
     if connected(&scan_controllers(Path::new("/")), &spec.subnqn, a) {
         return Ok(false);
     }
-    let args = connect_args(spec, a);
-    let argv: Vec<&str> = args.iter().map(String::as_str).collect();
-    let r = run("nvme", &argv, t).await?;
+    let r = hx::raw(Op::NvmeConnect {
+        transport: tr(spec.transport),
+        host: MountHost::new(&a.host).map_err(hx::bad)?,
+        port: a.port,
+        subnqn: NvmeNqn::new(&spec.subnqn).map_err(hx::bad)?,
+        ctrl_loss_tmo_secs: spec.ctrl_loss_tmo_secs,
+        reconnect_delay_secs: spec.reconnect_delay_secs,
+        timeout_secs: hx::secs(t),
+    })
+    .await?;
     if r.ok || r.stderr.contains("already connected") {
         Ok(r.ok)
     } else {
@@ -745,10 +733,11 @@ pub async fn ensure_path(spec: &NvmeTargetSpec, a: &Portal, t: Duration) -> Resu
 
 /// Disconnect one controller (`nvme disconnect -d nvmeN`).
 pub async fn disconnect(ctrl: &str, t: Duration) -> Result<(), String> {
-    if !ctrl.starts_with("nvme") || !ctrl[4..].chars().all(|c| c.is_ascii_digit()) {
-        return Err(format!("bad controller {ctrl:?}"));
-    }
-    let r = run("nvme", &["disconnect", "-d", ctrl], t).await?;
+    let r = hx::raw(Op::NvmeDisconnect {
+        ctrl: NvmeCtrl::new(ctrl).map_err(hx::bad)?,
+        timeout_secs: hx::secs(t),
+    })
+    .await?;
     if r.ok {
         Ok(())
     } else {

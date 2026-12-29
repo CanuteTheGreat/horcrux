@@ -59,7 +59,10 @@ fn main() {
                 }
             }
         }
-        if !lvm_vgs.is_empty() && ctx.policy.zfs_roots.is_empty() && ctx.policy.ceph_pools.is_empty() {
+        if !lvm_vgs.is_empty()
+            && ctx.policy.zfs_roots.is_empty()
+            && ctx.policy.ceph_pools.is_empty()
+        {
             return;
         }
         let both = horcrux_helper::ops::zfs::adopt(&ctx).and_then(|mut z| {

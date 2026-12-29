@@ -737,9 +737,8 @@ async fn apply_shared_lvm(
         return;
     }
     let host_id = my_host_id(state, local, rep).await;
-    let lvmlocal = std::path::Path::new(lvm_shared::LVMLOCAL_PATH);
     let mut restart_lvmlockd = false;
-    match lvm_shared::write_owned(lvmlocal, &lvm_shared::render_lvmlocal(host_id)) {
+    match lvm_shared::write_lvmlocal(host_id).await {
         Ok(true) => {
             rep.actions
                 .push(format!("wrote {}", lvm_shared::LVMLOCAL_PATH));
@@ -751,12 +750,7 @@ async fn apply_shared_lvm(
             return;
         }
     }
-    let sanlock_conf = std::path::Path::new(lvm_shared::SANLOCK_CONF_PATH);
-    let sl = match lvm_shared::render_sanlock_conf(cfg.sanlock_watchdog) {
-        Some(c) => lvm_shared::write_owned(sanlock_conf, &c),
-        None => lvm_shared::remove_owned(sanlock_conf),
-    };
-    match sl {
+    match lvm_shared::write_sanlock(cfg.sanlock_watchdog).await {
         Ok(true) => {
             rep.actions
                 .push(format!("updated {}", lvm_shared::SANLOCK_CONF_PATH));

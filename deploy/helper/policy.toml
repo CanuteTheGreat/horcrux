@@ -39,3 +39,13 @@ api_user = "horcrux"
 # ceph_conf    = "/etc/ceph/ceph.conf"
 # ceph_id      = "horcrux"
 # ceph_keyring = "/etc/ceph/ceph.client.horcrux.keyring"
+# SAN. All empty by default: without an entry the operation is refused.
+# iscsi_portals      = ["10.0.0.5"]                       # initiator: portals (host or host:port; "*" = any)
+# iscsi_iqns         = ["iqn.2024-01.com.example:*"]      # initiator: target names (exact, or a prefix ending in *)
+# iscsi_targets      = ["iqn.2024-01.com.example:local"]  # local targetcli: targets whose file-backed LUNs Horcrux manages
+# iscsi_target_roots = ["/var/lib/iscsi"]                 # where those LUN images go (root-owned, closed to the API)
+# nvme_hosts         = ["10.0.0.9"]
+# nvme_subsystems    = ["nqn.2014-08.org.example:array"]
+# san_multipath      = false                              # may the helper tell multipathd about WWIDs and paths
+# san_vgs            = ["vg_san"]                         # shared LVM groups to lock, activate and scrub in
+# san_devices        = ["/dev/disk/by-id/wwn-*"]          # devices a shared VG may be created on (disk guard applies)

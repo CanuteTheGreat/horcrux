@@ -2,7 +2,9 @@
 //! (every advertised portal), node-record settings, login/logout on every
 //! path and session inspection (`iscsiadm -m session -P 3`).
 
+use super::hx;
 use super::IscsiTargetSpec;
+use horcrux_helper::proto::{IscsiChap, IscsiIqn, IscsiPortal, Op};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::time::Duration;
@@ -272,32 +274,12 @@ pub fn chap_updates(user: Option<&str>, secret: Option<&str>) -> Vec<(&'static s
     }
 }
 
-/// Output of a host tool run.
+/// Output of a SAN tool the helper ran.
 #[derive(Debug, Clone)]
 pub struct Run {
     pub ok: bool,
     pub stdout: String,
     pub stderr: String,
-}
-
-/// Run a host tool with a deadline; `Err` when it is missing or timed out.
-pub async fn run(program: &str, args: &[&str], timeout: Duration) -> Result<Run, String> {
-    let fut = tokio::process::Command::new(program)
-        .args(args)
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(timeout, fut).await {
-        Err(_) => Err(format!(
-            "{program} did not finish within {}s",
-            timeout.as_secs()
-        )),
-        Ok(Err(e)) => Err(format!("{program}: {e}")),
-        Ok(Ok(o)) => Ok(Run {
-            ok: o.status.success(),
-            stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
-        }),
-    }
 }
 
 /// Discovery through every listed portal; a portal that does not answer
@@ -309,11 +291,17 @@ pub async fn discover(
     let mut found = Vec::new();
     let mut errors = Vec::new();
     for p in portals {
-        match run(
-            "iscsiadm",
-            &["-m", "discovery", "-t", "sendtargets", "-p", p],
-            timeout,
-        )
+        let portal = match IscsiPortal::new(p) {
+            Ok(x) => x,
+            Err(e) => {
+                errors.push(format!("{p}: {e}"));
+                continue;
+            }
+        };
+        match hx::raw(Op::IscsiDiscover {
+            portal,
+            timeout_secs: hx::secs(timeout),
+        })
         .await
         {
             Ok(r) if r.ok => merge_discovery(&mut found, &r.stdout),
@@ -332,46 +320,34 @@ pub async fn ensure_path(
     secret: Option<&str>,
     timeout: Duration,
 ) -> Result<(), String> {
-    let base = ["-m", "node", "-T", t.iqn.as_str(), "-p", portal];
-    let exists = run("iscsiadm", &base, timeout).await?;
-    if !exists.ok {
-        let mut a = base.to_vec();
-        a.extend(["-o", "new"]);
-        let r = run("iscsiadm", &a, timeout).await?;
-        if !r.ok {
-            return Err(format!("{portal}: node record: {}", r.stderr.trim()));
-        }
-    }
-    let mut updates = node_updates(t);
-    updates.extend(chap_updates(t.chap_user.as_deref(), secret));
-    for (k, v) in &updates {
-        let mut a = base.to_vec();
-        a.extend(["-o", "update", "-n", k, "-v", v.as_str()]);
-        let r = run("iscsiadm", &a, timeout).await?;
-        if !r.ok {
-            // Never echo the value: it may be the CHAP secret.
-            return Err(format!("{portal}: setting {k}: {}", r.stderr.trim()));
-        }
-    }
-    let mut a = base.to_vec();
-    a.push("--login");
-    let r = run("iscsiadm", &a, timeout).await?;
-    if r.ok || r.stderr.contains("already present") || r.stderr.contains("session exists") {
-        Ok(())
-    } else {
-        Err(format!("{portal}: login: {}", r.stderr.trim()))
-    }
+    let chap = match (t.chap_user.as_deref(), secret) {
+        (Some(u), Some(s)) if !s.is_empty() => Some(IscsiChap {
+            user: horcrux_helper::proto::ChapUser::new(u).map_err(hx::bad)?,
+            secret: horcrux_helper::proto::ChapSecret::new(s).map_err(hx::bad)?,
+        }),
+        _ => None,
+    };
+    hx::call(Op::IscsiEnsurePath {
+        iqn: IscsiIqn::new(&t.iqn).map_err(hx::bad)?,
+        portal: IscsiPortal::new(portal).map_err(hx::bad)?,
+        startup_automatic: t.startup_automatic,
+        replacement_timeout_secs: t.replacement_timeout_secs,
+        login_timeout_secs: t.login_timeout_secs,
+        chap,
+        timeout_secs: hx::secs(timeout),
+    })
+    .await
+    .map(|_| ())
 }
 
 /// Log out of a path and drop its node record.
 pub async fn remove_path(iqn: &str, portal: &str, timeout: Duration) -> Result<(), String> {
-    let base = ["-m", "node", "-T", iqn, "-p", portal];
-    let mut a = base.to_vec();
-    a.push("--logout");
-    let _ = run("iscsiadm", &a, timeout).await?;
-    let mut a = base.to_vec();
-    a.extend(["-o", "delete"]);
-    let r = run("iscsiadm", &a, timeout).await?;
+    let r = hx::raw(Op::IscsiRemovePath {
+        iqn: IscsiIqn::new(iqn).map_err(hx::bad)?,
+        portal: IscsiPortal::new(portal).map_err(hx::bad)?,
+        timeout_secs: hx::secs(timeout),
+    })
+    .await?;
     if r.ok || r.stderr.contains("No records found") {
         Ok(())
     } else {
@@ -381,7 +357,11 @@ pub async fn remove_path(iqn: &str, portal: &str, timeout: Duration) -> Result<(
 
 /// Current sessions (empty when there are none: iscsiadm exits 21 then).
 pub async fn sessions(timeout: Duration) -> Result<Vec<Session>, String> {
-    let r = run("iscsiadm", &["-m", "session", "-P", "3"], timeout).await?;
+    let r = hx::raw(Op::IscsiSessions {
+        detail: true,
+        timeout_secs: hx::secs(timeout),
+    })
+    .await?;
     Ok(parse_sessions(&r.stdout))
 }
 

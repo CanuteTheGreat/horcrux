@@ -5,9 +5,11 @@ pub mod btrfs;
 pub mod ceph;
 pub mod image;
 pub mod lvm;
+pub mod iscsi;
 pub mod mounts;
 pub mod net;
 pub mod own;
+pub mod san;
 pub mod tap;
 pub mod vm;
 pub mod zfs;
@@ -289,6 +291,109 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::BtrfsSetCompression { path, algo } => btrfs::set_compression(ctx, path, *algo),
         Op::BtrfsDefrag { path } => btrfs::defrag(ctx, path),
         Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
+        Op::IscsiDiscover {
+            portal,
+            timeout_secs,
+        } => iscsi::discover(ctx, portal, *timeout_secs),
+        Op::IscsiEnsurePath {
+            iqn,
+            portal,
+            startup_automatic,
+            replacement_timeout_secs,
+            login_timeout_secs,
+            chap,
+            timeout_secs,
+        } => iscsi::ensure_path(
+            ctx,
+            iqn,
+            portal,
+            *startup_automatic,
+            *replacement_timeout_secs,
+            *login_timeout_secs,
+            chap,
+            *timeout_secs,
+        ),
+        Op::IscsiLogin {
+            iqn,
+            portal,
+            timeout_secs,
+        } => iscsi::login(ctx, iqn, portal, *timeout_secs),
+        Op::IscsiLogout {
+            iqn,
+            portal,
+            timeout_secs,
+        } => iscsi::logout(ctx, iqn, portal, *timeout_secs),
+        Op::IscsiRemovePath {
+            iqn,
+            portal,
+            timeout_secs,
+        } => iscsi::remove_path(ctx, iqn, portal, *timeout_secs),
+        Op::IscsiSessions {
+            detail,
+            timeout_secs,
+        } => iscsi::sessions(ctx, *detail, *timeout_secs),
+        Op::IscsiSetChap { iqn, portal, chap } => iscsi::set_chap(ctx, iqn, portal, chap),
+        Op::TargetLunCreate {
+            iqn,
+            lun_id,
+            size_bytes,
+        } => iscsi::lun_create(ctx, iqn, *lun_id, *size_bytes),
+        Op::TargetLunDelete { iqn, lun_id } => iscsi::lun_delete(ctx, iqn, *lun_id),
+        Op::NvmeLoadTransport { transport } => san::nvme_load_transport(ctx, *transport),
+        Op::NvmeEnsureHostnqn {} => san::nvme_ensure_hostnqn(ctx),
+        Op::NvmeDiscover {
+            transport,
+            host,
+            port,
+            timeout_secs,
+        } => san::nvme_discover(ctx, *transport, host, *port, *timeout_secs),
+        Op::NvmeConnect {
+            transport,
+            host,
+            port,
+            subnqn,
+            ctrl_loss_tmo_secs,
+            reconnect_delay_secs,
+            timeout_secs,
+        } => san::nvme_connect(
+            ctx,
+            *transport,
+            host,
+            *port,
+            subnqn,
+            *ctrl_loss_tmo_secs,
+            *reconnect_delay_secs,
+            *timeout_secs,
+        ),
+        Op::NvmeDisconnect { ctrl, timeout_secs } => san::nvme_disconnect(ctx, ctrl, *timeout_secs),
+        Op::MultipathTool { what, timeout_secs } => san::multipath(ctx, what, *timeout_secs),
+        Op::SanConfWrite { conf } => san::conf_write(ctx, conf),
+        Op::SanConfRemove { conf } => san::conf_remove(ctx, conf),
+        // san-lvm
+        Op::LvmVgLockType { vg, timeout_secs } => san::lvm_lock_type(ctx, vg, *timeout_secs),
+        Op::LvmVgCreateShared {
+            vg,
+            device,
+            timeout_secs,
+        } => san::lvm_vg_create_shared(ctx, vg, device, *timeout_secs),
+        Op::LvmLock {
+            vg,
+            start,
+            timeout_secs,
+        } => san::lvm_lock(ctx, vg, *start, *timeout_secs),
+        Op::LvmActivate {
+            vg,
+            lv,
+            active,
+            timeout_secs,
+        } => san::lvm_activate(ctx, vg, lv, *active, *timeout_secs),
+        Op::LvmScrub {
+            vg,
+            lv,
+            wipe,
+            discard,
+            timeout_secs,
+        } => san::lvm_scrub(ctx, vg, lv, *wipe, *discard, *timeout_secs),
     };
     match r {
         Ok(data) => {
