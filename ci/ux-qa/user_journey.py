@@ -705,7 +705,14 @@ def main():
                     code, cfg = api("GET", "/api/system/config")
                     if code == 200 and isinstance(cfg, dict) and page.locator("#cfg-timezone").count():
                         page.wait_for_timeout(1000)
+                        # the list is filled by a second request after the page settles: on a slow runner 1 s is too short
+                        # (run 20196: 1 entry = only the current value, the options had not arrived yet). Poll up to 15 s.
                         tz_n = page.eval_on_selector("#cfg-timezone", "e => e.options.length")
+                        for _ in range(30):
+                            if tz_n > 50:
+                                break
+                            page.wait_for_timeout(500)
+                            tz_n = page.eval_on_selector("#cfg-timezone", "e => e.options.length")
                         tz_v = page.eval_on_selector("#cfg-timezone", "e => e.value")
                         lc_v = page.eval_on_selector("#cfg-locale", "e => e.value") if page.locator("#cfg-locale").count() else ""
                         expect("j8-settings", "timezone-shows-current", tz_v == cfg.get("timezone"),
