@@ -1247,7 +1247,10 @@ mod tests {
     fn osd_wipe_takes_the_volume_apart() {
         let c = osd_wipe_command(7, "/dev/ceph-aa/osd-block-bb");
         assert!(c.contains("lvremove -f \"$lv\""), "{c}");
-        assert!(c.contains("vgremove -f") && c.contains("pvremove -f") && c.contains("wipefs -a"), "{c}");
+        assert!(
+            c.contains("vgremove -f") && c.contains("pvremove -f") && c.contains("wipefs -a"),
+            "{c}"
+        );
         assert!(c.contains("rm -f /etc/init.d/ceph-osd.7"), "{c}");
     }
 
