@@ -12,6 +12,7 @@ HM=/hm; fails=0
 ok() { echo "ok - $1"; }
 bad() { echo "FAIL - $1"; [ -n "${LAST:-}" ] && [ -f "$LAST" ] && sed "s/^/   | /" "$LAST" | head -15; fails=$((fails+1)); }
 chk() { local n=$1; shift; if "$@"; then ok "$n"; else bad "$n"; fi; }
+for f in /t/mklog.py /t/unlock-wrapper; do [ -r "$f" ] || { echo "FAIL - the test helper $f is missing (copy it next to the test); stopping"; exit 1; }; done
 export HORCRUX_MEASURED_DIR=/tmp/m HORCRUX_MEASURED_EFIVARS=/tmp/efi FAKEZFS_DIR=/tmp/fz HORCRUX_MEASURED_TCTI="swtpm:host=127.0.0.1,port=2321"
 mkdir -p /tmp/tpm /tmp/efi
 swtpm_setup --tpm2 --tpmstate /tmp/tpm --createek >/dev/null 2>&1
