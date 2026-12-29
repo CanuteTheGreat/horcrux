@@ -191,6 +191,7 @@ mod cli_tests {
             "policy",
             "netvm",
             "measured",
+            "svcvm",
             "power",
             "domain",
             "sandbox",
