@@ -57,6 +57,18 @@ class Kills(unittest.TestCase):
         r = self.run_script(o, {"log/m2.log": "error: test failed, process didn't exit successfully: `/target/debug/deps/horcrux_vm-1a2b` (signal: 9, SIGKILL: kill)"})
         self.assertEqual(r.returncode, 3)
 
+    def test_stack_overflow_abort_is_a_catch_not_a_host_kill(self):
+        o = [outcome("m9", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Signal": 6})])]
+        o[0]["log_path"] = "log/m9.log"
+        r = self.run_script(o, {"log/m9.log": "thread 'snapshot::tests::tree' has overflowed its stack\nfatal runtime error: stack overflow, aborting\nerror: test failed, process didn't exit successfully: `/t/horcrux_vm-6b` (signal: 6, SIGABRT: process abort signal)"})
+        self.assertEqual(r.returncode, 0, r.stdout)
+
+    def test_abort_without_stack_overflow_is_still_a_kill(self):
+        o = [outcome("m8", "CaughtMutant", "x", [("Build", "Success"), ("Test", {"Signal": 6})])]
+        o[0]["log_path"] = "log/m8.log"
+        r = self.run_script(o, {"log/m8.log": "error: test failed, process didn't exit successfully: `/t/horcrux_vm-6b` (signal: 6, SIGABRT: process abort signal)"})
+        self.assertEqual(r.returncode, 3)
+
     def test_wrapped_rustc_exit_137_is_found(self):
         o = [outcome("m6", "Unviable", "x", [("Build", {"Failure": 101})])]
         o[0]["log_path"] = "log/m6.log"

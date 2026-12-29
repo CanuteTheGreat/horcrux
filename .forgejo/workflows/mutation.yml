@@ -224,7 +224,9 @@ jobs:
           for attempt in 1 2 3; do
             rm -rf /tmp/mutants
             # arm64: two parallel horcrux-api lib-test compiles reach ~4.2 GiB each in the 6 GiB slot (arm64 proof 2026-12-27), so one mutant at a time
-            mj=2; { [ "$attempt" = 3 ] || [ "$(uname -m)" = aarch64 ]; } && mj=1
+            # x86 too (run 66620, vm-snapshot shard 0, runner cap 6 GiB): at --jobs 2 attempts 1 and 2 lost 3 and 5 mutants to real kills (aws-lc-sys build
+            # script and rustc exit 137 beside the 5 GiB horcrux-api lib-test compile); at --jobs 1 none was killed, so start there instead of burning 2.5 h.
+            mj=1
             cargo mutants -p "$pkg" --test-workspace=true --all-features $files $diff $shard --jobs "$mj" --no-shuffle \
               --cargo-arg=--lib --timeout-multiplier 3 --minimum-test-timeout 300 --output /tmp/mutants
             rc=$?

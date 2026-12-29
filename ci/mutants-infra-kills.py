@@ -25,6 +25,10 @@ KILL_RE = re.compile(
     r"|memory allocation of \d+ bytes failed|LLVM ERROR: out of memory|^Killed$",
     re.M,
 )
+# A mutant that makes the code recurse forever (horcrux-vm snapshot.rs build_tree_recursive, `==` -> `!=`, run 66620) ends the test binary with
+# SIGABRT (signal 6) after Rust prints this: that is the tests catching the mutant, not the host. Only signal 9 / exit 137 and the allocator
+# messages are the host's. The same mutant was listed as a "host kill" on all 3 attempts and failed the shard although memory was fine.
+STACK_RE = re.compile(r"has overflowed its stack|fatal runtime error: stack overflow")
 CHECKED = ("CaughtMutant", "Unviable", "Timeout")
 
 
@@ -56,6 +60,13 @@ def killed_mutants(out_dir):
             if m:
                 tail = text[m.end() - 60:m.end()].replace("\n", " ")
                 why = f"log says {m.group(0)[:50]!r} ... {tail!r}"
+        if why and o.get("log_path"):
+            try:
+                text = open(os.path.join(out_dir, o["log_path"]), errors="replace").read()
+            except OSError:
+                text = ""
+            if STACK_RE.search(text) and "signal: 9" not in text and "exit status: 137" not in text and "out of memory" not in text:
+                why = None
         if why:
             m = sc["Mutant"]
             found.append(f"{m.get('name') or m.get('file')} [{o['summary']}]: {why}")
