@@ -5,6 +5,7 @@
 //! makes of every Proxmox setting and how the QEMU command line compares,
 //! then import the chosen guests with progress and links to the results.
 use crate::api::{self, proxmox};
+use horcrux_common::import_schema as schema;
 use leptos::*;
 use leptos_router::A;
 use std::collections::{BTreeMap, BTreeSet};
@@ -36,8 +37,8 @@ pub fn VmImportProxmoxPage() -> impl IntoView {
     let snapshot = create_rw_signal(String::new());
     let target_dataset = create_rw_signal(String::new());
     let node = create_rw_signal(String::new());
-    let allow_no_snapshot = create_rw_signal(false);
-    let start_onboot = create_rw_signal(false);
+    let allow_no_snapshot = create_rw_signal(schema::ALLOW_NO_SNAPSHOT_DEFAULT);
+    let start_onboot = create_rw_signal(schema::START_ONBOOT_DEFAULT);
     let (options, set_options) = create_signal(None::<api::VmHostOptions>);
     let (plan, set_plan) = create_signal(None::<proxmox::PvePlan>);
     let picked = create_rw_signal(BTreeSet::<u32>::new());
@@ -191,7 +192,7 @@ pub fn VmImportProxmoxPage() -> impl IntoView {
                             <textarea id="pve-storage-map" rows="2" placeholder="local-zfs=rpool/data" prop:value=storage_map on:input=move |ev| storage_map.set(event_target_value(&ev))></textarea>
                             <label class="checkbox-label">
                                 <input type="checkbox" id="pve-allow-no-snapshot" prop:checked=allow_no_snapshot on:change=move |ev| allow_no_snapshot.set(event_target_checked(&ev))/>
-                                "No snapshot: use the Proxmox datasets themselves (no rollback to Proxmox)"
+                                {schema::ALLOW_NO_SNAPSHOT_DESCRIPTION}
                             </label>
                         </div>
                     }.into_view(),
@@ -327,7 +328,7 @@ pub fn VmImportProxmoxPage() -> impl IntoView {
                             </select>
                             <label class="checkbox-label">
                                 <input type="checkbox" id="pve-start-onboot" prop:checked=start_onboot on:change=move |ev| start_onboot.set(event_target_checked(&ev))/>
-                                "Start the guests Proxmox started at boot, in its start order"
+                                {schema::START_ONBOOT_DESCRIPTION}
                             </label>
                             <button class="btn btn-primary" id="pve-import" disabled=busy on:click=do_import>
                                 {move || format!("Import {} guest(s)", picked.with(|s| s.len()))}

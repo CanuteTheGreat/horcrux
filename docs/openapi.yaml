@@ -1093,6 +1093,30 @@ components:
         example: "snap-123456"
 
   schemas:
+    ImportTarget:
+      type: object
+      properties:
+        id: {"type":"string","description":"VM ID"}
+        name: {"type":"string","description":"Name"}
+        storage: {"type":"string","description":"Storage pool"}
+        bridge: {"type":"string","description":"Bridge"}
+    LibvirtImport:
+      type: object
+      required: [domain]
+      properties:
+        domain: {"type":"string","description":"libvirt domain"}
+        accept_new_tpm: {"type":"boolean","default":false,"description":"Import with a new, empty TPM and lose BitLocker keys, Windows Hello and Entra/Intune identity"}
+    ProxmoxImport:
+      type: object
+      properties:
+        start_onboot: {"type":"boolean","default":false,"description":"Start the guests Proxmox started at boot, in its start order"}
+        allow_no_snapshot: {"type":"boolean","default":false,"description":"Use the Proxmox datasets without a snapshot or rollback to Proxmox"}
+    EsxiTarget:
+      type: object
+      required: [datastore, folder]
+      properties:
+        datastore: {"type":"string","description":"Datastore"}
+        folder: {"type":"string","description":"VM folder"}
     ImportDisk:
       type: object
       required: [source]
@@ -1108,7 +1132,7 @@ components:
         username: {"type":"string","default":"root","description":"ESXi user"}
         password: {"type":"string","format":"password","writeOnly":true}
         verify_tls: {"type":"boolean","default":true,"description":"Verify the ESXi certificate"}
-        port: {"type":"integer","minimum":1,"maximum":65535}
+        port: {"type":"integer","minimum":1,"maximum":65535,"description":"ESXi HTTPS port"}
     LoginRequest:
       type: object
       required: [username, password]

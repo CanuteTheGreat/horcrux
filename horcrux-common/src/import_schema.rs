@@ -8,3 +8,20 @@ pub const USERNAME_DESCRIPTION: &str = "ESXi user";
 pub const USERNAME_DEFAULT: &str = "root";
 pub const VERIFY_TLS_DESCRIPTION: &str = "Verify the ESXi certificate";
 pub const VERIFY_TLS_DEFAULT: bool = true;
+pub const PORT_DESCRIPTION: &str = "ESXi HTTPS port";
+pub const DATASTORE_DESCRIPTION: &str = "Datastore";
+pub const FOLDER_DESCRIPTION: &str = "VM folder";
+pub const ID_DESCRIPTION: &str = "VM ID";
+pub const NAME_DESCRIPTION: &str = "Name";
+pub const STORAGE_DESCRIPTION: &str = "Storage pool";
+pub const BRIDGE_DESCRIPTION: &str = "Bridge";
+pub const DOMAIN_DESCRIPTION: &str = "libvirt domain";
+pub const ACCEPT_NEW_TPM_DESCRIPTION: &str =
+    "Import with a new, empty TPM and lose BitLocker keys, Windows Hello and Entra/Intune identity";
+pub const ACCEPT_NEW_TPM_DEFAULT: bool = false;
+pub const START_ONBOOT_DESCRIPTION: &str =
+    "Start the guests Proxmox started at boot, in its start order";
+pub const START_ONBOOT_DEFAULT: bool = false;
+pub const ALLOW_NO_SNAPSHOT_DESCRIPTION: &str =
+    "Use the Proxmox datasets without a snapshot or rollback to Proxmox";
+pub const ALLOW_NO_SNAPSHOT_DEFAULT: bool = false;

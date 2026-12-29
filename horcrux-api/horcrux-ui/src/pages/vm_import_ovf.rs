@@ -4,6 +4,7 @@
 //! pool directory (Storage Content > Disk images accepts .ova/.ovf) or an
 //! http(s) URL.
 use crate::api::{self, ovf};
+use horcrux_common::import_schema as schema;
 use leptos::*;
 
 fn gib(b: Option<u64>) -> String {
@@ -77,7 +78,7 @@ pub fn VmImportOvfPage() -> impl IntoView {
             </p>
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="ovf-error">{e}</div> })}
             <div class="form-row">
-                <label for="ovf-source">"Source"</label>
+                <label for="ovf-source">{schema::SOURCE_DESCRIPTION}</label>
                 <input id="ovf-source" type="text" style="min-width:min(32em,100%)"
                     placeholder="Path or URL of the .ova"
                     prop:value=source on:input=move |ev| source.set(event_target_value(&ev))/>
@@ -109,18 +110,18 @@ pub fn VmImportOvfPage() -> impl IntoView {
                             </div>
                         })}
                         <div class="form-row">
-                            <label for="ovf-id">"VM id"</label>
+                            <label for="ovf-id">{schema::ID_DESCRIPTION}</label>
                             <input id="ovf-id" type="text" placeholder=p.id.clone() prop:value=id on:input=move |ev| id.set(event_target_value(&ev))/>
-                            <label for="ovf-name">"Name"</label>
+                            <label for="ovf-name">{schema::NAME_DESCRIPTION}</label>
                             <input id="ovf-name" type="text" prop:value=name on:input=move |ev| name.set(event_target_value(&ev))/>
                         </div>
                         <div class="form-row">
-                            <label for="ovf-bridge">"Bridge"</label>
+                            <label for="ovf-bridge">{schema::BRIDGE_DESCRIPTION}</label>
                             <select id="ovf-bridge" prop:value=bridge on:change=move |ev| bridge.set(event_target_value(&ev))>
                                 <option value="">"first bridge"</option>
                                 {move || options.get().map(|o| o.bridges.into_iter().map(|b| view! { <option value=b.name.clone()>{b.name.clone()}</option> }).collect_view())}
                             </select>
-                            <label for="ovf-storage">"Storage"</label>
+                            <label for="ovf-storage">{schema::STORAGE_DESCRIPTION}</label>
                             <select id="ovf-storage" prop:value=storage on:change=move |ev| storage.set(event_target_value(&ev))>
                                 <option value="">"VM storage directory"</option>
                                 {move || options.get().map(|o| o.storage_pools.into_iter().map(|p| view! { <option value=p.id.clone()>{format!("{} ({})", p.name, p.storage_type)}</option> }).collect_view())}
