@@ -1,0 +1,17 @@
+{
+  "commands": {
+    "horcrux nas share-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List NAS shares"
+    }
+  },
+  "feature": "GET /api/nas/shares",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/shares",
+  "web": {
+    "pages/nas/shares.rs#SharesPage": [
+      "create_signal(true)"
+    ]
+  }
+}

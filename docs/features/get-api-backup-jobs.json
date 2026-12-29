@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux backup jobs": {
+      "args": {},
+      "leaf": true,
+      "text": "List scheduled backup jobs"
+    }
+  },
+  "feature": "GET /api/backup-jobs",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-jobs",
+  "web": {}
+}

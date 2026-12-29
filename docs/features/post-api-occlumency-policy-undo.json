@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/policy/undo",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/policy/undo",
+  "web": {
+    "pages/system/occ_policy.rs#DomainPolicyPage": []
+  }
+}

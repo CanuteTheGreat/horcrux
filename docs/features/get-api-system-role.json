@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/role",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/role",
+  "web": {
+    "pages/system/role.rs#RolePage": []
+  }
+}

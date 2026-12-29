@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "POST /api/security/blocks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/security/blocks",
+  "web": {
+    "pages/security_activity.rs#block_client": [
+      "<option value=\"\""
+    ]
+  }
+}

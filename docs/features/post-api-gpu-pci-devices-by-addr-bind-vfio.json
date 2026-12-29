@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/gpu/pci/devices/:addr/bind-vfio",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/gpu/pci/devices/:addr/bind-vfio",
+  "web": {}
+}

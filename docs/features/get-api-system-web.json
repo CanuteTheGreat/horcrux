@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/web",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/web",
+  "web": {
+    "pages/system/web_listeners.rs#WebListenersPage": [
+      "create_signal(false)"
+    ]
+  }
+}

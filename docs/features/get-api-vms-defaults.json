@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/defaults",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/nodes\" }",
+  "route": "GET /api/vms/defaults",
+  "web": {
+    "pages/system/configuration.rs#get_vm_defaults": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

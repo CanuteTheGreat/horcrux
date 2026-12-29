@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/gaming/settings",
+  "open": "P3",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/vms\" }",
+  "route": "GET /api/vms/gaming/settings",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/tls/certificates",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/system\" }",
+  "route": "GET /api/tls/certificates",
+  "web": {}
+}

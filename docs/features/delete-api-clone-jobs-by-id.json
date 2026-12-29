@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/clone-jobs/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmClone, path: \"/vms\" }",
+  "route": "DELETE /api/clone-jobs/:id",
+  "web": {}
+}

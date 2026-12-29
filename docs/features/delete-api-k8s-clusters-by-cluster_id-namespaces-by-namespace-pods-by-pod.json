@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/pods/:pod",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/pods/:pod",
+  "web": {
+    "pages/kubernetes/workloads/pods.rs#delete_pod": [
+      "<option value=\"\"",
+      "<option value=\"Failed\"",
+      "<option value=\"Pending\"",
+      "<option value=\"Running\"",
+      "<option value=\"Succeeded\"",
+      "<option value=\"Unknown\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

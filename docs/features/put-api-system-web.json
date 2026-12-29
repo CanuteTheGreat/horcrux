@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "PUT /api/system/web",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/system/web",
+  "web": {
+    "pages/system/web_listeners.rs#WebListenersPage": [
+      "create_signal(false)"
+    ]
+  }
+}

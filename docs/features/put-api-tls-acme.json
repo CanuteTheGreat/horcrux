@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "PUT /api/tls/acme",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/system\" }",
+  "route": "PUT /api/tls/acme",
+  "web": {
+    "pages/auth/certificates.rs#save_acme_config": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

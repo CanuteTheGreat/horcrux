@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/observability/export/metrics",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/observability/export/metrics",
+  "web": {
+    "pages/monitoring/observability.rs#ObservabilityPage": []
+  }
+}

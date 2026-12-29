@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas ad-user-groups": {
+      "args": {
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show user's AD groups"
+    }
+  },
+  "feature": "horcrux nas ad-user-groups",
+  "open": "P2",
+  "web": {}
+}

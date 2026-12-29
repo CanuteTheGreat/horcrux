@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/gaming/settings",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/vms/gaming/settings",
+  "web": {}
+}

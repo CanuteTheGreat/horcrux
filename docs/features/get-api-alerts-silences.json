@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/alerts/silences",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/alerts/silences",
+  "web": {
+    "pages/monitoring/alert_center.rs#get_alert_silences": [
+      "<option value=\"10080\"",
+      "<option value=\"1440\"",
+      "<option value=\"15\"",
+      "<option value=\"240\"",
+      "<option value=\"60\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

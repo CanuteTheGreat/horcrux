@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ldap-sync": {
+      "args": {},
+      "leaf": true,
+      "text": "Sync users from LDAP"
+    }
+  },
+  "feature": "horcrux nas ldap-sync",
+  "open": "P2",
+  "web": {}
+}

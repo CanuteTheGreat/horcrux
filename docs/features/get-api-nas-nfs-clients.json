@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux nas nfs-clients": {
+      "args": {},
+      "leaf": true,
+      "text": "List NFS clients"
+    }
+  },
+  "feature": "GET /api/nas/nfs/clients",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/nfs/clients",
+  "web": {}
+}

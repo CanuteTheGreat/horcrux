@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/system/web",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "DELETE /api/system/web",
+  "web": {}
+}

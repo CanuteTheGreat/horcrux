@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux svcvm check-config": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check a svcvm.toml (default /etc/horcrux/occlumency/svcvm.toml) without touching anything"
+    }
+  },
+  "feature": "horcrux svcvm check-config",
+  "open": "P2",
+  "web": {}
+}

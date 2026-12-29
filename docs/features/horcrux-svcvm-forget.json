@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux svcvm forget": {
+      "args": {
+        "key": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Forget everything about a device (approval, denial, storage grant): it asks again next time"
+    }
+  },
+  "feature": "horcrux svcvm forget",
+  "open": "P2",
+  "web": {}
+}

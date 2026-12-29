@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/monitoring/history/:metric",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/monitoring/history/:metric",
+  "web": {
+    "components/vm_usage.rs#get_metric_history": []
+  }
+}

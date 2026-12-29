@@ -1,0 +1,49 @@
+{
+  "commands": {
+    "horcrux backup restore": {
+      "args": {
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Overwrite a different existing guest",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Backup ID",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "Name of the restored guest",
+          "values": []
+        },
+        "start": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start the guest after restoring",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Target VM/container ID (default: the original)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Restore a backup (to the original guest, or a new id)"
+    }
+  },
+  "feature": "POST /api/backups/:id/restore",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/backups/:id/restore",
+  "web": {}
+}

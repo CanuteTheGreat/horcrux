@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux replication status": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show replication status"
+    }
+  },
+  "feature": "GET /api/replication/jobs/:id/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/replication/jobs/:id/status",
+  "web": {}
+}

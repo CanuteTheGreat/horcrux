@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux domain template update": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "source_path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a new version; every domain uses it from its next start"
+    }
+  },
+  "feature": "POST /api/domains/templates/:name/update",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/domains/templates/:name/update",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

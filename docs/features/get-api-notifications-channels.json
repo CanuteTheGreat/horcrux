@@ -1,0 +1,41 @@
+{
+  "commands": {},
+  "feature": "GET /api/notifications/channels",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/notifications/channels",
+  "web": {
+    "pages/monitoring/alert_center.rs#get_notification_channels": [
+      "<option value=\"10080\"",
+      "<option value=\"1440\"",
+      "<option value=\"15\"",
+      "<option value=\"240\"",
+      "<option value=\"60\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/monitoring/notifications.rs#get_notification_channels": [
+      "<option value=\"PATCH\"",
+      "<option value=\"POST\"",
+      "<option value=\"PUT\"",
+      "<option value=\"critical\"",
+      "<option value=\"discord\"",
+      "<option value=\"email\"",
+      "<option value=\"error\"",
+      "<option value=\"info\"",
+      "<option value=\"pagerduty\"",
+      "<option value=\"slack\"",
+      "<option value=\"teams\"",
+      "<option value=\"warning\"",
+      "<option value=\"webhook\"",
+      "create_signal(587)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

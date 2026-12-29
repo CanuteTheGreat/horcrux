@@ -1,0 +1,39 @@
+{
+  "commands": {},
+  "feature": "GET /api/images",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers\" }",
+  "route": "GET /api/images",
+  "web": {
+    "pages/container_images.rs#get_images": [
+      "create_signal(true)"
+    ],
+    "pages/vm_import_ovf.rs#VmImportOvfPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/create_ct.rs#get_images": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#get_images": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

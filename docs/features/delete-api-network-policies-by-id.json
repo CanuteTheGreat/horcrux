@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/network-policies/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/network-policies/:id",
+  "web": {
+    "ui2/pages/network/netapi.rs#delete_policy": []
+  }
+}

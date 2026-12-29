@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/directory/ad/groups",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/directory/ad/groups",
+  "web": {}
+}

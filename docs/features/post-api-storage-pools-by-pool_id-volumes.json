@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux storage create-volume": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Volume name",
+          "values": []
+        },
+        "pool_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Pool ID",
+          "values": []
+        },
+        "size": {
+          "defaults": [],
+          "required": true,
+          "text": "Size in GB",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a volume in a pool"
+    }
+  },
+  "feature": "POST /api/storage/pools/:pool_id/volumes",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage/:pool_id\" }",
+  "route": "POST /api/storage/pools/:pool_id/volumes",
+  "web": {}
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux policy check": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Validate a policy file against the current domains. Changes nothing"
+    }
+  },
+  "feature": "horcrux policy check",
+  "open": "P2",
+  "web": {}
+}

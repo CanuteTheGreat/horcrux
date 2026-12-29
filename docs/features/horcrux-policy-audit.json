@@ -1,0 +1,29 @@
+{
+  "commands": {
+    "horcrux policy audit": {
+      "args": {
+        "count": {
+          "defaults": [
+            "50"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "verify": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Check the hash chain instead of listing",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The decision log"
+    }
+  },
+  "feature": "horcrux policy audit",
+  "open": "P2",
+  "web": {}
+}

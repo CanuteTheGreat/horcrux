@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/containers/:id/saved-state",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/containers/:id\" }",
+  "route": "DELETE /api/containers/:id/saved-state",
+  "web": {}
+}

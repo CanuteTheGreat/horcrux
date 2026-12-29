@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/system/packages/bulk-install",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/system/packages/bulk-install",
+  "web": {
+    "ui2/pages/backups/updates.rs#bulk_install_packages": [
+      "<option value=\"all\"",
+      "<option value=\"available\"",
+      "<option value=\"installed\"",
+      "<option value=\"upgradeable\"",
+      "create_rw_signal(\"all\")",
+      "create_rw_signal(\"updates\")",
+      "create_rw_signal(false)"
+    ]
+  }
+}

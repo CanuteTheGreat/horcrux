@@ -1,0 +1,97 @@
+{
+  "commands": {
+    "horcrux backup create": {
+      "args": {
+        "compression": {
+          "defaults": [
+            "zstd"
+          ],
+          "required": false,
+          "text": "Compression type (none, lzo, gzip, zstd)",
+          "values": []
+        },
+        "mode": {
+          "defaults": [
+            "snapshot"
+          ],
+          "required": false,
+          "text": "Backup mode (snapshot, suspend, stop)",
+          "values": []
+        },
+        "notes": {
+          "defaults": [],
+          "required": false,
+          "text": "Notes",
+          "values": []
+        },
+        "protected": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Protect the backup from pruning/deletion",
+          "values": []
+        },
+        "storage": {
+          "defaults": [
+            "local"
+          ],
+          "required": false,
+          "text": "Storage: \"local\", a storage pool id, or an absolute directory",
+          "values": []
+        },
+        "target_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM or container ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Back up a VM or container now"
+    },
+    "horcrux datastore backup": {
+      "args": {
+        "guest": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "mode": {
+          "defaults": [
+            "snapshot"
+          ],
+          "required": false,
+          "text": null,
+          "values": [
+            "snapshot",
+            "stop",
+            "suspend"
+          ]
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "protected": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Back up a guest using this datastore's settings"
+    }
+  },
+  "feature": "POST /api/backups",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmBackup, path: \"/vms\" }",
+  "route": "POST /api/backups",
+  "web": {}
+}

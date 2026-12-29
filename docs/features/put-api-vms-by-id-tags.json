@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/:id/tags",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/tags",
+  "web": {}
+}

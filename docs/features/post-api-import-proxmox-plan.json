@@ -1,0 +1,217 @@
+{
+  "commands": {
+    "horcrux import proxmox list": {
+      "args": {
+        "adopt": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt in place: the Proxmox root file system on this host's ZFS pool (mounted read only); its volumes become ZFS clones, nothing is copied",
+          "values": []
+        },
+        "allow-no-snapshot": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Adopt without a snapshot: rename the Proxmox datasets into place (the guests then write Proxmox's data; booting Proxmox again is no rollback)",
+          "values": []
+        },
+        "bridge": {
+          "defaults": [],
+          "required": false,
+          "text": "Proxmox bridge -> Horcrux bridge: PVE=HX (repeat)",
+          "values": []
+        },
+        "dir": {
+          "defaults": [],
+          "required": false,
+          "text": "Directory with the guest configs (qemu-server/, lxc/ or a copy of /etc/pve) and the volumes",
+          "values": []
+        },
+        "identity": {
+          "defaults": [],
+          "required": false,
+          "text": "SSH key file on the Horcrux node",
+          "values": []
+        },
+        "io-device": {
+          "defaults": [],
+          "required": false,
+          "text": "Source block device of a container io limit: MAJ:MIN=/dev/... (repeat)",
+          "values": []
+        },
+        "node": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: the Proxmox node (default: the root's hostname or the only node)",
+          "values": []
+        },
+        "showcmd": {
+          "defaults": [],
+          "required": false,
+          "text": "Saved `qm showcmd` output (file or directory) for the QEMU diff",
+          "values": []
+        },
+        "snapshot": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: the snapshot the volumes are cloned from (name after @)",
+          "values": []
+        },
+        "ssh": {
+          "defaults": [],
+          "required": false,
+          "text": "A Proxmox node over SSH ([user@]host), read only",
+          "values": []
+        },
+        "ssh-port": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "storage-map": {
+          "defaults": [],
+          "required": false,
+          "text": "Where a Proxmox storage's volumes are now: STORAGE=zfs:DATASET or STORAGE=dir:PATH (repeat)",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: dataset the clones go under (same pool)",
+          "values": []
+        },
+        "vzdump": {
+          "defaults": [],
+          "required": false,
+          "text": "A container vzdump archive",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List guests without importing"
+    },
+    "horcrux import proxmox plan": {
+      "args": {
+        "adopt": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt in place: the Proxmox root file system on this host's ZFS pool (mounted read only); its volumes become ZFS clones, nothing is copied",
+          "values": []
+        },
+        "allow-no-snapshot": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Adopt without a snapshot: rename the Proxmox datasets into place (the guests then write Proxmox's data; booting Proxmox again is no rollback)",
+          "values": []
+        },
+        "bridge": {
+          "defaults": [],
+          "required": false,
+          "text": "Proxmox bridge -> Horcrux bridge: PVE=HX (repeat)",
+          "values": []
+        },
+        "details": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Print every row and the QEMU diff",
+          "values": []
+        },
+        "dir": {
+          "defaults": [],
+          "required": false,
+          "text": "Directory with the guest configs (qemu-server/, lxc/ or a copy of /etc/pve) and the volumes",
+          "values": []
+        },
+        "guest": {
+          "defaults": [],
+          "required": false,
+          "text": "Only these Proxmox ids (repeat; default every guest)",
+          "values": []
+        },
+        "identity": {
+          "defaults": [],
+          "required": false,
+          "text": "SSH key file on the Horcrux node",
+          "values": []
+        },
+        "io-device": {
+          "defaults": [],
+          "required": false,
+          "text": "Source block device of a container io limit: MAJ:MIN=/dev/... (repeat)",
+          "values": []
+        },
+        "node": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: the Proxmox node (default: the root's hostname or the only node)",
+          "values": []
+        },
+        "showcmd": {
+          "defaults": [],
+          "required": false,
+          "text": "Saved `qm showcmd` output (file or directory) for the QEMU diff",
+          "values": []
+        },
+        "snapshot": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: the snapshot the volumes are cloned from (name after @)",
+          "values": []
+        },
+        "ssh": {
+          "defaults": [],
+          "required": false,
+          "text": "A Proxmox node over SSH ([user@]host), read only",
+          "values": []
+        },
+        "ssh-port": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "storage-map": {
+          "defaults": [],
+          "required": false,
+          "text": "Where a Proxmox storage's volumes are now: STORAGE=zfs:DATASET or STORAGE=dir:PATH (repeat)",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Adopt: dataset the clones go under (same pool)",
+          "values": []
+        },
+        "vzdump": {
+          "defaults": [],
+          "required": false,
+          "text": "A container vzdump archive",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "What each guest becomes, every setting carried / changed / not carried, the QEMU command-line diff (read only)"
+    }
+  },
+  "feature": "POST /api/import/proxmox/plan",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/import/proxmox/plan",
+  "web": {
+    "pages/vm_import_proxmox.rs#plan": [
+      "<option value=\"\"",
+      "<option value=\"adopt\"",
+      "<option value=\"dir\"",
+      "<option value=\"ssh\"",
+      "<option value=\"vzdump\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

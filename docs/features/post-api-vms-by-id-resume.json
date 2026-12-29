@@ -1,0 +1,38 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/:id/resume",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/resume",
+  "web": {
+    "components/vm_power.rs#resume_vm": [],
+    "pages/vm_list.rs#resume_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/console.rs#resume_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#resume_vm": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

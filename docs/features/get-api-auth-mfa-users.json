@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/mfa/users",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/access\" }",
+  "route": "GET /api/auth/mfa/users",
+  "web": {
+    "pages/auth/mfa.rs#get_users_mfa_status": []
+  }
+}

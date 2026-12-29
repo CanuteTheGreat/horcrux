@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/mfa/webauthn/register",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "POST /api/auth/mfa/webauthn/register",
+  "web": {
+    "pages/auth/mfa.rs#register_webauthn_credential": []
+  }
+}

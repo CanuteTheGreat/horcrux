@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/mfa/totp/setup",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "POST /api/auth/mfa/totp/setup",
+  "web": {
+    "pages/auth/mfa.rs#initiate_totp_setup": []
+  }
+}

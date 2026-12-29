@@ -1,0 +1,81 @@
+{
+  "commands": {
+    "horcrux import libvirt run": {
+      "args": {
+        "accept-new-tpm": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Accept losing keys in the original TPM",
+          "values": []
+        },
+        "bridge": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "no-wait": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Copy a stopped domain"
+    },
+    "horcrux import libvirt status": {
+      "args": {
+        "job": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show an import job"
+    }
+  },
+  "feature": "POST /api/vms/import/libvirt/status",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/libvirt/status",
+  "web": {
+    "pages/vm_import_libvirt.rs#import_status": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

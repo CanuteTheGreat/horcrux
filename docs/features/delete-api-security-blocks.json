@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/security/blocks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/security/blocks",
+  "web": {
+    "pages/security_activity.rs#unblock_client": [
+      "<option value=\"\""
+    ]
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "POST /api/network/dhcp/:id/static-leases",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/network/dhcp/:id/static-leases",
+  "web": {
+    "ui2/pages/network/dhcp.rs#add_dhcp_static_lease": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

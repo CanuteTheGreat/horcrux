@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas job-delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a scheduled job"
+    }
+  },
+  "feature": "horcrux nas job-delete",
+  "open": "P2",
+  "web": {}
+}

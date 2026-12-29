@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/install",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/install",
+  "web": {
+    "pages/kubernetes/helm/charts.rs#install_helm_chart": [
+      "<option value=\"\"",
+      "<option value=\"bitnami\"",
+      "<option value=\"ingress-nginx\"",
+      "<option value=\"stable\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

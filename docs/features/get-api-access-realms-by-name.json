@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/access/realms/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/access/realms\" }",
+  "route": "GET /api/access/realms/:name",
+  "web": {}
+}

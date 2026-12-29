@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/system/boot-environments/snapshot",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/system/boot-environments/snapshot",
+  "web": {}
+}

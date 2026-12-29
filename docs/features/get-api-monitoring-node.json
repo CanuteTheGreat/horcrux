@@ -1,0 +1,29 @@
+{
+  "commands": {
+    "horcrux monitor node": {
+      "args": {},
+      "leaf": true,
+      "text": "Show node metrics"
+    },
+    "horcrux monitor watch": {
+      "args": {
+        "interval": {
+          "defaults": [
+            "2"
+          ],
+          "required": false,
+          "text": "Refresh interval in seconds",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Watch metrics in real-time"
+    }
+  },
+  "feature": "GET /api/monitoring/node",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/monitoring/node",
+  "web": {
+    "pages/dashboard/basic_dashboard.rs#get_node_metrics": []
+  }
+}

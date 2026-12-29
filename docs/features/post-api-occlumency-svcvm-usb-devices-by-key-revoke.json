@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/svcvm/usb/devices/:key/revoke",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/svcvm/usb/devices/:key/revoke",
+  "web": {}
+}

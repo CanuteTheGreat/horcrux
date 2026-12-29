@@ -1,0 +1,52 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/vms/:id/firewall/rules/:rule_id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "DELETE /api/vms/:id/firewall/rules/:rule_id",
+  "web": {
+    "pages/vm_hardware.rs#delete_vm_firewall": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/firewall.rs#delete_vm_firewall": [
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"any\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"out\"",
+      "<option value=\"tcp\"",
+      "<option value=\"udp\""
+    ]
+  }
+}

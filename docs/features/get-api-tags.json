@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/tags",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/tags",
+  "web": {
+    "pages/resources.rs#list_inventory_tags": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"container\"",
+      "<option value=\"pool\"",
+      "<option value=\"running\"",
+      "<option value=\"stopped\"",
+      "<option value=\"storage\"",
+      "<option value=\"vm\""
+    ]
+  }
+}

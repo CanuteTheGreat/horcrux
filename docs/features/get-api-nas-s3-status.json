@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux nas s3-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show S3 gateway status"
+    }
+  },
+  "feature": "GET /api/nas/s3/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/s3/status",
+  "web": {}
+}

@@ -1,0 +1,45 @@
+{
+  "commands": {
+    "horcrux config merge": {
+      "args": {
+        "dry-run": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Show what would change (diff + report), write nothing",
+          "values": []
+        },
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Machine-readable report",
+          "values": []
+        },
+        "revert": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Restore the backup the last merge took",
+          "values": []
+        },
+        "status": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Show the report of the last merge",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Merge the shipped default /etc/horcrux/config.toml into the live file (keeps your values, backs up first)"
+    }
+  },
+  "feature": "horcrux config merge",
+  "open": "P2",
+  "web": {}
+}

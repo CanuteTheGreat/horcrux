@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/network/bonds/:name",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/network/bonds/:name",
+  "web": {
+    "ui2/pages/network/bridges.rs#delete_bond": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

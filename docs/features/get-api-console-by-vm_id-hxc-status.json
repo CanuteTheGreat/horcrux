@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "GET /api/console/:vm_id/hxc/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "GET /api/console/:vm_id/hxc/status",
+  "web": {
+    "pages/console.rs#VmConsole": [
+      "<option value=\"\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"serial\"",
+      "<option value=\"spice\"",
+      "<option value=\"type\"",
+      "<option value=\"vnc\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/console.rs#VmConsolePage": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

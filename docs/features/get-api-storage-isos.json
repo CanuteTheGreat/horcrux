@@ -1,0 +1,43 @@
+{
+  "commands": {
+    "horcrux inspect isos": {
+      "args": {},
+      "leaf": true,
+      "text": "List installation ISOs"
+    }
+  },
+  "feature": "GET /api/storage/isos",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/storage/isos",
+  "web": {
+    "components/iso_add.rs#list_isos": [
+      "create_signal(false)"
+    ],
+    "pages/iso_library.rs#list_isos": [],
+    "ui2/pages/console/gaming.rs#GamingVmPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/storage/common.rs#StorageHead": [],
+    "ui2/pages/storage/isos.rs#list_isos": [
+      "create_rw_signal(\"url\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/storage/pools.rs#Contents": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

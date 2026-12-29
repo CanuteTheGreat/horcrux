@@ -1,0 +1,67 @@
+{
+  "commands": {
+    "horcrux role migrate start": {
+      "args": {
+        "accept-network-loss": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "A claimed NIC leaves the host itself without network (the net service VM serves the domains only): say so, or NICs are not claimed",
+          "values": []
+        },
+        "claim": {
+          "defaults": [
+            "net,usb,audio"
+          ],
+          "required": false,
+          "text": "Device classes to claim (net, usb, audio)",
+          "values": []
+        },
+        "confirm-within": {
+          "defaults": [
+            "300"
+          ],
+          "required": false,
+          "text": "Seconds you have to confirm from the new path (at least 60)",
+          "values": []
+        },
+        "host-owned": {
+          "defaults": [],
+          "required": false,
+          "text": "PCI address that stays with the host (repeatable); stated in the dry run",
+          "values": []
+        },
+        "keep-server": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep this guest an ordinary server workload (not adopted)",
+          "values": []
+        },
+        "label": {
+          "defaults": [],
+          "required": false,
+          "text": "guest=class, class is work, personal, vault or untrusted. A guest without one becomes untrusted (red)",
+          "values": []
+        },
+        "move-card": {
+          "defaults": [],
+          "required": false,
+          "text": "Also hand this network card (PCI address, e.g. 0000:00:19.0) to the network VM. Rehearsed first; you must confirm from the new path (`horcrux-handover confirm`) or the card goes back by itself, also after a power cut. Needs the network VM image installed",
+          "values": []
+        },
+        "vlan": {
+          "defaults": [],
+          "required": false,
+          "text": "The card's network is a tagged VLAN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Adopt the guests of this installed machine as domains (labels: --label guest=class; default untrusted). Needs a GO from `check`. Never reboots, never stops a guest"
+    }
+  },
+  "feature": "horcrux role migrate start",
+  "open": "P2",
+  "web": {}
+}

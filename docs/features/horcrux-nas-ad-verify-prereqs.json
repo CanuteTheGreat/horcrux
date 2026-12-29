@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas ad-verify-prereqs": {
+      "args": {
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": "AD domain",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Verify AD join prerequisites"
+    }
+  },
+  "feature": "horcrux nas ad-verify-prereqs",
+  "open": "P2",
+  "web": {}
+}

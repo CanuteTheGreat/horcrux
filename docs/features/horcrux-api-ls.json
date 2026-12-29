@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux api ls": {
+      "args": {
+        "path": {
+          "defaults": [
+            "/api"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List documented API paths under a prefix"
+    }
+  },
+  "feature": "horcrux api ls",
+  "open": "P2",
+  "web": {}
+}

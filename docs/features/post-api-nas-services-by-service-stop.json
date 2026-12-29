@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas service-stop": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Service name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop a NAS service"
+    }
+  },
+  "feature": "POST /api/nas/services/:service/stop",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/services/:service/stop",
+  "web": {}
+}

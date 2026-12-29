@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "PUT /api/network/management",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/network/management",
+  "web": {
+    "pages/mgmt_link.rs#set_mgmt_link": [
+      "<option value=\"dhcp\"",
+      "<option value=\"fast\"",
+      "<option value=\"slow\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/network/netapi.rs#mgmt_save": []
+  }
+}

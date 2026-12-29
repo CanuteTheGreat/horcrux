@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux svcvm audio list": {
+      "args": {},
+      "leaf": true,
+      "text": "every domain with its effective rule"
+    }
+  },
+  "feature": "horcrux svcvm audio list",
+  "open": "P2",
+  "web": {}
+}

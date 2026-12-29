@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/notifications/matchers/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/notifications/matchers/:id",
+  "web": {}
+}

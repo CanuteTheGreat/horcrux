@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/cluster/nodes/:name/caps",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "PUT /api/cluster/nodes/:name/caps",
+  "web": {}
+}

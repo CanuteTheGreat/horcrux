@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/os-types",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/os-types\" }",
+  "route": "GET /api/vms/os-types",
+  "web": {
+    "pages/vm_create.rs#get_os_types": [
+      "<option value=\"aarch64\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"x86_64\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

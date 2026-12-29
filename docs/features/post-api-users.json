@@ -1,0 +1,47 @@
+{
+  "commands": {
+    "horcrux user create": {
+      "args": {
+        "password": {
+          "defaults": [],
+          "required": true,
+          "text": "Password",
+          "values": []
+        },
+        "role": {
+          "defaults": [
+            "user"
+          ],
+          "required": false,
+          "text": "Role granted on / (e.g. Administrator, Auditor, VMAdmin); \"user\" grants nothing (use `grant` for narrower paths)",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a user"
+    }
+  },
+  "feature": "POST /api/users",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/users\" }",
+  "route": "POST /api/users",
+  "web": {
+    "pages/auth/users.rs#create_user": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

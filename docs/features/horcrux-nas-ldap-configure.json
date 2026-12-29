@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux nas ldap-configure": {
+      "args": {
+        "base-dn": {
+          "defaults": [],
+          "required": true,
+          "text": "Base DN (e.g., dc=example,dc=com)",
+          "values": []
+        },
+        "bind-dn": {
+          "defaults": [],
+          "required": false,
+          "text": "Bind DN for authentication",
+          "values": []
+        },
+        "bind-password": {
+          "defaults": [],
+          "required": false,
+          "text": "Bind password",
+          "values": []
+        },
+        "uri": {
+          "defaults": [],
+          "required": true,
+          "text": "LDAP server URI (e.g., ldap://ldap.example.com)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Configure LDAP directory server"
+    }
+  },
+  "feature": "horcrux nas ldap-configure",
+  "open": "P2",
+  "web": {}
+}

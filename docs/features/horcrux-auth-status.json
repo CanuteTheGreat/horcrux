@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux auth status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show current authentication status"
+    }
+  },
+  "feature": "horcrux auth status",
+  "open": "P2",
+  "web": {}
+}

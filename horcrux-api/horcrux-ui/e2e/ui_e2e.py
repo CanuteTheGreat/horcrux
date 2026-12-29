@@ -1418,7 +1418,8 @@ def ovf_import_checks(page):
             _req("DELETE", f"/api/vms/{v['id']}", tok)
 
     page.goto(f"{BASE}/vms")
-    page.get_by_role("link", name="Import OVF / OVA").click()
+    page.get_by_role("link", name="Import", exact=True).click()
+    page.get_by_role("link", name="OVA / OVF").click()
     page.wait_for_url(f"{BASE}/vms/import-ovf")
     page.fill("#ovf-source", url)
     page.locator("#ovf-preview").click()
@@ -1522,9 +1523,11 @@ def esxi_import_checks(page):
             _req("DELETE", f"/api/vms/{v['id']}", tok)
 
     page.goto(f"{BASE}/vms")
-    page.get_by_role("link", name="Import from ESXi").click()
+    page.get_by_role("link", name="Import", exact=True).click()
+    page.get_by_role("link", name="VMware ESXi").click()
     page.wait_for_url(f"{BASE}/vms/import-esxi")
     page.fill("#esxi-host", f"{mirror}:{srv.server_address[1]}")
+    page.uncheck("#esxi-verify")  # local self-signed stand-in
     page.fill("#esxi-pass", "wrong")
     page.locator("#esxi-list").click()
     expect(page.locator("#esxi-error")).to_contain_text("refused the user name / password", timeout=30000)

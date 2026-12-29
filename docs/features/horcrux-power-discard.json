@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux power discard": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "kind": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a guest's saved state (it then starts normally)"
+    }
+  },
+  "feature": "horcrux power discard",
+  "open": "P2",
+  "web": {}
+}

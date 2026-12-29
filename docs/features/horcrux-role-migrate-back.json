@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux role migrate back": {
+      "args": {},
+      "leaf": true,
+      "text": "The way back: guests become ordinary guests again, changes made since are kept"
+    }
+  },
+  "feature": "horcrux role migrate back",
+  "open": "P2",
+  "web": {}
+}

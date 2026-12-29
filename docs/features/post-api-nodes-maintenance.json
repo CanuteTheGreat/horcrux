@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nodes/maintenance",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/nodes/maintenance",
+  "web": {}
+}

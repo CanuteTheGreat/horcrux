@@ -1,0 +1,63 @@
+{
+  "commands": {
+    "horcrux import hyperv list": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Inspect the disk or export on this node"
+    },
+    "horcrux import hyperv plan": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check format and size without replacing a disk"
+    },
+    "horcrux import image list": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Inspect the disk or export on this node"
+    },
+    "horcrux import image plan": {
+      "args": {
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check format and size without replacing a disk"
+    }
+  },
+  "feature": "POST /api/vms/import/image/preview",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/image/preview",
+  "web": {
+    "pages/import.rs#ImportPage": [
+      "<option value=\"hyperv\"",
+      "<option value=\"image\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

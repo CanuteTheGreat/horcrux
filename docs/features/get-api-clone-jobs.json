@@ -1,0 +1,22 @@
+{
+  "commands": {
+    "horcrux clone list": {
+      "args": {},
+      "leaf": true,
+      "text": "List clone jobs"
+    }
+  },
+  "feature": "GET /api/clone-jobs",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/clone-jobs",
+  "web": {
+    "pages/clone_list.rs#get_clone_jobs": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/globals.rs#get_clone_jobs": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

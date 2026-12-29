@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "PUT /api/monitoring/dashboards/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "PUT /api/monitoring/dashboards/:id",
+  "web": {
+    "pages/monitoring/dashboards.rs#update": [
+      "<option value=\"1\"",
+      "<option value=\"2\"",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/nas/webdav/config",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "PUT /api/nas/webdav/config",
+  "web": {}
+}

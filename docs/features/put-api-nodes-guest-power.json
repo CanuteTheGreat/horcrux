@@ -1,0 +1,88 @@
+{
+  "commands": {
+    "horcrux power node-default": {
+      "args": {
+        "delay": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "dir": {
+          "defaults": [],
+          "required": false,
+          "text": "Directory for saved states (\"\" = default)",
+          "values": []
+        },
+        "encryption": {
+          "defaults": [],
+          "required": false,
+          "text": "Where saved memory may go: require (encrypted storage only) | allow_unencrypted",
+          "values": []
+        },
+        "fallback": {
+          "defaults": [],
+          "required": false,
+          "text": "When state cannot be saved: shutdown | poweroff",
+          "values": []
+        },
+        "guest-hibernate": {
+          "defaults": [],
+          "required": false,
+          "text": "Passthrough VMs hibernate themselves at host shutdown: true | false",
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "hibernate-timeout": {
+          "defaults": [],
+          "required": false,
+          "text": "Seconds a guest may take to hibernate before the fallback applies",
+          "values": []
+        },
+        "start": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "stop": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Set the node default actions"
+    }
+  },
+  "feature": "PUT /api/nodes/guest-power",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/nodes/guest-power",
+  "web": {
+    "pages/power.rs#put_node_power": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"allow_unencrypted\"",
+      "<option value=\"always\"",
+      "<option value=\"always\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"nothing\"",
+      "<option value=\"nothing\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"require\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"save\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\""
+    ]
+  }
+}

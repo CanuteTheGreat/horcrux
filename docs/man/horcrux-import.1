@@ -1,0 +1,22 @@
+.TH HORCRUX-IMPORT 1
+.SH NAME
+horcrux-import \- preview and import guests or replace a stopped VM's first disk
+.SH SYNOPSIS
+.B horcrux
+[--output json]
+.B import
+.I source action
+[options]
+.SH DESCRIPTION
+Sources are proxmox, ova (including OVF), esxi, libvirt, hyperv and image.
+Use list to find candidates, plan to preview and run to import.
+For Proxmox and libvirt, status accepts a job ID. For synchronous imports,
+status reads the target VM by ID.
+.SH SAFETY
+ESXi prompts for a password unless --password-file is supplied.
+The image and hyperv commands require --id and --replace-disk for run.
+Only the first disk is replaced. Hyper-V hardware settings must be configured manually.
+Use cleanup with the target ID to preview old Proxmox, OVA or libvirt files.
+Only --confirm authorizes removal.
+.SH EXIT STATUS
+0 for success, 1 for an operation failure, 2 for command syntax errors.

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux container resize": {
+      "args": {
+        "disk_gb": {
+          "defaults": [],
+          "required": true,
+          "text": "New size in GB",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Grow an LXC container's root disk (`pct resize`)"
+    }
+  },
+  "feature": "POST /api/containers/:id/resize",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/resize",
+  "web": {}
+}

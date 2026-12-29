@@ -1,0 +1,46 @@
+{
+  "commands": {
+    "horcrux datastore create": {
+      "args": {
+        "comment": {
+          "defaults": [
+            ""
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "compression": {
+          "defaults": [
+            "dedup"
+          ],
+          "required": false,
+          "text": null,
+          "values": [
+            "dedup",
+            "zstd",
+            "gzip",
+            "none"
+          ]
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a private directory under an existing trusted parent"
+    }
+  },
+  "feature": "horcrux datastore create",
+  "open": "P2",
+  "web": {}
+}

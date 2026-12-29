@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/storage/content-types",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/storage/content-types",
+  "web": {
+    "pages/storage_content.rs#get_content_types": [
+      "create_signal(false)"
+    ],
+    "ui2/pages/storage/pools.rs#get_content_types": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/role/migrate",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/role/migrate",
+  "web": {
+    "pages/system/role_migrate.rs#RoleMigratePage": [
+      "<option value=\"personal\"",
+      "<option value=\"server\"",
+      "<option value=\"untrusted\"",
+      "<option value=\"vault\"",
+      "<option value=\"work\"",
+      "create_signal(false)"
+    ]
+  }
+}

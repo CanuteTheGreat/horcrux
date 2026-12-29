@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/ha/groups",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/ha/groups",
+  "web": {
+    "pages/ha/dashboard.rs#get_ha_groups": [
+      "create_signal(false)"
+    ],
+    "pages/ha/ha_groups.rs#get_ha_groups": [
+      "create_signal(1)",
+      "create_signal(1)",
+      "create_signal(100)",
+      "create_signal(3)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

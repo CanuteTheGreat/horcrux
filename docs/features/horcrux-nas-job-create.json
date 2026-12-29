@@ -1,0 +1,55 @@
+{
+  "commands": {
+    "horcrux nas job-create": {
+      "args": {
+        "dataset": {
+          "defaults": [],
+          "required": false,
+          "text": "Dataset path (for snapshot/retention jobs)",
+          "values": []
+        },
+        "job-type": {
+          "defaults": [],
+          "required": true,
+          "text": "Job type (snapshot, retention, replication, scrub, health_check, quota_check, smart_check)",
+          "values": []
+        },
+        "keep-count": {
+          "defaults": [],
+          "required": false,
+          "text": "Number of snapshots to keep (for retention jobs)",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Job name",
+          "values": []
+        },
+        "pool": {
+          "defaults": [],
+          "required": false,
+          "text": "Pool name (for scrub jobs)",
+          "values": []
+        },
+        "schedule": {
+          "defaults": [],
+          "required": true,
+          "text": "Cron schedule expression",
+          "values": []
+        },
+        "task-id": {
+          "defaults": [],
+          "required": false,
+          "text": "Task ID (for replication jobs)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a scheduled job"
+    }
+  },
+  "feature": "horcrux nas job-create",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "POST /api/cni/attach",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/cni/attach",
+  "web": {
+    "ui2/pages/network/cni.rs#attach": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"bridge\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"macvlan\"",
+      "create_rw_signal(\"networks\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

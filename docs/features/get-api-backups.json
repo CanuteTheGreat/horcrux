@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux backup list": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Only backups of this VM/container",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List backups"
+    }
+  },
+  "feature": "GET /api/backups",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/backups",
+  "web": {}
+}

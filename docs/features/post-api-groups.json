@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "POST /api/groups",
+  "open": "P2",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/groups\" }",
+  "route": "POST /api/groups",
+  "web": {
+    "pages/auth/access.rs#create_group": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux api set": {
+      "args": {
+        "data": {
+          "defaults": [
+            "{}"
+          ],
+          "required": false,
+          "text": "JSON body, or - to read from stdin",
+          "values": []
+        },
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "PUT a JSON document"
+    }
+  },
+  "feature": "horcrux api set",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux completions": {
+      "args": {
+        "shell": {
+          "defaults": [],
+          "required": true,
+          "text": "Shell type",
+          "values": [
+            "bash",
+            "elvish",
+            "fish",
+            "powershell",
+            "zsh"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "Generate shell completions"
+    }
+  },
+  "feature": "horcrux completions",
+  "open": "P2",
+  "web": {}
+}

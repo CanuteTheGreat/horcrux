@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/cluster/moves",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/moves",
+  "web": {
+    "pages/ha/maintenance.rs#list_moves": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

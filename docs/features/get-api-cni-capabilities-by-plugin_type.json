@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/cni/capabilities/:plugin_type",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/cni/capabilities/:plugin_type",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/console/recordings/sweep",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/console/recordings/sweep",
+  "web": {}
+}

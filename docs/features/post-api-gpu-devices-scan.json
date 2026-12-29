@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/gpu/devices/scan",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/gpu/devices/scan",
+  "web": {}
+}

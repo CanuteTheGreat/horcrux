@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/volumes",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "POST /api/volumes",
+  "web": {
+    "pages/container_volumes.rs#create_volume": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#create_volume": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

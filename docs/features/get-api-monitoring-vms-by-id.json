@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux monitor vm": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": "VM ID (optional, shows all if not specified)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show VM metrics"
+    }
+  },
+  "feature": "GET /api/monitoring/vms/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/monitoring/vms/:id",
+  "web": {}
+}

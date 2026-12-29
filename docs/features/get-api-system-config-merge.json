@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/config-merge",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/config-merge",
+  "web": {
+    "pages/system/config_merge.rs#ConfigMergeCard": []
+  }
+}

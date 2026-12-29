@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/verify",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/auth/verify",
+  "web": {}
+}

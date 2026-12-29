@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/san/settings",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "PUT /api/san/settings",
+  "web": {}
+}

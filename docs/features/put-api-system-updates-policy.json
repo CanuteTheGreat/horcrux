@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "PUT /api/system/updates/policy",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/system/updates/policy",
+  "web": {
+    "ui2/pages/settings/update_policy.rs#UpdatePolicyPage": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

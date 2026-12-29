@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux power resume": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "kind": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Resume a guest from its saved state"
+    }
+  },
+  "feature": "horcrux power resume",
+  "open": "P2",
+  "web": {}
+}

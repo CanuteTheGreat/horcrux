@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux role migrate resume": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Continue after a power cut or a stopped run"
+    }
+  },
+  "feature": "horcrux role migrate resume",
+  "open": "P2",
+  "web": {}
+}

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux domain stop": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop a domain (a disposable one is deleted with everything it had)"
+    }
+  },
+  "feature": "POST /api/domains/:id/stop",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/domains/:id/stop",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

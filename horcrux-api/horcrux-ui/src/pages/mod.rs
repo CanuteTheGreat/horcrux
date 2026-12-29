@@ -24,6 +24,7 @@ mod gaming_wizard;
 mod gpu;
 pub mod ha;
 mod host_bridges;
+mod import;
 mod infra_map;
 mod iso_library;
 pub mod kubernetes;
@@ -101,6 +102,8 @@ pub use vm_firewall::VmFirewallPage;
 pub use vm_hardware::VmHardwarePage;
 pub use vm_import_esxi::VmImportEsxiPage;
 pub use vm_import_libvirt::{ImportCleanup, UnmanagedLibvirtBanner, VmImportLibvirtPage};
+
+pub use import::ImportPage;
 pub use vm_import_ovf::VmImportOvfPage;
 pub use vm_import_proxmox::VmImportProxmoxPage;
 pub use vm_incus::VmIncusPage;

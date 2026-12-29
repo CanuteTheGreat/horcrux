@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux netvm run": {
+      "args": {
+        "config": {
+          "defaults": [
+            "/etc/horcrux/occlumency/netvm.toml"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The supervisor itself (what the OpenRC script and the systemd unit run). Exits 0 at once on a host with no netvm.toml"
+    }
+  },
+  "feature": "horcrux netvm run",
+  "open": "P2",
+  "web": {}
+}

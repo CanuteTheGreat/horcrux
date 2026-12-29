@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux svcvm audio set": {
+      "args": {
+        "capture": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "play": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "true",
+            "false"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "Allow or mute playback of a domain. Capture (microphone) cannot be switched on in this version"
+    }
+  },
+  "feature": "horcrux svcvm audio set",
+  "open": "P2",
+  "web": {}
+}

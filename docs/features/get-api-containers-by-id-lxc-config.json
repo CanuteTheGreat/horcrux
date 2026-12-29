@@ -1,0 +1,90 @@
+{
+  "commands": {
+    "horcrux container config": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show an LXC container's settings and generated config (`pct config`)"
+    },
+    "horcrux container set": {
+      "args": {
+        "cpu-limit": {
+          "defaults": [],
+          "required": false,
+          "text": "CPU cap in cores (e.g. 0.5)",
+          "values": []
+        },
+        "cpus": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "features": {
+          "defaults": [],
+          "required": false,
+          "text": "nesting=1,keyctl=1,fuse=1",
+          "values": []
+        },
+        "hostname": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "memory": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "mp": {
+          "defaults": [],
+          "required": false,
+          "text": "Replace the mount points: repeat --mp mp=/srv,source=/host/dir[,ro=1]",
+          "values": []
+        },
+        "net": {
+          "defaults": [],
+          "required": false,
+          "text": "Replace the NICs: repeat --net name=eth0,bridge=vmbr0,tag=20,ip=dhcp",
+          "values": []
+        },
+        "onboot": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "swap": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change an LXC container's settings (`pct set`)"
+    }
+  },
+  "feature": "GET /api/containers/:id/lxc/config",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers/:id\" }",
+  "route": "GET /api/containers/:id/lxc/config",
+  "web": {}
+}

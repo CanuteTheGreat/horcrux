@@ -1,0 +1,28 @@
+{
+  "commands": {},
+  "feature": "GET /api/tasks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/tasks",
+  "web": {
+    "pages/dashboard/basic_dashboard.rs#Dashboard": [],
+    "pages/dashboard/basic_dashboard.rs#list_tasks": [],
+    "pages/system/tasks.rs#TasksPage": [
+      "<option value=\"\"",
+      "<option value=\"error\"",
+      "<option value=\"ok\"",
+      "<option value=\"running\"",
+      "<option value=\"stopped\""
+    ],
+    "ui2/pages/backups/updates.rs#Updates": [
+      "<option value=\"all\"",
+      "<option value=\"available\"",
+      "<option value=\"installed\"",
+      "<option value=\"upgradeable\"",
+      "create_rw_signal(\"all\")",
+      "create_rw_signal(\"updates\")",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/tasks.rs#GuestTasks": []
+  }
+}

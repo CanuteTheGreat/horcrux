@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux role resume": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Continue after the reboot (verifies that the devices are on vfio-pci)"
+    }
+  },
+  "feature": "horcrux role resume",
+  "open": "P2",
+  "web": {}
+}

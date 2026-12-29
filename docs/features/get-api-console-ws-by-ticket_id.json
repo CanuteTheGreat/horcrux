@@ -1,0 +1,29 @@
+{
+  "commands": {
+    "horcrux console": {
+      "args": {
+        "serial": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Use the serial console instead of VNC",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID to connect to",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Open a console session for a VM (VNC by default, or serial)"
+    }
+  },
+  "feature": "GET /api/console/ws/:ticket_id",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/console/ws/:ticket_id",
+  "web": {}
+}

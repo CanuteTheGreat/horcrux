@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/sessions",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/auth/sessions",
+  "web": {
+    "pages/auth/sessions.rs#get_active_sessions": [
+      "<option value=\"\"",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

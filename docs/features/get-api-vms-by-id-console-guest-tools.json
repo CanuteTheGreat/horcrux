@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/console/guest-tools",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/console/guest-tools",
+  "web": {}
+}

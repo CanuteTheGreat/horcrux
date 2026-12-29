@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/occlumency/measured",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/occlumency/measured",
+  "web": {
+    "pages/system/occ_attestation.rs#MeasuredBootPage": []
+  }
+}

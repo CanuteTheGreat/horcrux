@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux role migrate status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Where the migration stands"
+    }
+  },
+  "feature": "horcrux role migrate status",
+  "open": "P2",
+  "web": {}
+}

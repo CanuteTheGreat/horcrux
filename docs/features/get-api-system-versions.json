@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/versions",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/versions",
+  "web": {
+    "pages/system/about.rs#versions": []
+  }
+}

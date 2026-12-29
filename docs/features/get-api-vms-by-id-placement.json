@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/placement",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/placement",
+  "web": {
+    "pages/ha/maintenance.rs#get_placement": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on_return\"",
+      "<option value=\"origin\"",
+      "<option value=\"origin\"",
+      "<option value=\"rebalance\"",
+      "<option value=\"rebalance\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

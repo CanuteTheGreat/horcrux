@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "PUT /api/storage/pools/:id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage/:id\" }",
+  "route": "PUT /api/storage/pools/:id",
+  "web": {
+    "pages/storage/pool_management.rs#update_storage_pool": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/storage/pools.rs#update_storage_pool": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

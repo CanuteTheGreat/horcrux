@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux svcvm restart": {
+      "args": {},
+      "leaf": true,
+      "text": "Kill both VMs and start fresh ones; gives the restart budget back (domains are not touched)"
+    }
+  },
+  "feature": "horcrux svcvm restart",
+  "open": "P2",
+  "web": {}
+}

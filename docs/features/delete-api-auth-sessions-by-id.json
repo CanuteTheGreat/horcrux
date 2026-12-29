@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/auth/sessions/:id",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "DELETE /api/auth/sessions/:id",
+  "web": {
+    "pages/auth/sessions.rs#terminate_session": [
+      "<option value=\"\"",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

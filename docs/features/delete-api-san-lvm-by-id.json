@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/san/lvm/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "DELETE /api/san/lvm/:id",
+  "web": {}
+}

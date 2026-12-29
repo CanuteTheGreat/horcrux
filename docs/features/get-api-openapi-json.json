@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/openapi.json",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /api/openapi.json",
+  "web": {}
+}

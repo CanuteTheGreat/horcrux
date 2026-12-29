@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ldap-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show LDAP directory status"
+    }
+  },
+  "feature": "horcrux nas ldap-status",
+  "open": "P2",
+  "web": {}
+}

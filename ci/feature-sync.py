@@ -1,0 +1,327 @@
+"""Inventory actual router registrations, clap commands and Leptos clients."""
+
+import argparse
+import collections
+import datetime
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+API = Path("horcrux-api/src")
+UI = Path("horcrux-api/horcrux-ui/src")
+CLI = Path("horcrux-cli/src/commands")
+OUT = Path("docs/features")
+METHOD = r"get|put|post|delete|patch|head|options|any|trace"
+
+
+def source(file):
+    return re.sub(
+        r"(?m)^\s*//.*", "", file.read_text().split("#[cfg(test)]\nmod tests")[0]
+    )
+
+
+def routes():
+    found = set()
+    files = list(API.rglob("*.rs")) + [Path("crates/horcrux-core/src/features.rs")]
+    for file in files:
+        code = source(file)
+        constants = dict(re.findall(r'const (\w+): &str = "(/[^"]+)";', code))
+        for m in re.finditer(r"\.route\s*\(\s*([^,]+),", code):
+            expr = m[1].strip()
+            path = constants.get(expr, expr.strip('"'))
+            if not path.startswith("/"):
+                raise ValueError(f"unresolved route in {file}: {expr}")
+            end, depth = m.end(), 1
+            while depth and end < len(code):
+                depth += (code[end] == "(") - (code[end] == ")")
+                end += 1
+            methods = re.findall(rf"\b({METHOD})\s*\(", code[m.end() : end])
+            if not methods:
+                raise ValueError(f"unresolved method in {file}: {m[1]}")
+            found.update(f"{verb.upper()} {path}" for verb in methods)
+    if len(found) < 300:
+        raise ValueError("route scan incomplete")
+    return sorted(found)
+
+
+def normalize(path):
+    path = re.sub(r"\{[^}]*\}|:[\w-]+|\*[\w-]+", ":", path.split("?")[0])
+    return re.sub(r"(?<=[a-z0-9]):$", "", path)
+
+
+def kebab(name):
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower().replace("_", "-")
+
+
+def page_index():
+    calls = collections.defaultdict(set)
+    controls = {}
+    for file in UI.rglob("*.rs"):
+        if "pages" not in file.parts and "components" not in file.parts:
+            continue
+        code = source(file)
+        page = str(file.relative_to(UI))
+        for name in re.findall(r"\b((?:\w+::)?\w+)\s*(?:::<[^;]*?>)?\(", code):
+            calls[name].add(page)
+        # Include the defaults and option values rendered by Leptos, even
+        # when the request is sent through a shared client helper.
+        controls[page] = sorted(
+            re.findall(
+                r'(?:create_(?:rw_)?signal\((?:true|false|[\d.]+|".*?")\)|'
+                r'<option\s+value="[^"]*"|(?:default|checked|value)="[^"]*")',
+                code,
+            )
+        )
+    return calls, controls
+
+
+def expand_paths(code):
+    """Follow local path constants and the small URL builders used by CLI areas."""
+    for name, value in re.findall(r'const (\w+): &str = "(/api/[^"]*)";', code):
+        code = re.sub(rf"\b{name}\b(?=\s*[,)])", lambda _: json.dumps(value), code)
+    for name, value in re.findall(
+        r'fn (\w*path)\([^)]*\)\s*->[^{{]+\{\s*(?:format!\(\s*)?"(/api/[^"]+)"', code
+    ):
+        code = re.sub(rf"(?<!fn )\b{name}\([^()]*\)", lambda _: json.dumps(value), code)
+    return code
+
+
+def inventory(tree, registered, privileges):
+    calls, controls = page_index()
+    by_path = collections.defaultdict(list)
+    records = {}
+    for key, privilege in zip(registered, privileges, strict=True):
+        method, path = key.split()
+        by_path[normalize(path)].append((method, key))
+        records[key] = dict(route=key, privilege=privilege, commands={}, web={})
+    leaves = {k: v for k, v in tree.items() if v["leaf"]}
+    referenced = set()
+    for web, root in [(True, UI), (False, CLI)]:
+        for file in sorted(root.rglob("*.rs")):
+            code = source(file)
+            if not web:
+                code = expand_paths(code)
+            funcs = list(re.finditer(r"\bfn\s+(\w+)", code))
+            arms = list(re.finditer(r"\b(\w+)::([A-Z]\w*)\s*(?:[({]|=>)", code))
+            for m in re.finditer(r'"(/[^"\s]*)"', code):
+                path = m[1]
+                if web and not path.startswith("/api/"):
+                    path = "/api" + path
+                matches = by_path.get(normalize(path))
+                if not matches:
+                    continue
+                prefix = code[max(0, m.start() - 180) : m.start()]
+                verbs = re.findall(
+                    r"\b(fetch|get|put|post|patch|delete)(?:_\w+)?\s*(?:::<[^;]*?>)?\(",
+                    prefix,
+                )
+                verb = verbs[-1].replace("fetch", "get").upper() if verbs else None
+                func = next((f for f in reversed(funcs) if f.start() < m.start()), None)
+                if not web and not verb:
+                    # An assigned URL may be consumed by a request below.
+                    assignment = re.search(r"let (\w+)(?::[^=]*)?\s*=\s*[^;]*$", prefix)
+                    if assignment:
+                        use = re.search(
+                            rf"\.(get|post|put|delete|patch)(?:_\w+)?\(\s*&?{assignment[1]}\b",
+                            code[m.end() : m.end() + 450],
+                        )
+                        if use:
+                            verb = use[1].upper()
+                if not func:
+                    continue
+                if web:
+                    if not verb or ";" in prefix.split("(")[-1]:
+                        continue
+                    pages = (
+                        {str(file.relative_to(UI))}
+                        if "pages" in file.parts
+                        else (calls[file.stem + "::" + func[1]] or calls[func[1]])
+                    )
+                    if len(pages) > 12 and file.stem != "api":
+                        pages = {p for p in pages if file.stem in p}
+                    for method, key in matches:
+                        if verb == method:
+                            for page in sorted(pages):
+                                records[key]["web"][page + "#" + func[1]] = (
+                                    controls.get(page, [])
+                                )
+                else:
+                    arm = next(
+                        (
+                            a
+                            for a in reversed(arms)
+                            if func.start() < a.start() < m.start()
+                            and a[1]
+                            not in (
+                                "Value",
+                                "Self",
+                                "Option",
+                                "Some",
+                                "String",
+                                "Ok",
+                                "Err",
+                                "OutputFormat",
+                            )
+                        ),
+                        None,
+                    )
+                    area = kebab(file.stem)
+                    if not arm:
+                        if "horcrux " + area not in leaves:
+                            continue
+                        leaf = area
+                    else:
+                        leaf = kebab(arm[2])
+                    candidates = [
+                        name
+                        for name in leaves
+                        if name.endswith(" " + leaf)
+                        and (
+                            area in name.split()
+                            or (
+                                arm
+                                and kebab(arm[1].removesuffix("Commands"))
+                                in name.split()
+                            )
+                        )
+                    ]
+                    group = None
+                    if area == "import" and arm and arm[1].endswith("Commands"):
+                        group = kebab(arm[1].removesuffix("Commands"))
+                        groups = {"image", "hyperv"} if group == "disk" else {group}
+                        if "/cleanup" in path:
+                            groups = {"proxmox", "libvirt", "ova"}
+                        candidates = [n for n in candidates if n.split()[-2] in groups]
+                    if area == "import" and leaf == "plan" and group in {"ova", "disk"}:
+                        candidates += [
+                            n.removesuffix("plan") + "list" for n in candidates
+                        ]
+                    if area == "import" and leaf == "status" and group == "disk":
+                        candidates += [
+                            n
+                            for n in leaves
+                            if n.endswith((" ova status", " esxi status"))
+                        ]
+                    for method, key in matches:
+                        if area == "inspect":
+                            verb = "GET"
+                        if method != verb and not (verb is None and len(matches) == 1):
+                            continue
+                        for name in candidates:
+                            records[key]["commands"][name] = leaves[name]
+                            referenced.add(name)
+    for name in leaves.keys() - referenced:
+        records[name] = dict(commands={name: leaves[name]}, web={})
+    if len({filename(k) for k in records}) != len(records):
+        raise ValueError("feature filename collision")
+    return records
+
+
+def gap(record):
+    return not record["commands"] or not record["web"]
+
+
+def validate(current, saved, today):
+    errors = []
+    for key in sorted(current.keys() | saved.keys()):
+        if key not in current or key not in saved:
+            errors.append(f"{key}: added or removed, review both interfaces")
+            continue
+        old = saved[key].copy()
+        review = old.pop("exception", None)
+        priority = old.pop("open", None)
+        if review and priority:
+            errors.append(f"{key}: choose an exception or an open gap")
+        if review:
+            if (
+                not review.get("reason", "").strip()
+                or datetime.date.fromisoformat(review["review"]) < today
+            ):
+                errors.append(f"{key}: missing reason or expired exception")
+        elif gap(current[key]) and priority not in ("P1", "P2", "P3"):
+            errors.append(f"{key}: missing command or page")
+        if current[key] != old:
+            errors.append(
+                f"{key}: route, privilege, command, options, defaults or web action changed"
+            )
+    return errors
+
+
+def filename(key):
+    return (
+        re.sub("[^a-z0-9_-]+", "-", key.lower().replace(":", "by-")).strip("-")
+        + ".json"
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("tree", type=Path)
+    parser.add_argument("resolver")
+    parser.add_argument("--write", action="store_true")
+    args = parser.parse_args()
+    registered = routes()
+    result = subprocess.run(
+        [args.resolver],
+        input="\n".join(registered) + "\n",
+        text=True,
+        capture_output=True,
+        check=True,
+    )
+    tree = json.loads(args.tree.read_text())
+    current = inventory(tree, registered, result.stdout.splitlines())
+    if not tree:
+        raise ValueError("empty command tree")
+    saved = {}
+    for file in OUT.glob("*.json"):
+        data = json.loads(file.read_text())
+        key = data.pop("feature")
+        if file.name != filename(key) or key in saved:
+            raise ValueError(f"duplicate or misnamed feature {file}")
+        saved[key] = data
+    today = datetime.date.today()
+    if args.write:
+        OUT.mkdir(parents=True, exist_ok=True)
+        for key, record in current.items():
+            row = dict(feature=key, **record)
+            old = saved.get(key, {})
+            if "exception" in old:
+                row["exception"] = old["exception"]
+            elif gap(record):
+                if "open" in old:
+                    row["open"] = old["open"]
+                else:
+                    raise ValueError(
+                        f"{key}: add a command and page or a dated exception"
+                    )
+            (OUT / filename(key)).write_text(
+                json.dumps(row, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            )
+        return
+    errors = validate(current, saved, today)
+    counts = {
+        "open": sum("open" in row for row in saved.values()),
+        "routes_without_command": sum(
+            "route" in row and not row["commands"] and "exception" not in row
+            for row in saved.values()
+        ),
+    }
+    limits = json.loads(Path("ci/feature-limits.json").read_text())
+    if counts != limits:
+        errors.append(
+            f"ratchet is {limits}, found {counts}. Close gaps and lower the limits, or document a dated exception."
+        )
+    missing = sum("route" in r and not r["commands"] for r in current.values())
+    print(
+        f"{len(registered)} routes, {missing} without a matched command, {sum(gap(r) for r in current.values())} open features"
+    )
+    for error in errors[:40]:
+        print(error, file=sys.stderr)
+    if errors:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

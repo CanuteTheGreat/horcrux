@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux datastore list": {
+      "args": {},
+      "leaf": true,
+      "text": "List registered datastores and their availability"
+    }
+  },
+  "feature": "horcrux datastore list",
+  "open": "P2",
+  "web": {}
+}

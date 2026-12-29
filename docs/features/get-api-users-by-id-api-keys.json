@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "GET /api/users/:id/api-keys",
+  "open": "P2",
+  "privilege": "SelfOr { user: \":id\", privilege: UserModify, path: \"/access/users\" }",
+  "route": "GET /api/users/:id/api-keys",
+  "web": {
+    "pages/auth/api_keys.rs#get_user_api_tokens": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "value=\"30days\"",
+      "value=\"365days\"",
+      "value=\"90days\"",
+      "value=\"custom\"",
+      "value=\"never\""
+    ]
+  }
+}

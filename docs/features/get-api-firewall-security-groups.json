@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/firewall/security-groups",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/firewall/security-groups",
+  "web": {}
+}

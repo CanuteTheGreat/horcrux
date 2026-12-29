@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/helm/repos",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/helm/repos",
+  "web": {
+    "pages/kubernetes/helm/repositories.rs#get_helm_repositories": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

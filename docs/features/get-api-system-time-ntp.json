@@ -1,0 +1,24 @@
+{
+  "commands": {
+    "horcrux inspect ntp": {
+      "args": {},
+      "leaf": true,
+      "text": "Check time synchronization"
+    }
+  },
+  "feature": "GET /api/system/time/ntp",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/time/ntp",
+  "web": {
+    "pages/system/configuration.rs#get_ntp_configuration": [
+      "<option value=\"\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"manual\"",
+      "<option value=\"static\"",
+      "create_signal(1500)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

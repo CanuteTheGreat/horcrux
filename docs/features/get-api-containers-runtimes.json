@@ -1,0 +1,53 @@
+{
+  "commands": {},
+  "feature": "GET /api/containers/runtimes",
+  "open": "P1",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/containers\" }",
+  "route": "GET /api/containers/runtimes",
+  "web": {
+    "components/oci_runtime.rs#get_container_runtimes": [],
+    "pages/container_create.rs#get_container_runtimes": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#get_container_runtimes": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/console/create_ct.rs#get_container_runtimes": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#get_container_runtimes": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

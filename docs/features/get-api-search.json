@@ -1,0 +1,37 @@
+{
+  "commands": {},
+  "feature": "GET /api/search",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/search",
+  "web": {
+    "pages/resources.rs#search_resources": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"container\"",
+      "<option value=\"pool\"",
+      "<option value=\"running\"",
+      "<option value=\"stopped\"",
+      "<option value=\"storage\"",
+      "<option value=\"vm\""
+    ],
+    "pages/vm_detail.rs#search_resources": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"on\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/list.rs#search_resources": [
+      "create_rw_signal(\"\")"
+    ],
+    "ui2/pages/guests/summary.rs#search_resources": [
+      "create_rw_signal(\"\")",
+      "create_rw_signal(\"24h\")"
+    ]
+  }
+}

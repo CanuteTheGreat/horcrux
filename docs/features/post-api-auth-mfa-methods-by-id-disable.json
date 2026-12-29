@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/mfa/methods/:id/disable",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "POST /api/auth/mfa/methods/:id/disable",
+  "web": {
+    "pages/auth/mfa.rs#disable_mfa": []
+  }
+}

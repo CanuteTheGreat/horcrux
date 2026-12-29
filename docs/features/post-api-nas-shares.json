@@ -1,0 +1,46 @@
+{
+  "commands": {
+    "horcrux nas share-create": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Share name",
+          "values": []
+        },
+        "nfs": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Enable NFS protocol",
+          "values": []
+        },
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": "Filesystem path",
+          "values": []
+        },
+        "smb": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Enable SMB protocol",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a NAS share"
+    }
+  },
+  "feature": "POST /api/nas/shares",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/shares",
+  "web": {
+    "pages/nas/shares.rs#SharesPage": [
+      "create_signal(true)"
+    ]
+  }
+}

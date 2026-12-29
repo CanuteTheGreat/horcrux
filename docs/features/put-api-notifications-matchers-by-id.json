@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/notifications/matchers/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "PUT /api/notifications/matchers/:id",
+  "web": {}
+}

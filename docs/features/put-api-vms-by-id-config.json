@@ -1,0 +1,135 @@
+{
+  "commands": {
+    "horcrux vm set": {
+      "args": {
+        "cpus": {
+          "defaults": [],
+          "required": false,
+          "text": "Number of CPUs",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "memory": {
+          "defaults": [],
+          "required": false,
+          "text": "Memory in MB",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "New name",
+          "values": []
+        },
+        "remove-hostpci": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove ALL passed-through PCI / mediated devices from the VM",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change a stopped VM's settings, or drop its passed-through PCI devices (`--remove-hostpci`) to recover a VM that a bad passthrough device keeps from booting"
+    }
+  },
+  "feature": "PUT /api/vms/:id/config",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id/config",
+  "web": {
+    "pages/vm_hardware.rs#preview_vm_config": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_hardware.rs#update_vm_config_answer": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"all\"",
+      "<option value=\"any\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"custom\"",
+      "<option value=\"disk\"",
+      "<option value=\"follow\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"net\"",
+      "<option value=\"out\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tcp\"",
+      "<option value=\"tis\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/hardware.rs#update_vm_config": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"ac97\"",
+      "<option value=\"hda\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"ich9\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"q35\"",
+      "<option value=\"qxl\"",
+      "<option value=\"seabios\"",
+      "<option value=\"spice\"",
+      "<option value=\"std\"",
+      "<option value=\"virtio\"",
+      "<option value=\"vnc\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

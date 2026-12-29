@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/me/prefs",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "GET /api/auth/me/prefs",
+  "web": {
+    "ui2/pages/shell_pages/login.rs#load": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

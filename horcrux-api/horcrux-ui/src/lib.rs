@@ -260,6 +260,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/vms" view=VmList/>
                     <Route path="/vms/create" view=VmCreate/>
                     <Route path="/vms/gaming/new" view=GamingVmWizard/>
+                    <Route path="/vms/import" view=crate::pages::ImportPage/>
                     <Route path="/vms/import-ovf" view=VmImportOvfPage/>
                     <Route path="/vms/import-libvirt" view=VmImportLibvirtPage/>
                     <Route path="/vms/incus" view=VmIncusPage/>

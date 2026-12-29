@@ -1,0 +1,33 @@
+{
+  "commands": {
+    "horcrux domain template add": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "source_path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a template from a qcow2 or raw image on this node"
+    }
+  },
+  "feature": "POST /api/domains/templates",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/domains/templates",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

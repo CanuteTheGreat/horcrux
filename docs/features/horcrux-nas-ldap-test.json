@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux nas ldap-test": {
+      "args": {
+        "host": {
+          "defaults": [],
+          "required": true,
+          "text": "LDAP server to test",
+          "values": []
+        },
+        "port": {
+          "defaults": [],
+          "required": false,
+          "text": "Port (default 389)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Test the connection to an LDAP server (host name, `ldap://host:port` or an address)"
+    }
+  },
+  "feature": "horcrux nas ldap-test",
+  "open": "P2",
+  "web": {}
+}

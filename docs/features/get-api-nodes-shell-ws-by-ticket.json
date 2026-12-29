@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nodes/shell/ws/:ticket",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "GET /api/nodes/shell/ws/:ticket",
+  "web": {}
+}

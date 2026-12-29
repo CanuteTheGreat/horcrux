@@ -1,0 +1,50 @@
+{
+  "commands": {
+    "horcrux import ova run": {
+      "args": {
+        "bridge": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "source": {
+          "defaults": [],
+          "required": true,
+          "text": "Source path on node",
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a VM and copy its disks"
+    }
+  },
+  "feature": "POST /api/vms/import/ovf",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/ovf",
+  "web": {
+    "pages/vm_import_ovf.rs#import": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ]
+  }
+}

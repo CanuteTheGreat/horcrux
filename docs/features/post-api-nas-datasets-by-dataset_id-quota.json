@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/datasets/:dataset_id/quota",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/datasets/:dataset_id/quota",
+  "web": {}
+}

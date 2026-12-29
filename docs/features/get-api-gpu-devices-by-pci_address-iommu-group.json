@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/gpu/devices/:pci_address/iommu-group",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/gpu/devices/:pci_address/iommu-group",
+  "web": {}
+}

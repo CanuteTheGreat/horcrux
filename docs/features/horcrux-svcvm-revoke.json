@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux svcvm revoke": {
+      "args": {
+        "key": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Take a storage device away from its domain (it asks again which domain)"
+    }
+  },
+  "feature": "horcrux svcvm revoke",
+  "open": "P2",
+  "web": {}
+}

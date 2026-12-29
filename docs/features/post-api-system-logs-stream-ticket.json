@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "POST /api/system/logs/stream/ticket",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "POST /api/system/logs/stream/ticket",
+  "web": {
+    "pages/system/logs.rs#get_log_stream_ticket": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"1000\"",
+      "<option value=\"200\"",
+      "<option value=\"50\"",
+      "<option value=\"500\"",
+      "<option value=\"5000\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

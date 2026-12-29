@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "POST /api/console/:vm_id/serial",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "POST /api/console/:vm_id/serial",
+  "web": {
+    "pages/console.rs#create_serial_console": [
+      "<option value=\"\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"serial\"",
+      "<option value=\"spice\"",
+      "<option value=\"type\"",
+      "<option value=\"vnc\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/console.rs#create_serial_console": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

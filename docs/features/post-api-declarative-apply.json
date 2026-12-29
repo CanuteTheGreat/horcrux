@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/declarative/apply",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/declarative/apply",
+  "web": {}
+}

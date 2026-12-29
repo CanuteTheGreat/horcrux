@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux auth logout": {
+      "args": {},
+      "leaf": true,
+      "text": "Logout (clear stored credentials)"
+    }
+  },
+  "feature": "horcrux auth logout",
+  "open": "P2",
+  "web": {}
+}

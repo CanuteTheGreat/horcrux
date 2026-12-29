@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ad-users": {
+      "args": {},
+      "leaf": true,
+      "text": "List AD users"
+    }
+  },
+  "feature": "horcrux nas ad-users",
+  "open": "P2",
+  "web": {}
+}

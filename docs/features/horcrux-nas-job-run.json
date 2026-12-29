@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas job-run": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Run a scheduled job immediately"
+    }
+  },
+  "feature": "horcrux nas job-run",
+  "open": "P2",
+  "web": {}
+}

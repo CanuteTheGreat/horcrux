@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "GET /api/network-policies/enforcement",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network-policies/enforcement",
+  "web": {
+    "ui2/pages/network/cni.rs#get_enforcement": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"bridge\"",
+      "<option value=\"ipvlan\"",
+      "<option value=\"macvlan\"",
+      "create_rw_signal(\"networks\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

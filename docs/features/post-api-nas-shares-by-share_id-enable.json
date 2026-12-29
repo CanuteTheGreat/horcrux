@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas share-enable": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Share ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Enable a NAS share"
+    }
+  },
+  "feature": "POST /api/nas/shares/:share_id/enable",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/shares/:share_id/enable",
+  "web": {}
+}

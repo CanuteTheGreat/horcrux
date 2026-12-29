@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "PUT /api/migration/peer/:job/file/:kind",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "PUT /api/migration/peer/:job/file/:kind",
+  "web": {}
+}

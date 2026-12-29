@@ -1,0 +1,73 @@
+{
+  "commands": {},
+  "feature": "POST /api/storage/isos/download",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
+  "route": "POST /api/storage/isos/download",
+  "web": {
+    "components/iso_add.rs#download_iso": [
+      "create_signal(false)"
+    ],
+    "pages/gaming_wizard.rs#download_iso": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_signal(false)",
+      "value=\"\""
+    ],
+    "ui2/pages/console/create_vm.rs#download_iso": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"aarch64\"",
+      "<option value=\"bridge\"",
+      "<option value=\"cdrom\"",
+      "<option value=\"crb\"",
+      "<option value=\"disk\"",
+      "<option value=\"horcrux\"",
+      "<option value=\"i440fx\"",
+      "<option value=\"macvtap\"",
+      "<option value=\"net\"",
+      "<option value=\"ovmf\"",
+      "<option value=\"ppc64le\"",
+      "<option value=\"proxmox-i440fx\"",
+      "<option value=\"proxmox-q35\"",
+      "<option value=\"q35\"",
+      "<option value=\"riscv64\"",
+      "<option value=\"seabios\"",
+      "<option value=\"tis\"",
+      "<option value=\"x86_64\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/gaming.rs#download_iso": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/storage/isos.rs#download_iso": [
+      "create_rw_signal(\"url\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -7,6 +7,7 @@ pub mod console;
 pub mod guest_secrets;
 #[cfg(target_os = "linux")]
 pub mod helper_guard;
+pub mod import_schema;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod job_lock;
 pub mod lxc;

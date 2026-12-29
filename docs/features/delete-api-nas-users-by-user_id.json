@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux nas user-delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "User ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a NAS user"
+    }
+  },
+  "feature": "DELETE /api/nas/users/:user_id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/users/:user_id",
+  "web": {
+    "pages/nas/users.rs#UsersPage": [
+      "create_signal(true)",
+      "value=\"users\""
+    ]
+  }
+}

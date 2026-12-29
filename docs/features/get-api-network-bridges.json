@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "GET /api/network/bridges",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/network/bridges",
+  "web": {
+    "ui2/pages/network/bridges.rs#list_bridges": [
+      "<option value=\"\"",
+      "create_rw_signal(\"\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/network/dhcp.rs#list_bridges": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

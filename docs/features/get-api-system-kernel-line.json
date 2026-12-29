@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux kernel status": {
+      "args": {},
+      "leaf": true,
+      "text": "The kernel line and what each line selects on this node"
+    }
+  },
+  "feature": "GET /api/system/kernel-line",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/kernel-line",
+  "web": {}
+}

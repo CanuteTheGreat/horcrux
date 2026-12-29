@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/vault/config",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/system\" }",
+  "route": "GET /api/vault/config",
+  "web": {}
+}

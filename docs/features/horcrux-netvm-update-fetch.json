@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux netvm update fetch": {
+      "args": {
+        "name": {
+          "defaults": [
+            "bundle.hxub"
+          ],
+          "required": false,
+          "text": "a different file name below the configured upstream",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Ask the net VM to fetch <upstream>/bundle.hxub and push it; the host verifies it. Prints the host's verdict"
+    }
+  },
+  "feature": "horcrux netvm update fetch",
+  "open": "P2",
+  "web": {}
+}

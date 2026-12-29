@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ad-groups": {
+      "args": {},
+      "leaf": true,
+      "text": "List AD groups"
+    }
+  },
+  "feature": "horcrux nas ad-groups",
+  "open": "P2",
+  "web": {}
+}

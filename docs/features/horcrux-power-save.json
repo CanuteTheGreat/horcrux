@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux power save": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "kind": {
+          "defaults": [],
+          "required": true,
+          "text": "vm or container",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Save a running guest's state to disk and stop it"
+    }
+  },
+  "feature": "horcrux power save",
+  "open": "P2",
+  "web": {}
+}

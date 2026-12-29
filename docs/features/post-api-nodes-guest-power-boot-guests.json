@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "POST /api/nodes/guest-power/boot-guests",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/nodes/guest-power/boot-guests",
+  "web": {
+    "pages/power.rs#boot_saved_guests": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"allow_unencrypted\"",
+      "<option value=\"always\"",
+      "<option value=\"always\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"nothing\"",
+      "<option value=\"nothing\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"require\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"save\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\""
+    ]
+  }
+}

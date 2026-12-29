@@ -1,0 +1,37 @@
+{
+  "commands": {
+    "horcrux container reboot": {
+      "args": {
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Kill the container if it is still running after the timeout",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "timeout": {
+          "defaults": [
+            "60"
+          ],
+          "required": false,
+          "text": "Seconds to wait for a clean power-off",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Reboot an LXC container, applying pending settings (`pct reboot`)"
+    }
+  },
+  "feature": "POST /api/containers/:id/reboot",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/reboot",
+  "web": {}
+}

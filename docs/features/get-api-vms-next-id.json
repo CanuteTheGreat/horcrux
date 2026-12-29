@@ -1,0 +1,28 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/next-id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/next-id\" }",
+  "route": "GET /api/vms/next-id",
+  "web": {
+    "pages/vm_list.rs#next_vm_id_hint": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/backup.rs#next_vm_id_hint": [
+      "<option value=\"snapshot\"",
+      "<option value=\"stop\"",
+      "<option value=\"suspend\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

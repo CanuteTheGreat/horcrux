@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/storage/disks",
+  "open": "P1",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/storage/disks",
+  "web": {
+    "ui2/pages/storage/common.rs#StorageHead": [],
+    "ui2/pages/storage/disks.rs#get_disk_list": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

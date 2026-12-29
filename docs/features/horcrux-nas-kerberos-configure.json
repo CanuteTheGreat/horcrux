@@ -1,0 +1,31 @@
+{
+  "commands": {
+    "horcrux nas kerberos-configure": {
+      "args": {
+        "admin-server": {
+          "defaults": [],
+          "required": false,
+          "text": "Admin server",
+          "values": []
+        },
+        "kdc": {
+          "defaults": [],
+          "required": true,
+          "text": "KDC server",
+          "values": []
+        },
+        "realm": {
+          "defaults": [],
+          "required": true,
+          "text": "Default realm",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Configure Kerberos"
+    }
+  },
+  "feature": "horcrux nas kerberos-configure",
+  "open": "P2",
+  "web": {}
+}

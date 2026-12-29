@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ad-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show AD join status"
+    }
+  },
+  "feature": "horcrux nas ad-status",
+  "open": "P2",
+  "web": {}
+}

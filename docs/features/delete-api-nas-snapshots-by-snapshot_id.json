@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas snapshot-delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a snapshot"
+    }
+  },
+  "feature": "DELETE /api/nas/snapshots/:snapshot_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/snapshots/:snapshot_id",
+  "web": {}
+}

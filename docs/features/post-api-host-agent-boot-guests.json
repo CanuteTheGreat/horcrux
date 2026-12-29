@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/host-agent/boot-guests",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/host-agent/boot-guests",
+  "web": {}
+}

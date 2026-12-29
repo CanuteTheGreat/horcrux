@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux backup show": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show backup details"
+    }
+  },
+  "feature": "GET /api/backups/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/backups/:id",
+  "web": {}
+}

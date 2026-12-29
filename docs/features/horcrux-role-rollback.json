@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux role rollback": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Undo an applied or failed role change (available until it is done)"
+    }
+  },
+  "feature": "horcrux role rollback",
+  "open": "P2",
+  "web": {}
+}

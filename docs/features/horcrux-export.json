@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux export": {
+      "args": {
+        "file": {
+          "defaults": [],
+          "required": false,
+          "text": "Write to this file instead of stdout",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Dump the node's live state as a declarative spec"
+    }
+  },
+  "feature": "horcrux export",
+  "open": "P2",
+  "web": {}
+}

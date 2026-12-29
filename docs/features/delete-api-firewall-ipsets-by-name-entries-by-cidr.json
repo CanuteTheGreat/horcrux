@@ -1,0 +1,30 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/firewall/ipsets/:name/entries/:cidr",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "DELETE /api/firewall/ipsets/:name/entries/:cidr",
+  "web": {
+    "pages/firewall_objects.rs#remove_fw_ipset_entry": [
+      "<option value=\"accept\"",
+      "<option value=\"accept\"",
+      "<option value=\"drop\"",
+      "<option value=\"drop\""
+    ],
+    "ui2/pages/network/firewall.rs#remove_fw_ipset_entry": [
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"accept\"",
+      "<option value=\"drop\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"out\"",
+      "<option value=\"tcp\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(\"rules\")",
+      "create_rw_signal(false)"
+    ]
+  }
+}

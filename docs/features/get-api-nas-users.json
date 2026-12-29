@@ -1,0 +1,18 @@
+{
+  "commands": {
+    "horcrux nas user-list": {
+      "args": {},
+      "leaf": true,
+      "text": "List NAS users"
+    }
+  },
+  "feature": "GET /api/nas/users",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/users",
+  "web": {
+    "pages/nas/users.rs#UsersPage": [
+      "create_signal(true)",
+      "value=\"users\""
+    ]
+  }
+}

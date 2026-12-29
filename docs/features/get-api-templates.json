@@ -1,0 +1,14 @@
+{
+  "commands": {},
+  "feature": "GET /api/templates",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms\" }",
+  "route": "GET /api/templates",
+  "web": {
+    "ui2/pages/guests/globals.rs#get_templates": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

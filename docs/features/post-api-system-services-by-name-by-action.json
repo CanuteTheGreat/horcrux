@@ -1,0 +1,16 @@
+{
+  "commands": {},
+  "feature": "POST /api/system/services/:name/:action",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/system/services/:name/:action",
+  "web": {
+    "pages/system/services.rs#control_service": [
+      "<option value=\"active\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"inactive\"",
+      "create_signal(false)"
+    ]
+  }
+}

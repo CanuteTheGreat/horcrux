@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/containers/events-ticket",
+  "open": "P1",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/containers\" }",
+  "route": "POST /api/containers/events-ticket",
+  "web": {
+    "pages/container_events.rs#get_container_events_ticket": [
+      "create_signal(false)"
+    ],
+    "ui2/pages/console/runtime.rs#get_container_events_ticket": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

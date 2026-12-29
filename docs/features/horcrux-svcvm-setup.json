@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux svcvm setup": {
+      "args": {
+        "audio": {
+          "defaults": [],
+          "required": false,
+          "text": "PCI address of the HDA (sound) function to give to the audio VM",
+          "values": []
+        },
+        "usb": {
+          "defaults": [],
+          "required": false,
+          "text": "PCI address of the USB (xHCI) controller to give to the USB VM",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Write svcvm.toml for controllers the role has already claimed (devices.list). Starts nothing"
+    }
+  },
+  "feature": "horcrux svcvm setup",
+  "open": "P2",
+  "web": {}
+}

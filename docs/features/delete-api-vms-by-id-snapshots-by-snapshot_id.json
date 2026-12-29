@@ -1,0 +1,62 @@
+{
+  "commands": {
+    "horcrux snapshot delete": {
+      "args": {
+        "snapshot_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot ID",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a snapshot"
+    }
+  },
+  "feature": "DELETE /api/vms/:id/snapshots/:snapshot_id",
+  "privilege": "Privilege { privilege: VmSnapshot, path: \"/vms/:id\" }",
+  "route": "DELETE /api/vms/:id/snapshots/:snapshot_id",
+  "web": {
+    "pages/snapshot_list.rs#delete_snapshot": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/backups/snapshots.rs#delete_vm_snapshot": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/snapshots.rs#delete_snapshot": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/webhooks/:id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/webhooks/:id",
+  "web": {}
+}

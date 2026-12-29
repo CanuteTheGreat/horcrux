@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux nas kerberos-keytab-list": {
+      "args": {
+        "keytab": {
+          "defaults": [],
+          "required": false,
+          "text": "Keytab file path",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List keytab entries"
+    }
+  },
+  "feature": "horcrux nas kerberos-keytab-list",
+  "open": "P2",
+  "web": {}
+}

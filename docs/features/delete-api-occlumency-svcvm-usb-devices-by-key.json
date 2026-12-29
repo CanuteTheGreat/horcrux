@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/occlumency/svcvm/usb/devices/:key",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/occlumency/svcvm/usb/devices/:key",
+  "web": {
+    "pages/system/occlumency_devices.rs#DevicesPage": []
+  }
+}

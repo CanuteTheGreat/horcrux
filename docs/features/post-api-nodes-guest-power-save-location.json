@@ -1,0 +1,45 @@
+{
+  "commands": {
+    "horcrux power save-location": {
+      "args": {
+        "action": {
+          "defaults": [
+            "status"
+          ],
+          "required": false,
+          "text": "status | create",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The encrypted place saved memory goes to: `status` shows it and what is wrong, `create` makes it (or unlocks it) and re-checks every guest"
+    }
+  },
+  "feature": "POST /api/nodes/guest-power/save-location",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/nodes/guest-power/save-location",
+  "web": {
+    "pages/power.rs#create_save_location": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"allow_unencrypted\"",
+      "<option value=\"always\"",
+      "<option value=\"always\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"nothing\"",
+      "<option value=\"nothing\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"poweroff\"",
+      "<option value=\"require\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"resume_if_running\"",
+      "<option value=\"save\"",
+      "<option value=\"save\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\"",
+      "<option value=\"shutdown\""
+    ]
+  }
+}

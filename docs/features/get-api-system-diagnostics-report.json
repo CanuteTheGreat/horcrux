@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/diagnostics/report",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/diagnostics/report",
+  "web": {
+    "pages/system/diagnostics.rs#generate_diagnostic_report": [
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/users/:user_id/enable",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/users/:user_id/enable",
+  "web": {}
+}

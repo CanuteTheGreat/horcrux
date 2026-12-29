@@ -1,0 +1,17 @@
+{
+  "commands": {
+    "horcrux ha list": {
+      "args": {},
+      "leaf": true,
+      "text": "List HA resources"
+    }
+  },
+  "feature": "GET /api/ha/resources",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/ha/resources",
+  "web": {
+    "pages/ha/dashboard.rs#get_ha_resources": [
+      "create_signal(false)"
+    ]
+  }
+}

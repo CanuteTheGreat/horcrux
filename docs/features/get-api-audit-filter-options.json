@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/audit/filter-options",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/audit/filter-options",
+  "web": {
+    "pages/audit/audit_log.rs#get_audit_filter_options": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"all\"",
+      "<option value=\"failed\"",
+      "<option value=\"security\""
+    ]
+  }
+}

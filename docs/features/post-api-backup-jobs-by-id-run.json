@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux backup run-job": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Run a backup job now"
+    }
+  },
+  "feature": "POST /api/backup-jobs/:id/run",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-jobs/:id/run",
+  "web": {}
+}

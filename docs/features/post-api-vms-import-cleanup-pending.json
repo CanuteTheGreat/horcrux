@@ -1,0 +1,115 @@
+{
+  "commands": {
+    "horcrux import libvirt cleanup": {
+      "args": {
+        "confirm": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove the source files shown by preview",
+          "values": []
+        },
+        "confirm-stale": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Accept a stale source that cannot be verified",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": false,
+          "text": "Imported VM id. Omit to list pending offers",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Review old files, remove only with --confirm"
+    },
+    "horcrux import ova cleanup": {
+      "args": {
+        "confirm": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove the source files shown by preview",
+          "values": []
+        },
+        "confirm-stale": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Accept a stale source that cannot be verified",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": false,
+          "text": "Imported VM id. Omit to list pending offers",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Review old files, remove only with --confirm"
+    },
+    "horcrux import proxmox cleanup": {
+      "args": {
+        "confirm": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Remove the source files shown by preview",
+          "values": []
+        },
+        "confirm-stale": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Accept a stale source that cannot be verified",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": false,
+          "text": "Imported VM id. Omit to list pending offers",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Review old files, remove only with --confirm"
+    }
+  },
+  "feature": "POST /api/vms/import/cleanup/pending",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/cleanup/pending",
+  "web": {
+    "pages/vm_import_libvirt.rs#cleanup_pending": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#cleanup_pending": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

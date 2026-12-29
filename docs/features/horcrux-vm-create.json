@@ -1,0 +1,43 @@
+{
+  "commands": {
+    "horcrux vm create": {
+      "args": {
+        "cpus": {
+          "defaults": [],
+          "required": true,
+          "text": "Number of CPUs",
+          "values": []
+        },
+        "disk": {
+          "defaults": [],
+          "required": true,
+          "text": "Disk size in GB",
+          "values": []
+        },
+        "memory": {
+          "defaults": [],
+          "required": true,
+          "text": "Memory in MB",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "VM name",
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": "Storage pool (id) for the first disk: a directory, NFS, CIFS, GlusterFS or Ceph RBD pool (default: the node's VM storage)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a new VM"
+    }
+  },
+  "feature": "horcrux vm create",
+  "open": "P2",
+  "web": {}
+}

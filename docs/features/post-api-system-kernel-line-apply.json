@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux kernel apply": {
+      "args": {},
+      "leaf": true,
+      "text": "Run the update now (the kernel arrives; the reboot is yours)"
+    }
+  },
+  "feature": "POST /api/system/kernel-line/apply",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/system/kernel-line/apply",
+  "web": {}
+}

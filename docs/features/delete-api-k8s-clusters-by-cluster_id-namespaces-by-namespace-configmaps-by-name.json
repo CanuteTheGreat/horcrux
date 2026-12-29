@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/configmaps/:name",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "DELETE /api/k8s/clusters/:cluster_id/namespaces/:namespace/configmaps/:name",
+  "web": {
+    "pages/kubernetes/config/configmaps.rs#delete_configmap": [
+      "<option value=\"default\"",
+      "<option value=\"kube-system\"",
+      "<option value=\"logging\"",
+      "<option value=\"main\"",
+      "<option value=\"monitoring\"",
+      "<option value=\"staging\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

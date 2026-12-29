@@ -1,0 +1,99 @@
+{
+  "commands": {
+    "horcrux container start": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Start a container"
+    }
+  },
+  "feature": "POST /api/containers/:id/start",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/start",
+  "web": {
+    "pages/container_console.rs#start_container": [
+      "<option value=\"docker\"",
+      "<option value=\"incus\"",
+      "<option value=\"lxc\"",
+      "<option value=\"lxd\"",
+      "<option value=\"podman\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_create.rs#start_container": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "pages/container_detail.rs#start_container": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/container_list.rs#start_container": [
+      "create_signal(true)"
+    ],
+    "pages/lxc/mod.rs#start_container": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/components/tree.rs#start_container": [
+      "create_rw_signal(\"all\")"
+    ],
+    "ui2/pages/console/console.rs#start_container": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/console/containers.rs#start_container": [
+      "create_rw_signal(\"24h\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/console/create_ct.rs#start_container": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/list.rs#start_container": [
+      "create_rw_signal(\"\")"
+    ]
+  }
+}

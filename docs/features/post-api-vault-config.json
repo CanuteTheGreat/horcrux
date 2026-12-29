@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/vault/config",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/system\" }",
+  "route": "POST /api/vault/config",
+  "web": {}
+}

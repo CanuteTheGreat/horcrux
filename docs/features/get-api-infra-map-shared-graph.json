@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/infra-map/shared/graph",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /api/infra-map/shared/graph",
+  "web": {}
+}

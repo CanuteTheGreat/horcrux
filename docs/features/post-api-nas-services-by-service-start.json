@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas service-start": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Service name (smbd, nfsd, netatalk, etc.)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Start a NAS service"
+    }
+  },
+  "feature": "POST /api/nas/services/:service/start",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/services/:service/start",
+  "web": {}
+}

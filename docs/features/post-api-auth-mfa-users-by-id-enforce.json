@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/mfa/users/:id/enforce",
+  "open": "P2",
+  "privilege": "Privilege { privilege: UserModify, path: \"/access/users\" }",
+  "route": "POST /api/auth/mfa/users/:id/enforce",
+  "web": {
+    "pages/auth/mfa.rs#enforce_user_mfa": []
+  }
+}

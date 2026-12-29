@@ -1,0 +1,90 @@
+{
+  "commands": {
+    "horcrux user delete": {
+      "args": {
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a user"
+    },
+    "horcrux user grant": {
+      "args": {
+        "permission": {
+          "defaults": [],
+          "required": true,
+          "text": "Role, optionally with the path it applies to: \"VMUser@/vms/100\" (default path \"/\"). See `horcrux user roles`",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Grant a role on a path (Proxmox-style ACL)"
+    },
+    "horcrux user list": {
+      "args": {},
+      "leaf": true,
+      "text": "List users"
+    },
+    "horcrux user passwd": {
+      "args": {
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change password"
+    }
+  },
+  "feature": "GET /api/users",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/access/users\" }",
+  "route": "GET /api/users",
+  "web": {
+    "pages/auth/access.rs#get_users": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/auth/api_keys.rs#get_users": [
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "value=\"30days\"",
+      "value=\"365days\"",
+      "value=\"90days\"",
+      "value=\"custom\"",
+      "value=\"never\""
+    ],
+    "pages/auth/users.rs#get_users": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"disabled\"",
+      "<option value=\"enabled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

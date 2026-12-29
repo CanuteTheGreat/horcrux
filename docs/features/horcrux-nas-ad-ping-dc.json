@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux nas ad-ping-dc": {
+      "args": {},
+      "leaf": true,
+      "text": "Ping domain controller"
+    }
+  },
+  "feature": "horcrux nas ad-ping-dc",
+  "open": "P2",
+  "web": {}
+}

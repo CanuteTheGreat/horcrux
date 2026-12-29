@@ -1,0 +1,154 @@
+{
+  "commands": {
+    "horcrux container create": {
+      "args": {
+        "cpu-limit": {
+          "defaults": [],
+          "required": false,
+          "text": "CPU cap in cores (e.g. 0.5)",
+          "values": []
+        },
+        "cpus": {
+          "defaults": [
+            "1"
+          ],
+          "required": false,
+          "text": "Number of CPUs",
+          "values": []
+        },
+        "disk": {
+          "defaults": [],
+          "required": false,
+          "text": "Root disk size in GB (ext4 image; default: directory, no limit)",
+          "values": []
+        },
+        "features": {
+          "defaults": [],
+          "required": false,
+          "text": "nesting=1,keyctl=1,fuse=1",
+          "values": []
+        },
+        "hostname": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "image": {
+          "defaults": [],
+          "required": true,
+          "text": "Image (podman/docker) or LXC template: distro/release[/variant] (e.g. alpine/3.22, debian/bookworm) or the path of a rootfs tarball in the server's image directory (HORCRUX_IMAGE_DIR)",
+          "values": []
+        },
+        "memory": {
+          "defaults": [
+            "512"
+          ],
+          "required": false,
+          "text": "Memory in MB",
+          "values": []
+        },
+        "mp": {
+          "defaults": [],
+          "required": false,
+          "text": "Mount point, repeatable: mp=/srv,source=/host/dir[,ro=1] or mp=/data",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Container name",
+          "values": []
+        },
+        "nameserver": {
+          "defaults": [],
+          "required": false,
+          "text": "DNS server(s)",
+          "values": []
+        },
+        "net": {
+          "defaults": [],
+          "required": false,
+          "text": "NIC, repeatable: name=eth0,bridge=vmbr0,tag=20,ip=dhcp|10.0.0.5/24,gw=10.0.0.1",
+          "values": []
+        },
+        "onboot": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start when the host boots",
+          "values": []
+        },
+        "privileged": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Run privileged (no user namespace); default is unprivileged",
+          "values": []
+        },
+        "runtime": {
+          "defaults": [
+            "podman"
+          ],
+          "required": false,
+          "text": "Container runtime (podman [default], docker, lxc, incus, lxd; incus is the preferred system-container runtime)",
+          "values": []
+        },
+        "ssh-key": {
+          "defaults": [],
+          "required": false,
+          "text": "Root SSH public key, repeatable",
+          "values": []
+        },
+        "swap": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Swap in MB",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a new container (`pct create` for --runtime lxc)"
+    }
+  },
+  "feature": "POST /api/containers",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "POST /api/containers",
+  "web": {
+    "pages/container_create.rs#create_container": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/create_ct.rs#create_container": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux monitor storage": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "Storage pool name (optional, shows all if not specified)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show storage metrics"
+    }
+  },
+  "feature": "GET /api/monitoring/storage/:name",
+  "open": "P2",
+  "privilege": "AnyBelow { privilege: DatastoreAudit, prefix: \"/storage\" }",
+  "route": "GET /api/monitoring/storage/:name",
+  "web": {}
+}

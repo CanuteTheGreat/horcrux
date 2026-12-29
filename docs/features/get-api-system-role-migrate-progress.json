@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/role/migrate/progress",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/role/migrate/progress",
+  "web": {}
+}

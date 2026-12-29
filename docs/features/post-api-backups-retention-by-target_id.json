@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/backups/retention/:target_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage\" }",
+  "route": "POST /api/backups/retention/:target_id",
+  "web": {}
+}

@@ -1,0 +1,66 @@
+{
+  "commands": {
+    "horcrux import esxi plan": {
+      "args": {
+        "datastore": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "folder": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "host": {
+          "defaults": [],
+          "required": true,
+          "text": "ESXi host",
+          "values": []
+        },
+        "insecure-esxi": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Allow an untrusted ESXi TLS certificate",
+          "values": []
+        },
+        "password-file": {
+          "defaults": [],
+          "required": false,
+          "text": "Read the ESXi password here instead of prompting",
+          "values": []
+        },
+        "port": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "username": {
+          "defaults": [
+            "root"
+          ],
+          "required": false,
+          "text": "ESXi user",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Preview hardware and warnings without importing"
+    }
+  },
+  "feature": "POST /api/vms/import/esxi/preview",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/esxi/preview",
+  "web": {
+    "pages/vm_import_esxi.rs#esxi_preview": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -497,6 +497,7 @@ it commands::datastore::tests::directory_identity_and_no_overwrite
 it commands::doctor::tests::exit_status_of_the_tool_is_the_exit_status_of_doctor
 it commands::doctor::tests::flags_are_passed_through_untouched
 it commands::doctor::tests::missing_tool_says_how_to_install_it_and_exits_2
+it commands::contract::tests::feature_tree
 it commands::import::tests::source_body
 it commands::monitor::tests::api_metric_shapes_decode
 it commands::node::tests::maintenance_body_maps_the_flags
@@ -1272,6 +1273,7 @@ it os_type::tests::a_bus_or_card_the_user_picked_is_kept
 it os_type::tests::linux_is_virtio_and_other_changes_nothing
 it os_type::tests::too_little_memory_or_disk_says_what_to_do
 it os_type::tests::windows_11_gets_uefi_tpm_and_driverless_models
+it ovf_import_tests::disk_formats_and_single_disk_export_preview_then_replace
 it ovf_import_tests::ova_is_previewed_converted_and_imported_and_refusals_leave_nothing
 it package_update::tests::message_names_the_library_and_the_action
 it package_update::tests::recognises_the_loader_message_and_nothing_else
@@ -3295,6 +3297,8 @@ unit api::vm_import::tests::local_sources_must_be_inside_an_allowed_root
 unit api::vm_import::tests::local_sources_must_be_inside_an_allowed_root
 unit api::vm_import::tests::real_images_that_read_another_host_file_are_refused
 unit api::vm_import::tests::real_images_that_read_another_host_file_are_refused
+unit api::vm_import::tests::standalone_formats_and_hyperv_export
+unit api::vm_import::tests::standalone_formats_and_hyperv_export
 unit api::vm_import::tests::url_sources_may_not_reach_the_node_or_metadata
 unit api::vm_import::tests::url_sources_may_not_reach_the_node_or_metadata
 unit api::vm_import::tests::zstd_qcow2_on_a_qemu_without_zstd_gets_a_clear_message

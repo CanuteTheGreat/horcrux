@@ -1,0 +1,75 @@
+{
+  "commands": {},
+  "feature": "GET /api/monitoring/dashboards",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/monitoring/dashboards",
+  "web": {
+    "pages/ceph.rs#list": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"cephfs\"",
+      "<option value=\"chassis\"",
+      "<option value=\"hdd\"",
+      "<option value=\"host\"",
+      "<option value=\"nvme\"",
+      "<option value=\"osd\"",
+      "<option value=\"rack\"",
+      "<option value=\"rbd\"",
+      "<option value=\"rgw\"",
+      "<option value=\"ssd\""
+    ],
+    "pages/storage/san.rs#list": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "pages/system/console_settings.rs#list": [
+      "<option value=\"always\"",
+      "<option value=\"auto\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"never\"",
+      "<option value=\"touch\"",
+      "<option value=\"trackpad\"",
+      "<option value=\"type\"",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ],
+    "pages/vm_passthrough.rs#list": [
+      "<option value=\"\""
+    ],
+    "ui2/pages/storage/ceph.rs#list": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"cephfs\"",
+      "<option value=\"chassis\"",
+      "<option value=\"hdd\"",
+      "<option value=\"host\"",
+      "<option value=\"nvme\"",
+      "<option value=\"osd\"",
+      "<option value=\"rack\"",
+      "<option value=\"rbd\"",
+      "<option value=\"rgw\"",
+      "<option value=\"ssd\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/storage/san.rs#list": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

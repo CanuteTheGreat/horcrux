@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/ceph/pools",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/ceph/pools",
+  "web": {}
+}

@@ -1,0 +1,57 @@
+{
+  "commands": {
+    "horcrux ceph install": {
+      "args": {
+        "cluster-network": {
+          "defaults": [],
+          "required": false,
+          "text": "Separate replication network (CIDR) for a new cluster",
+          "values": []
+        },
+        "join": {
+          "defaults": [],
+          "required": false,
+          "text": "Join the cluster of this Horcrux node (host or host:port)",
+          "values": []
+        },
+        "join-password": {
+          "defaults": [],
+          "required": false,
+          "text": "Its password (or HORCRUX_JOIN_PASSWORD)",
+          "values": []
+        },
+        "join-user": {
+          "defaults": [],
+          "required": false,
+          "text": "Administrator on the --join node",
+          "values": []
+        },
+        "mon-ip": {
+          "defaults": [],
+          "required": false,
+          "text": "This node's monitor address (default: its address in the public network)",
+          "values": []
+        },
+        "new-cluster": {
+          "defaults": [],
+          "required": false,
+          "text": "Create a new cluster on this public network (CIDR), first monitor + manager here",
+          "values": []
+        },
+        "release": {
+          "defaults": [],
+          "required": true,
+          "text": "Release: major version (21) or name (umbrella, tentacle)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Install a Ceph release (and optionally create or join a cluster)"
+    }
+  },
+  "feature": "POST /api/ceph/install",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/ceph/install",
+  "web": {}
+}

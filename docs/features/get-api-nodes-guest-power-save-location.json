@@ -1,0 +1,23 @@
+{
+  "commands": {
+    "horcrux power save-location": {
+      "args": {
+        "action": {
+          "defaults": [
+            "status"
+          ],
+          "required": false,
+          "text": "status | create",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "The encrypted place saved memory goes to: `status` shows it and what is wrong, `create` makes it (or unlocks it) and re-checks every guest"
+    }
+  },
+  "feature": "GET /api/nodes/guest-power/save-location",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/nodes/guest-power/save-location",
+  "web": {}
+}

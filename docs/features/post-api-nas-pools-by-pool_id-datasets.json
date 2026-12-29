@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/pools/:pool_id/datasets",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/pools/:pool_id/datasets",
+  "web": {}
+}

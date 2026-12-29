@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "PUT /api/vms/:id",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",
+  "route": "PUT /api/vms/:id",
+  "web": {
+    "ui2/pages/guests/backup.rs#Backup": [
+      "<option value=\"snapshot\"",
+      "<option value=\"stop\"",
+      "<option value=\"suspend\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/common.rs#GuestDialogs": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/snapshots.rs#Snapshots": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

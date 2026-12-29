@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/notifications/matchers",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/notifications/matchers",
+  "web": {}
+}

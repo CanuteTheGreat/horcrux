@@ -1,0 +1,29 @@
+{
+  "commands": {},
+  "feature": "GET /api/k8s/clusters",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/k8s\" }",
+  "route": "GET /api/k8s/clusters",
+  "web": {
+    "pages/kubernetes/cluster_dashboard.rs#ClusterDashboard": [
+      "<option value=\"aks\"",
+      "<option value=\"eks\"",
+      "<option value=\"generic\"",
+      "<option value=\"gke\"",
+      "<option value=\"k3s\"",
+      "<option value=\"kind\"",
+      "<option value=\"microk8s\"",
+      "<option value=\"openshift\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "pages/kubernetes/management.rs#KubernetesManagement": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

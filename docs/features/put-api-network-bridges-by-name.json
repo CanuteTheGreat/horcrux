@@ -1,0 +1,17 @@
+{
+  "commands": {},
+  "feature": "PUT /api/network/bridges/:name",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "PUT /api/network/bridges/:name",
+  "web": {
+    "pages/host_bridges.rs#set_bridge_trunk_vlans": [
+      "<option value=\"\"",
+      "create_rw_signal(true)"
+    ],
+    "pages/host_bridges.rs#update_bridge": [
+      "<option value=\"\"",
+      "create_rw_signal(true)"
+    ]
+  }
+}

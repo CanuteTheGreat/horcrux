@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/gpu/mdev/devices/:uuid",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "DELETE /api/gpu/mdev/devices/:uuid",
+  "web": {
+    "pages/gpu.rs#delete_mdev": [
+      "<option value=\"\"",
+      "<option value=\"accelerator\"",
+      "<option value=\"all\"",
+      "<option value=\"bridge\"",
+      "<option value=\"gpu\"",
+      "<option value=\"network\"",
+      "<option value=\"storage\"",
+      "<option value=\"usb\"",
+      "create_signal(true)"
+    ]
+  }
+}

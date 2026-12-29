@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/containers/ws/exec/:ticket_id",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/containers/ws/exec/:ticket_id",
+  "web": {}
+}

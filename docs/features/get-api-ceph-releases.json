@@ -1,0 +1,14 @@
+{
+  "commands": {
+    "horcrux ceph releases": {
+      "args": {},
+      "leaf": true,
+      "text": "Ceph releases the package repositories carry for this node"
+    }
+  },
+  "feature": "GET /api/ceph/releases",
+  "open": "P2",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/ceph/releases",
+  "web": {}
+}

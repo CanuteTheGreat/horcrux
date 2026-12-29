@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux clone cancel": {
+      "args": {
+        "job_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Job ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Cancel a clone job"
+    }
+  },
+  "feature": "POST /api/clone-jobs/:id/cancel",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmClone, path: \"/vms\" }",
+  "route": "POST /api/clone-jobs/:id/cancel",
+  "web": {}
+}

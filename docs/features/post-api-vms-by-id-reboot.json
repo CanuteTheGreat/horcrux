@@ -1,0 +1,66 @@
+{
+  "commands": {
+    "horcrux vm restart": {
+      "args": {
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Force it off if the guest ignores the power button",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "timeout": {
+          "defaults": [
+            "60"
+          ],
+          "required": false,
+          "text": "Seconds to wait for the guest to power off",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Reboot a VM: clean shutdown, then start (a guest that ignores the power button is left running and the command fails; --force kills it)"
+    }
+  },
+  "feature": "POST /api/vms/:id/reboot",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/reboot",
+  "web": {
+    "components/vm_power.rs#reboot_vm": [],
+    "pages/vm_list.rs#reboot_vm": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/console.rs#reboot_vm": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#reboot_vm": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

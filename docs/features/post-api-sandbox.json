@@ -1,0 +1,97 @@
+{
+  "commands": {
+    "horcrux sandbox start": {
+      "args": {
+        "clipboard": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "cpus": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "memory-mb": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "network": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "off",
+            "internet-only",
+            "full"
+          ]
+        },
+        "preset": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "share": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "startup-command": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "time-limit-secs": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Launch a fresh Linux desktop"
+    }
+  },
+  "feature": "POST /api/sandbox",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "POST /api/sandbox",
+  "web": {
+    "components/sandbox.rs#SandboxLaunch": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#SandboxLaunch": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

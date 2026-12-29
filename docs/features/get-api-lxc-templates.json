@@ -1,0 +1,64 @@
+{
+  "commands": {
+    "horcrux container list": {
+      "args": {},
+      "leaf": true,
+      "text": "List all containers"
+    },
+    "horcrux container template list": {
+      "args": {},
+      "leaf": true,
+      "text": "Downloaded templates (`pveam list`)"
+    },
+    "horcrux domain template list": {
+      "args": {},
+      "leaf": true,
+      "text": null
+    }
+  },
+  "feature": "GET /api/lxc/templates",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/lxc/templates",
+  "web": {
+    "pages/container_create.rs#get_lxc_templates": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ],
+    "pages/lxc/mod.rs#get_lxc_templates": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/create_ct.rs#get_lxc_templates": [
+      "<option value=\"\"",
+      "<option value=\"auto\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"dhcp\"",
+      "<option value=\"none\"",
+      "<option value=\"none\"",
+      "<option value=\"static\"",
+      "<option value=\"static\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "POST /api/ha/fencing/devices",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/fencing/devices",
+  "web": {
+    "pages/ha/failover.rs#add_fencing_device": [
+      "<option value=\"Drac\"",
+      "<option value=\"Ilo\"",
+      "<option value=\"Ipmi\"",
+      "<option value=\"Libvirt\"",
+      "<option value=\"Manual\"",
+      "<option value=\"Redfish\"",
+      "<option value=\"SnmpPdu\"",
+      "<option value=\"Ssh\""
+    ]
+  }
+}

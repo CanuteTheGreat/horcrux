@@ -1,0 +1,90 @@
+{
+  "commands": {
+    "horcrux import esxi run": {
+      "args": {
+        "bridge": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "datastore": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "folder": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "host": {
+          "defaults": [],
+          "required": true,
+          "text": "ESXi host",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "insecure-esxi": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Allow an untrusted ESXi TLS certificate",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "password-file": {
+          "defaults": [],
+          "required": false,
+          "text": "Read the ESXi password here instead of prompting",
+          "values": []
+        },
+        "port": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "username": {
+          "defaults": [
+            "root"
+          ],
+          "required": false,
+          "text": "ESXi user",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Copy a powered-off VM"
+    }
+  },
+  "feature": "POST /api/vms/import/esxi",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/import/esxi",
+  "web": {
+    "pages/vm_import_esxi.rs#esxi_import": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)"
+    ]
+  }
+}

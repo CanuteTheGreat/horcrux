@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux backup delete-job": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a backup job (its backups are kept)"
+    }
+  },
+  "feature": "DELETE /api/backup-jobs/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/backup-jobs/:id",
+  "web": {}
+}

@@ -1,0 +1,21 @@
+{
+  "commands": {},
+  "feature": "GET /api/console/recordings",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/console/recordings",
+  "web": {
+    "pages/system/console_settings.rs#RecordingFields": [
+      "<option value=\"always\"",
+      "<option value=\"auto\"",
+      "<option value=\"both\"",
+      "<option value=\"clipboard\"",
+      "<option value=\"never\"",
+      "<option value=\"touch\"",
+      "<option value=\"trackpad\"",
+      "<option value=\"type\"",
+      "create_rw_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "commands": {
+    "horcrux ha status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show HA status"
+    }
+  },
+  "feature": "GET /api/ha/status",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/ha/status",
+  "web": {
+    "pages/ha/dashboard.rs#get_ha_status": [
+      "create_signal(false)"
+    ]
+  }
+}

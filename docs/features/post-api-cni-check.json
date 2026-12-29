@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/cni/check",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "POST /api/cni/check",
+  "web": {}
+}

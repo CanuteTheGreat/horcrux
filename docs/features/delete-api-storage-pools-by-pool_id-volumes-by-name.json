@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/storage/pools/:pool_id/volumes/:name",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage/:pool_id\" }",
+  "route": "DELETE /api/storage/pools/:pool_id/volumes/:name",
+  "web": {}
+}

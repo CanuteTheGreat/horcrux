@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux migrate": {
+      "args": {
+        "migration-type": {
+          "defaults": [
+            "live"
+          ],
+          "required": false,
+          "text": "Migration type (live, offline, online)",
+          "values": []
+        },
+        "target_node": {
+          "defaults": [],
+          "required": true,
+          "text": "Target node name",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "VM ID to migrate",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Live VM migration"
+    }
+  },
+  "feature": "POST /api/migrate/:vm_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmMigrate, path: \"/vms/:vm_id\" }",
+  "route": "POST /api/migrate/:vm_id",
+  "web": {}
+}

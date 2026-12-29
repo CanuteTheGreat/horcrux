@@ -1,0 +1,12 @@
+{
+  "commands": {
+    "horcrux netvm image adopt": {
+      "args": {},
+      "leaf": true,
+      "text": "Verify the installed package's image (signature with the pinned key, hashes, age) and make it active when it is newer. Takes effect at the next net VM start"
+    }
+  },
+  "feature": "horcrux netvm image adopt",
+  "open": "P2",
+  "web": {}
+}

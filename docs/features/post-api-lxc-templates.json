@@ -1,0 +1,30 @@
+{
+  "commands": {
+    "horcrux container template download": {
+      "args": {
+        "template": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Download a template: distro/release[/variant] (`pveam download`)"
+    }
+  },
+  "feature": "POST /api/lxc/templates",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage\" }",
+  "route": "POST /api/lxc/templates",
+  "web": {
+    "pages/lxc/mod.rs#download_lxc_template": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

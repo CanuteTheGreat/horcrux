@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "POST /api/tls/acme/order",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/system\" }",
+  "route": "POST /api/tls/acme/order",
+  "web": {
+    "pages/auth/certificates.rs#order_acme_certificate": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

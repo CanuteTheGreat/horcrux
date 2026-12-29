@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "GET /api/security/blocks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/security/blocks",
+  "web": {
+    "pages/security_activity.rs#list_blocked_clients": [
+      "<option value=\"\""
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "commands": {
+    "horcrux sandbox list": {
+      "args": {},
+      "leaf": true,
+      "text": "List your running sandboxes"
+    }
+  },
+  "feature": "GET /api/sandbox",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "GET /api/sandbox",
+  "web": {
+    "components/sandbox.rs#launched_meanwhile": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_signal(false)"
+    ],
+    "components/sandbox.rs#sandbox_ids": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#launched_meanwhile": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
+    "ui2/pages/guests/sandbox.rs#sandbox_ids": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"false\"",
+      "<option value=\"full\"",
+      "<option value=\"internet-only\"",
+      "<option value=\"none\"",
+      "<option value=\"off\"",
+      "<option value=\"true\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

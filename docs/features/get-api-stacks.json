@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/stacks",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/containers\" }",
+  "route": "GET /api/stacks",
+  "web": {
+    "pages/container_stacks.rs#get_stacks": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#get_stacks": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

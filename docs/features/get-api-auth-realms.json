@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/realms",
+  "open": "P2",
+  "privilege": "Public",
+  "route": "GET /api/auth/realms",
+  "web": {
+    "pages/login.rs#get_login_realms": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/shell_pages/login.rs#get_login_realms": [
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

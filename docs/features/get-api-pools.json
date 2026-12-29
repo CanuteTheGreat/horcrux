@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/pools",
+  "open": "P2",
+  "privilege": "AnyBelow { privilege: PoolAudit, prefix: \"/pool\" }",
+  "route": "GET /api/pools",
+  "web": {
+    "pages/resource_pools.rs#list_resource_pools": [],
+    "ui2/pages/storage/rpools.rs#list_resource_pools": [
+      "create_rw_signal(false)"
+    ]
+  }
+}

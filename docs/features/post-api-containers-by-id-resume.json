@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/containers/:id/resume",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmPowerMgmt, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/resume",
+  "web": {}
+}

@@ -1,0 +1,40 @@
+{
+  "commands": {},
+  "feature": "GET /api/gpu/pci/status",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/gpu/pci/status",
+  "web": {
+    "pages/nas/iscsi.rs#status": [
+      "<option value=\"chap\"",
+      "<option value=\"mutual_chap\"",
+      "<option value=\"none\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/nas/pools.rs#status": [
+      "<option value=\"mirror\"",
+      "<option value=\"raidz1\"",
+      "<option value=\"raidz2\"",
+      "<option value=\"raidz3\"",
+      "<option value=\"stripe\"",
+      "create_signal(true)"
+    ],
+    "pages/nas/protection.rs#status": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "pages/system/about.rs#status": [],
+    "pages/system/occlumency_devices.rs#status": [],
+    "ui2/pages/console/console.rs#status": [
+      "create_rw_signal(0)",
+      "create_rw_signal(0)",
+      "create_rw_signal(1)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

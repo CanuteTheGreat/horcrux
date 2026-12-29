@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "POST /api/images/pull",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "POST /api/images/pull",
+  "web": {
+    "pages/container_images.rs#pull_image": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#pull_image": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

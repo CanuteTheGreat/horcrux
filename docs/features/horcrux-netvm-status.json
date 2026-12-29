@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux netvm status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "State of the net VM: up, restarting, failed (stays down after too many crashes), the zones and the last crash"
+    }
+  },
+  "feature": "horcrux netvm status",
+  "open": "P2",
+  "web": {}
+}

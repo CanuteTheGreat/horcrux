@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux domain list": {
+      "args": {},
+      "leaf": true,
+      "text": "List domains with their label (colour name and text), state and pending template update"
+    },
+    "horcrux domain template list": {
+      "args": {},
+      "leaf": true,
+      "text": null
+    }
+  },
+  "feature": "GET /api/domains",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/vms\" }",
+  "route": "GET /api/domains",
+  "web": {
+    "pages/domains.rs#DomainsPage": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/system/boot-environments/snapshots/:be/:snap",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "DELETE /api/system/boot-environments/snapshots/:be/:snap",
+  "web": {}
+}

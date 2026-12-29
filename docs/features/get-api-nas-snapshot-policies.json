@@ -1,0 +1,13 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/snapshot-policies",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/snapshot-policies",
+  "web": {
+    "pages/nas/protection.rs#ProtectionPage": [
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

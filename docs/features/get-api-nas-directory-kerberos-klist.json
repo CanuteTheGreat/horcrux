@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/directory/kerberos/klist",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/directory/kerberos/klist",
+  "web": {}
+}

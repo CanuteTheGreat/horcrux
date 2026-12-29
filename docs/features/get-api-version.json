@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/version",
+  "open": "P2",
+  "privilege": "Public",
+  "route": "GET /api/version",
+  "web": {
+    "components/product_version.rs#ProductVersion": []
+  }
+}

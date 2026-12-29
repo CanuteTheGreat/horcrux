@@ -1,0 +1,31 @@
+{
+  "commands": {},
+  "feature": "GET /api/vms/:id/snapshots/tree",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/vms/:id/snapshots/tree",
+  "web": {
+    "ui2/pages/backups/snapshots.rs#get_vm_snapshot_tree": [
+      "<option value=\"global\"",
+      "<option value=\"largest_first\"",
+      "<option value=\"least_used_first\"",
+      "<option value=\"manual\"",
+      "<option value=\"oldest_first\"",
+      "<option value=\"perpool\"",
+      "<option value=\"pervm\"",
+      "create_rw_signal(\"daily\")",
+      "create_rw_signal(\"oldest_first\")",
+      "create_rw_signal(\"pervm\")",
+      "create_rw_signal(\"snaps\")",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

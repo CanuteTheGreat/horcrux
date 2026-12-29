@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nodes/summary",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/nodes/summary",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/sandbox/settings",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "GET /api/sandbox/settings",
+  "web": {}
+}

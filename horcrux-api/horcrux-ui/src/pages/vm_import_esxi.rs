@@ -2,15 +2,16 @@
 //! the mapping, copy + convert one (it must be powered off and have no
 //! snapshots). Credentials are sent with each request only.
 use crate::api::{self, ovf};
+use horcrux_common::import_schema as schema;
 use leptos::*;
 use leptos_router::A;
 
 #[component]
 pub fn VmImportEsxiPage() -> impl IntoView {
     let host = create_rw_signal(String::new());
-    let user = create_rw_signal("root".to_string());
+    let user = create_rw_signal(schema::USERNAME_DEFAULT.to_string());
     let pass = create_rw_signal(String::new());
-    let verify = create_rw_signal(false);
+    let verify = create_rw_signal(schema::VERIFY_TLS_DEFAULT);
     let id = create_rw_signal(String::new());
     let name = create_rw_signal(String::new());
     let bridge = create_rw_signal(String::new());
@@ -105,13 +106,13 @@ pub fn VmImportEsxiPage() -> impl IntoView {
             </p>
             {move || error.get().map(|e| view! { <div class="alert alert-error" id="esxi-error">{e}</div> })}
             <div class="form-row">
-                <label for="esxi-host">"ESXi host"</label>
+                <label for="esxi-host">{schema::HOST_DESCRIPTION}</label>
                 <input id="esxi-host" type="text" placeholder="esxi1.lab" prop:value=host on:input=move |ev| host.set(event_target_value(&ev))/>
-                <label for="esxi-user">"User"</label>
+                <label for="esxi-user">{schema::USERNAME_DESCRIPTION}</label>
                 <input id="esxi-user" type="text" prop:value=user on:input=move |ev| user.set(event_target_value(&ev))/>
                 <label for="esxi-pass">"Password"</label>
                 <input id="esxi-pass" type="password" autocomplete="off" prop:value=pass on:input=move |ev| pass.set(event_target_value(&ev))/>
-                <label><input id="esxi-verify" type="checkbox" prop:checked=verify on:change=move |ev| verify.set(event_target_checked(&ev))/>" Verify certificate"</label>
+                <label><input id="esxi-verify" type="checkbox" prop:checked=verify on:change=move |ev| verify.set(event_target_checked(&ev))/>{schema::VERIFY_TLS_DESCRIPTION}</label>
                 <button class="btn btn-primary" id="esxi-list" disabled=busy on:click=do_list>"List VMs"</button>
             </div>
             <table class="data-table" id="esxi-vms">

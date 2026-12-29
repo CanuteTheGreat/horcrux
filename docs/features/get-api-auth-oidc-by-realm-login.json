@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/auth/oidc/:realm/login",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /api/auth/oidc/:realm/login",
+  "web": {}
+}

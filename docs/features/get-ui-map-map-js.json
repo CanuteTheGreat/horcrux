@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /ui-map/map.js",
+  "open": "P3",
+  "privilege": "Public",
+  "route": "GET /ui-map/map.js",
+  "web": {}
+}

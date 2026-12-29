@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/users/:id/permissions",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "POST /api/users/:id/permissions",
+  "web": {}
+}

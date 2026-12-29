@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux updates set": {
+      "args": {
+        "track": {
+          "defaults": [],
+          "required": false,
+          "text": "stable (releases), testing (release candidates) or daily (main)",
+          "values": []
+        },
+        "updates": {
+          "defaults": [],
+          "required": false,
+          "text": "none (nothing is installed or checked automatically), in-series (only inside the installed series) or all",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Choose the track and/or what may be installed"
+    }
+  },
+  "feature": "horcrux updates set",
+  "open": "P2",
+  "web": {}
+}

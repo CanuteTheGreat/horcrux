@@ -1,0 +1,11 @@
+{
+  "commands": {},
+  "feature": "POST /api/auth/logout",
+  "open": "P2",
+  "privilege": "Authenticated",
+  "route": "POST /api/auth/logout",
+  "web": {
+    "pages/auth/user_menu.rs#logout": [],
+    "ui2/components/shell.rs#logout": []
+  }
+}

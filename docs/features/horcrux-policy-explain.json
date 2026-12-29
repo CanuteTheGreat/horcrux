@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux policy explain": {
+      "args": {
+        "from": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "to": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Which services are allowed FROM -> TO, and by which rule line"
+    }
+  },
+  "feature": "horcrux policy explain",
+  "open": "P2",
+  "web": {}
+}

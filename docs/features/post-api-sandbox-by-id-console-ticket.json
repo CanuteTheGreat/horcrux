@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/sandbox/:id/console/ticket",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmSandbox, path: \"/vms\" }",
+  "route": "POST /api/sandbox/:id/console/ticket",
+  "web": {}
+}

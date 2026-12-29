@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas snapshot-list": {
+      "args": {
+        "dataset_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Dataset ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List dataset snapshots"
+    }
+  },
+  "feature": "GET /api/nas/datasets/:dataset_id/snapshots",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/datasets/:dataset_id/snapshots",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/nas/snapshot-policies",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/snapshot-policies",
+  "web": {}
+}

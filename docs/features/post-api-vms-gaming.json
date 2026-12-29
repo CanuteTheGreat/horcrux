@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/gaming",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/gaming",
+  "web": {}
+}

@@ -1,0 +1,23 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/releases/:release/upgrade",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/helm/releases/:release/upgrade",
+  "web": {
+    "pages/kubernetes/helm/releases.rs#upgrade_helm_release": [
+      "<option value=\"\"",
+      "<option value=\"deployed\"",
+      "<option value=\"failed\"",
+      "<option value=\"pending-install\"",
+      "<option value=\"pending-upgrade\"",
+      "<option value=\"uninstalled\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

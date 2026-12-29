@@ -1,0 +1,38 @@
+{
+  "commands": {
+    "horcrux user grant": {
+      "args": {
+        "permission": {
+          "defaults": [],
+          "required": true,
+          "text": "Role, optionally with the path it applies to: \"VMUser@/vms/100\" (default path \"/\"). See `horcrux user roles`",
+          "values": []
+        },
+        "username": {
+          "defaults": [],
+          "required": true,
+          "text": "Username",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Grant a role on a path (Proxmox-style ACL)"
+    }
+  },
+  "feature": "POST /api/acl",
+  "privilege": "Authenticated",
+  "route": "POST /api/acl",
+  "web": {
+    "pages/auth/access.rs#add_acl": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

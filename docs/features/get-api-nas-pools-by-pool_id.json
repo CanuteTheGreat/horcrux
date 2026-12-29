@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux nas pool-show": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Pool ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show NAS pool details"
+    }
+  },
+  "feature": "GET /api/nas/pools/:pool_id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/pools/:pool_id",
+  "web": {}
+}

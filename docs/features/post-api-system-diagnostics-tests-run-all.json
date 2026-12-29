@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "POST /api/system/diagnostics/tests/run-all",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/system/diagnostics/tests/run-all",
+  "web": {
+    "pages/system/diagnostics.rs#run_all_diagnostic_tests": [
+      "create_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "GET /api/groups",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/access/groups\" }",
+  "route": "GET /api/groups",
+  "web": {
+    "pages/auth/access.rs#get_groups": [
+      "<option value=\"\"",
+      "<option value=\"ad\"",
+      "<option value=\"group\"",
+      "<option value=\"ldap\"",
+      "<option value=\"openid\"",
+      "<option value=\"pam\"",
+      "<option value=\"user\"",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux nas snapshot-create": {
+      "args": {
+        "dataset_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Dataset ID",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Snapshot name",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create a snapshot"
+    }
+  },
+  "feature": "POST /api/nas/datasets/:dataset_id/snapshots",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "POST /api/nas/datasets/:dataset_id/snapshots",
+  "web": {}
+}

@@ -1,0 +1,15 @@
+{
+  "commands": {},
+  "feature": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/deployments/:deployment/scale",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/k8s\" }",
+  "route": "POST /api/k8s/clusters/:cluster_id/namespaces/:namespace/deployments/:deployment/scale",
+  "web": {
+    "pages/kubernetes/workloads/deployments.rs#scale_deployment": [
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)",
+      "create_signal(true)"
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "commands": {
+    "horcrux cluster status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show cluster status"
+    }
+  },
+  "feature": "GET /api/cluster/status",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/status",
+  "web": {
+    "pages/ha/failover.rs#get_cluster_status_view": [
+      "<option value=\"Drac\"",
+      "<option value=\"Ilo\"",
+      "<option value=\"Ipmi\"",
+      "<option value=\"Libvirt\"",
+      "<option value=\"Manual\"",
+      "<option value=\"Redfish\"",
+      "<option value=\"SnmpPdu\"",
+      "<option value=\"Ssh\""
+    ]
+  }
+}

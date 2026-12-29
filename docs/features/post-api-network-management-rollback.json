@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "POST /api/network/management/rollback",
+  "open": "P1",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "POST /api/network/management/rollback",
+  "web": {
+    "ui2/pages/network/netapi.rs#mgmt_answer": []
+  }
+}

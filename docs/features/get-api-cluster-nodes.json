@@ -1,0 +1,40 @@
+{
+  "commands": {
+    "horcrux cluster list": {
+      "args": {},
+      "leaf": true,
+      "text": "List cluster nodes"
+    },
+    "horcrux monitor cluster": {
+      "args": {},
+      "leaf": true,
+      "text": "Show cluster metrics"
+    }
+  },
+  "feature": "GET /api/cluster/nodes",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/cluster\" }",
+  "route": "GET /api/cluster/nodes",
+  "web": {
+    "pages/dashboard/basic_dashboard.rs#get_cluster_nodes": [],
+    "pages/system/logs.rs#get_cluster_nodes": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"1000\"",
+      "<option value=\"200\"",
+      "<option value=\"50\"",
+      "<option value=\"500\"",
+      "<option value=\"5000\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ],
+    "ui2/pages/storage/san.rs#get_cluster_nodes": [
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

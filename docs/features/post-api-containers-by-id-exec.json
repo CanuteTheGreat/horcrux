@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux container exec": {
+      "args": {
+        "command": {
+          "defaults": [],
+          "required": false,
+          "text": "Command to execute",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Container ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Execute command in container"
+    }
+  },
+  "feature": "POST /api/containers/:id/exec",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/containers/:id\" }",
+  "route": "POST /api/containers/:id/exec",
+  "web": {}
+}

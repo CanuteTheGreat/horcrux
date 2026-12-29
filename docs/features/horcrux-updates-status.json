@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux updates status": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Track, policy, newest version of each track, installed build, last check and next run (the default)"
+    }
+  },
+  "feature": "horcrux updates status",
+  "open": "P2",
+  "web": {}
+}

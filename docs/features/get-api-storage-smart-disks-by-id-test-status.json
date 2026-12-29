@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/storage/smart/disks/:id/test/status",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/storage/smart/disks/:id/test/status",
+  "web": {}
+}

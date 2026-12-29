@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/infra-map/keys/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/infra-map/keys/:id",
+  "web": {
+    "pages/infra_map.rs#InfraMapPage": [
+      "<option value=\"basic\"",
+      "<option value=\"full\"",
+      "<option value=\"patronus\"",
+      "<option value=\"proxmox\"",
+      "<option value=\"stats\"",
+      "<option value=\"view\"",
+      "create_signal(true)"
+    ]
+  }
+}

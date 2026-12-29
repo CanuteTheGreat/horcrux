@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/san/fc",
+  "open": "P3",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/san/fc",
+  "web": {}
+}

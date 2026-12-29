@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/nas/snapshot-policies/:policy_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",
+  "route": "GET /api/nas/snapshot-policies/:policy_id",
+  "web": {}
+}

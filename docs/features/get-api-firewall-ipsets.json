@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux inspect ipsets": {
+      "args": {},
+      "leaf": true,
+      "text": "Show firewall IP sets"
+    }
+  },
+  "feature": "GET /api/firewall/ipsets",
+  "privilege": "Privilege { privilege: SdnAudit, path: \"/sdn\" }",
+  "route": "GET /api/firewall/ipsets",
+  "web": {
+    "pages/firewall_objects.rs#list_fw_ipsets": [
+      "<option value=\"accept\"",
+      "<option value=\"accept\"",
+      "<option value=\"drop\"",
+      "<option value=\"drop\""
+    ],
+    "ui2/pages/network/firewall.rs#list_fw_ipsets": [
+      "<option value=\"\"",
+      "<option value=\"ACCEPT\"",
+      "<option value=\"DROP\"",
+      "<option value=\"REJECT\"",
+      "<option value=\"accept\"",
+      "<option value=\"drop\"",
+      "<option value=\"icmp\"",
+      "<option value=\"in\"",
+      "<option value=\"out\"",
+      "<option value=\"tcp\"",
+      "<option value=\"udp\"",
+      "create_rw_signal(\"rules\")",
+      "create_rw_signal(false)"
+    ]
+  }
+}

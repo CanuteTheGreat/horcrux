@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/sdn/ovs/bridges",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SdnAllocate, path: \"/sdn\" }",
+  "route": "POST /api/sdn/ovs/bridges",
+  "web": {}
+}

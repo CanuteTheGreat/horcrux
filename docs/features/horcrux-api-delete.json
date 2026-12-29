@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux api delete": {
+      "args": {
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "DELETE a resource"
+    }
+  },
+  "feature": "horcrux api delete",
+  "open": "P2",
+  "web": {}
+}

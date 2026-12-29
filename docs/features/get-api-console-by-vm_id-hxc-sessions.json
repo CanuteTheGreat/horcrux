@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/console/:vm_id/hxc/sessions",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConsole, path: \"/vms/:vm_id\" }",
+  "route": "GET /api/console/:vm_id/hxc/sessions",
+  "web": {}
+}

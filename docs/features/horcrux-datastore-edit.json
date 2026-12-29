@@ -1,0 +1,36 @@
+{
+  "commands": {
+    "horcrux datastore edit": {
+      "args": {
+        "comment": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "compression": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": [
+            "dedup",
+            "zstd",
+            "gzip",
+            "none"
+          ]
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change defaults for future backups"
+    }
+  },
+  "feature": "horcrux datastore edit",
+  "open": "P2",
+  "web": {}
+}

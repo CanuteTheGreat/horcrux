@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "PUT /api/stacks/:id",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "PUT /api/stacks/:id",
+  "web": {
+    "pages/container_stacks.rs#update_stack": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#update_stack": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

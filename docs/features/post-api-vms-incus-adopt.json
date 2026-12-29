@@ -1,0 +1,12 @@
+{
+  "commands": {},
+  "feature": "POST /api/vms/incus/adopt",
+  "open": "P1",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/vms/incus/adopt",
+  "web": {
+    "pages/vm_incus.rs#VmIncusPage": [
+      "create_signal(false)"
+    ]
+  }
+}

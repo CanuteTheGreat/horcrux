@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/monitoring/containers",
+  "open": "P3",
+  "privilege": "AnyBelow { privilege: VmAudit, prefix: \"/containers\" }",
+  "route": "GET /api/monitoring/containers",
+  "web": {}
+}

@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/cloudinit/:vm_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:vm_id\" }",
+  "route": "POST /api/cloudinit/:vm_id",
+  "web": {}
+}

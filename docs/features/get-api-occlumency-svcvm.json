@@ -1,0 +1,10 @@
+{
+  "commands": {},
+  "feature": "GET /api/occlumency/svcvm",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/occlumency/svcvm",
+  "web": {
+    "pages/system/occlumency_devices.rs#DevicesPage": []
+  }
+}

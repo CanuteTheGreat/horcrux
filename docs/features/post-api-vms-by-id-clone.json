@@ -1,0 +1,74 @@
+{
+  "commands": {
+    "horcrux clone create": {
+      "args": {
+        "full": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Full clone: an independent copy of the disk (the default)",
+          "values": []
+        },
+        "linked": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Linked clone: a qcow2 overlay on the source VM's disk (the source can't be deleted while the clone exists)",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "New VM name",
+          "values": []
+        },
+        "start": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start after clone",
+          "values": []
+        },
+        "vm_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Source VM ID",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Clone a VM"
+    }
+  },
+  "feature": "POST /api/vms/:id/clone",
+  "privilege": "Privilege { privilege: VmClone, path: \"/vms/:id\" }",
+  "route": "POST /api/vms/:id/clone",
+  "web": {
+    "pages/vm_list.rs#clone_vm_to": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ],
+    "ui2/pages/guests/common.rs#clone_vm": [
+      "<option value=\"full\"",
+      "<option value=\"linked\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)",
+      "create_rw_signal(true)"
+    ],
+    "ui2/pages/guests/snapshots.rs#clone_vm_to": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

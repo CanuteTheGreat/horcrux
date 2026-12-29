@@ -1,0 +1,18 @@
+{
+  "commands": {},
+  "feature": "DELETE /api/volumes/:name",
+  "open": "P2",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/containers\" }",
+  "route": "DELETE /api/volumes/:name",
+  "web": {
+    "pages/container_volumes.rs#remove_volume": [
+      "create_signal(true)"
+    ],
+    "ui2/pages/console/runtime.rs#remove_volume": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

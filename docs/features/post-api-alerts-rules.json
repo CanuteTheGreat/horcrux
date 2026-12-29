@@ -1,0 +1,19 @@
+{
+  "commands": {},
+  "feature": "POST /api/alerts/rules",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/alerts/rules",
+  "web": {
+    "pages/monitoring/alert_center.rs#create_alert_rule": [
+      "<option value=\"10080\"",
+      "<option value=\"1440\"",
+      "<option value=\"15\"",
+      "<option value=\"240\"",
+      "<option value=\"60\"",
+      "create_signal(false)",
+      "create_signal(false)",
+      "create_signal(true)"
+    ]
+  }
+}
