@@ -1,3 +1,4 @@
+//! registry-order: 60
 //! `horcrux policy`: the inter-domain policy of an Occlumency host (design section 6).
 //! Local only (root on the host, no login): it reads the policy file, asks the running manager for the domain list over the
 //! root-only local admin socket (the manager reads its own signed domain records: the ONE source of the list) and drives
@@ -10,6 +11,29 @@ use horcrux_policy::paths::{with_netvm, Paths};
 use horcrux_policy::store::{ApplyError, Preview, RealNft, Store};
 use horcrux_policy::*;
 use std::path::{Path, PathBuf};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Inter-domain policy of an Occlumency host: check, preview, apply, undo, explain, audit
+    Policy {
+        #[command(subcommand)]
+        command: crate::commands::policy::PolicyCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Policy { command } => Some(run(command)),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum PolicyCommands {

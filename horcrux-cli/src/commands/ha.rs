@@ -1,9 +1,57 @@
+//! registry-order: 180
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::HaCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum HaCommands {
+    /// List HA resources
+    List,
+    /// Add VM to HA
+    Add {
+        /// VM ID
+        vm_id: u32,
+        /// HA group
+        #[arg(short, long, default_value = "default")]
+        group: String,
+        /// Priority (0-1000)
+        #[arg(short, long, default_value = "100")]
+        priority: u32,
+    },
+    /// Remove VM from HA
+    Remove { vm_id: u32 },
+    /// Show HA status
+    Status,
+    /// Create HA group
+    CreateGroup {
+        /// Group name
+        name: String,
+        /// Allowed nodes (comma-separated)
+        #[arg(short, long)]
+        nodes: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage high availability
+    Ha {
+        #[command(subcommand)]
+        command: HaCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Ha { command } => handle_ha_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 struct HaResource {

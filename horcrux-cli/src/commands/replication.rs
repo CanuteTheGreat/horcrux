@@ -1,10 +1,54 @@
+//! registry-order: 280
 //! Replication management commands
 use crate::api::ApiClient;
 use crate::output::{self, format_bytes, OutputFormat};
-use crate::ReplicationCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum ReplicationCommands {
+    /// List replication jobs
+    List,
+    /// Show replication job details
+    Show { id: String },
+    /// Create replication job
+    Create {
+        /// Source VM ID
+        vm_id: String,
+        /// Target node
+        #[arg(short, long)]
+        target_node: String,
+        /// Schedule (hourly, daily, weekly, manual)
+        #[arg(short, long, default_value = "daily")]
+        schedule: String,
+    },
+    /// Execute replication job now
+    Execute { id: String },
+    /// Delete replication job
+    Delete { id: String },
+    /// Show replication status
+    Status { id: String },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage replication jobs
+    Replication {
+        #[command(subcommand)]
+        command: ReplicationCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Replication { command } => handle_replication_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReplicationJob {

@@ -1,3 +1,4 @@
+//! registry-order: 20
 //! Discover documented routes and call any JSON endpoint with normal CLI credentials.
 use crate::api::ApiClient;
 use crate::output::{print_single, OutputFormat};
@@ -5,6 +6,25 @@ use anyhow::{ensure, Context, Result};
 use clap::Subcommand;
 use reqwest::Method;
 use serde_json::{json, Value};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Explore the server schema and call JSON API endpoints
+    Api {
+        #[command(subcommand)]
+        command: crate::commands::shell::Shell,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Api { command } => run(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum Shell {

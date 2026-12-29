@@ -1,7 +1,36 @@
+//! registry-order: 190
 use crate::api::ApiClient;
 use crate::output;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Live VM migration
+    Migrate {
+        /// VM ID to migrate
+        vm_id: String,
+        /// Target node name
+        target_node: String,
+        /// Migration type (live, offline, online)
+        #[arg(short, long, default_value = "live")]
+        migration_type: String,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Migrate {
+                vm_id,
+                target_node,
+                migration_type,
+            } => handle_migrate_command(&vm_id, &target_node, &migration_type, ctx.api).await,
+        }
+    }
+}
+
 
 #[derive(Serialize)]
 struct MigrateRequest {

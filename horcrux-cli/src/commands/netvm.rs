@@ -1,3 +1,4 @@
+//! registry-order: 70
 //! `horcrux netvm`: the Occlumency net service VM on THIS machine (docs/NETVM.md). Local only, like `horcrux role`: it reads the supervisor's published
 //! state under /run and signals the supervisor daemon; it needs no manager and no login. Nothing here starts anything on a host without
 //! /etc/horcrux/occlumency/netvm.toml.
@@ -7,6 +8,29 @@ use clap::Subcommand;
 use horcrux_netvm::config::{Config, CONFIG_PATH};
 use horcrux_netvm::status::{self, State};
 use std::path::{Path, PathBuf};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// The Occlumency net service VM on this host: status, restart, update proxy (opt-in; docs/NETVM.md)
+    Netvm {
+        #[command(subcommand)]
+        command: crate::commands::netvm::NetvmCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Netvm { command } => Some(run(command)),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum NetvmCommands {

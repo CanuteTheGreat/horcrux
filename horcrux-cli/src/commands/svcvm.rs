@@ -1,3 +1,4 @@
+//! registry-order: 85
 //! `horcrux svcvm`: the Occlumency USB and audio service VMs on THIS machine (docs/OCCLUMENCY-USB-AUDIO.md). Local only, like `netvm` and `role`:
 //! it reads what the daemon published under /run, writes the owner's decisions into the state store and signals the daemon. Nothing here starts a
 //! thing on a host without /etc/horcrux/occlumency/svcvm.toml.
@@ -8,6 +9,29 @@ use horcrux_svcvm::config::{Config, CONFIG_PATH};
 use horcrux_svcvm::ops;
 use horcrux_svcvm::store::Store;
 use std::path::{Path, PathBuf};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// The Occlumency USB and audio service VMs on this host: pending prompts, allow/deny, audio rules (opt-in; docs/OCCLUMENCY-USB-AUDIO.md)
+    Svcvm {
+        #[command(subcommand)]
+        command: crate::commands::svcvm::SvcvmCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Svcvm { command } => Some(run(command)),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum SvcvmCommands {

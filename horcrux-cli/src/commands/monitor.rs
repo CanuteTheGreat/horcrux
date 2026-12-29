@@ -1,9 +1,52 @@
+//! registry-order: 210
 use crate::api::ApiClient;
 use crate::output::{format_bytes, format_duration, OutputFormat};
-use crate::MonitorCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum MonitorCommands {
+    /// Show node metrics
+    Node,
+    /// Show VM metrics
+    Vm {
+        /// VM ID (optional, shows all if not specified)
+        id: Option<String>,
+    },
+    /// Show storage metrics
+    Storage {
+        /// Storage pool name (optional, shows all if not specified)
+        name: Option<String>,
+    },
+    /// Show cluster metrics
+    Cluster,
+    /// Watch metrics in real-time
+    Watch {
+        /// Refresh interval in seconds
+        #[arg(short, long, default_value = "2")]
+        interval: u64,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Monitor system resources
+    Monitor {
+        #[command(subcommand)]
+        command: MonitorCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Monitor { command } => handle_monitor_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 // Wire types: the API's `monitoring::{NodeMetrics, ResourceMetrics,
 // StorageMetrics}` (docs/API.md). The CLI used to expect an older flat shape

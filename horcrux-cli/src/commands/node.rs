@@ -1,11 +1,55 @@
+//! registry-order: 150
 //! `horcrux node ...`: one cluster member (`/api/nodes/<node>/...`). Any
 //! member answers for any other: the request is forwarded over the
 //! cluster's peer channel.
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::NodeCommands;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
+
+#[derive(clap::Subcommand)]
+pub enum NodeCommands {
+    /// Put any cluster member into maintenance or take it out: entering
+    /// moves every HA guest and every running guest to other members;
+    /// leaving applies the return policy (default: the cluster's
+    /// `cluster.maintenance.return_policy`, origin = bring them back).
+    Maintenance {
+        /// Node name (any member; the request is forwarded to it)
+        node: String,
+        /// on | off | status | plan
+        #[arg(value_parser = ["on", "off", "status", "plan"])]
+        action: String,
+        /// on: the policy for this maintenance's exit; off: the policy to
+        /// apply now; plan: preview the exit with this policy
+        #[arg(long = "return", value_parser = ["origin", "rebalance", "none"])]
+        return_policy: Option<String>,
+        /// on: enter even if some guests cannot move (they stay)
+        #[arg(long)]
+        force: bool,
+        /// on: do not move any guest (only stop new placements)
+        #[arg(long)]
+        no_drain: bool,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// One cluster member (maintenance mode)
+    Node {
+        #[command(subcommand)]
+        command: NodeCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Node { command } => handle_node_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 /// The JSON body of `POST /api/nodes/<node>/maintenance`.
 pub(crate) fn maintenance_body(

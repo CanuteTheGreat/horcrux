@@ -1,3 +1,4 @@
+//! registry-order: 10
 //! Node-local backup targets. No new API privileges: backups still use the caller's login.
 use crate::{
     api::ApiClient,
@@ -12,6 +13,25 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage named backup directories on this host
+    Datastore {
+        #[command(subcommand)]
+        command: crate::commands::datastore::Action,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Datastore { command } => run(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 const REGISTRY: &str = "/etc/horcrux/datastores";
 const MARKER: &str = ".horcrux-store";

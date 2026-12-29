@@ -1,3 +1,4 @@
+//! registry-order: 30
 //! Ceph release, kernel line and platform versions:
 //! `horcrux ceph releases|install|upgrade`, `horcrux kernel status|set|apply`,
 //! `horcrux versions`.
@@ -6,6 +7,43 @@ use crate::output;
 use anyhow::Result;
 use clap::Subcommand;
 use serde_json::{json, Value};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Install Ceph, choose and upgrade its release
+    Ceph {
+        #[command(subcommand)]
+        command: crate::commands::platform::CephCommands,
+    },
+    /// The kernel line (default stable kernel or the newest, opt-in)
+    Kernel {
+        #[command(subcommand)]
+        command: crate::commands::platform::KernelCommands,
+    },
+    /// Kernel, QEMU, Incus/LXC, OpenZFS and Ceph versions on this node
+    Versions,
+    /// This CLI's build: version, channel (release or daily), commit, build time (Pacific and UTC); -o json for tools
+    Version,
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        match self {
+            Cmd::Version => Some(print_version(output)),
+            _ => None,
+        }
+    }
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Ceph { command } => handle_ceph(command, ctx.api, ctx.output).await,
+            Cmd::Kernel { command } => handle_kernel(command, ctx.api, ctx.output).await,
+            Cmd::Versions => handle_versions(ctx.api, ctx.output).await,
+            _ => unreachable!("handled by `local`, before the API client is built"),
+        }
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum CephCommands {

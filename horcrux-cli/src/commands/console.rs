@@ -1,7 +1,30 @@
+//! registry-order: 200
 use crate::api::ApiClient;
 use crate::output;
 use anyhow::Result;
 use serde::Deserialize;
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Open a console session for a VM (VNC by default, or serial)
+    Console {
+        /// VM ID to connect to
+        vm_id: String,
+        /// Use the serial console instead of VNC
+        #[arg(long)]
+        serial: bool,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Console { vm_id, serial } => handle_console_command(&vm_id, serial, ctx.api).await,
+        }
+    }
+}
+
 
 /// Mirrors `horcrux_api::console::ConsoleInfo` for CLI-side deserialization
 /// without pulling in the whole API crate as a dependency.

@@ -1,10 +1,63 @@
+//! registry-order: 270
 //! VM cloning commands
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::CloneCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum CloneCommands {
+    /// Clone a VM
+    Create {
+        /// Source VM ID
+        vm_id: String,
+        /// New VM name
+        #[arg(short, long)]
+        name: String,
+        /// Full clone: an independent copy of the disk (the default)
+        #[arg(short, long, conflicts_with = "linked")]
+        full: bool,
+        /// Linked clone: a qcow2 overlay on the source VM's disk (the
+        /// source can't be deleted while the clone exists)
+        #[arg(long)]
+        linked: bool,
+        /// Start after clone
+        #[arg(short, long)]
+        start: bool,
+    },
+    /// List clone jobs
+    List,
+    /// Show clone job status
+    Status {
+        /// Job ID
+        job_id: String,
+    },
+    /// Cancel a clone job
+    Cancel {
+        /// Job ID
+        job_id: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// VM cloning operations
+    Clone {
+        #[command(subcommand)]
+        command: CloneCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Clone { command } => handle_clone_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 /// The API's clone job (`GET /api/clone-jobs[/:id]`,
 /// horcrux-vm `vm::clone_progress::CloneJob`).

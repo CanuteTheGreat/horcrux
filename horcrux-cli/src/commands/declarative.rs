@@ -1,8 +1,56 @@
+//! registry-order: 300
 //! `horcrux plan|apply|export`: declarative cluster configuration. The
 //! spec file is sent as text; the server parses, plans and applies it.
 use crate::api::ApiClient;
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Show what applying a declarative spec file would change (exit 2 = changes pending)
+    Plan {
+        /// Spec file (YAML/JSON), or - for stdin
+        #[arg(short, long)]
+        file: String,
+        /// Also plan the deletion of resources the spec doesn't list
+        #[arg(long)]
+        prune: bool,
+    },
+    /// Make the node match a declarative spec file
+    Apply {
+        /// Spec file (YAML/JSON), or - for stdin
+        #[arg(short, long)]
+        file: String,
+        /// Delete resources of managed sections that the spec doesn't list
+        #[arg(long)]
+        prune: bool,
+        /// Only print the plan
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Dump the node's live state as a declarative spec
+    Export {
+        /// Write to this file instead of stdout
+        #[arg(short, long)]
+        file: Option<String>,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Plan { file, prune } => plan(ctx.api, &file, prune).await,
+            Cmd::Apply {
+                file,
+                prune,
+                dry_run,
+            } => apply(ctx.api, &file, prune, dry_run).await,
+            Cmd::Export { file } => export(ctx.api, file.as_deref()).await,
+        }
+    }
+}
+
 
 fn read_spec(file: &str) -> Result<String> {
     if file == "-" {

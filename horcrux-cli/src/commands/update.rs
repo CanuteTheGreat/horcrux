@@ -1,3 +1,4 @@
+//! registry-order: 310
 //! `horcrux config merge` and `horcrux update`: local host commands (root, no login).
 //!
 //! * `horcrux config merge [--dry-run] [--revert] [--status] [--json]` merges the shipped default of
@@ -9,6 +10,96 @@
 use anyhow::{bail, Context, Result};
 use std::path::PathBuf;
 use std::process::Command;
+
+#[derive(clap::Subcommand)]
+pub enum UpdatesCommands {
+    /// Track, policy, newest version of each track, installed build, last check and next run (the default)
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Choose the track and/or what may be installed
+    Set {
+        /// stable (releases), testing (release candidates) or daily (main)
+        #[arg(long)]
+        track: Option<String>,
+        /// none (nothing is installed or checked automatically), in-series (only inside the installed series) or all
+        #[arg(long)]
+        updates: Option<String>,
+    },
+    /// Check now: sync the Horcrux overlay and show what an update would install (works under None)
+    Check,
+}
+
+#[derive(clap::Subcommand)]
+pub enum ConfigCommands {
+    /// Merge the shipped default /etc/horcrux/config.toml into the live file (keeps your values, backs up first)
+    Merge {
+        /// Show what would change (diff + report), write nothing
+        #[arg(long)]
+        dry_run: bool,
+        /// Restore the backup the last merge took
+        #[arg(long)]
+        revert: bool,
+        /// Show the report of the last merge
+        #[arg(long)]
+        status: bool,
+        /// Machine-readable report
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Configuration files of this host (merge the shipped defaults after an update)
+    Config {
+        #[command(subcommand)]
+        command: ConfigCommands,
+    },
+    /// Update this host (the nightly update job, then the config merge)
+    Update {
+        /// Do not run the configuration merge afterwards
+        #[arg(long)]
+        no_config_merge: bool,
+    },
+    /// Update track and policy of this host: which builds it follows and what may be installed (works without the web service)
+    Updates {
+        #[command(subcommand)]
+        command: Option<UpdatesCommands>,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Config {
+                command:
+                    ConfigCommands::Merge {
+                        dry_run,
+                        revert,
+                        status,
+                        json,
+                    },
+            } => Some(config_merge(*dry_run, *revert, *status, *json)),
+            Cmd::Update { no_config_merge } => Some(update(*no_config_merge)),
+            Cmd::Updates { command } => Some(match command {
+                None => updates_status(false),
+                Some(UpdatesCommands::Status { json }) => updates_status(*json),
+                Some(UpdatesCommands::Set { track, updates }) => {
+                    updates_set(track.as_deref(), updates.as_deref())
+                }
+                Some(UpdatesCommands::Check) => updates_check(),
+            }),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 /// `horcrux-api`: next to this binary, else on PATH.
 fn api_binary() -> PathBuf {

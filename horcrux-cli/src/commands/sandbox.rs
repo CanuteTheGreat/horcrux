@@ -1,3 +1,4 @@
+//! registry-order: 110
 use crate::{api::ApiClient, output};
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
@@ -5,6 +6,25 @@ use horcrux_common::{
     sandbox::{Launch, Network, Options, Session},
     VmConfig,
 };
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Launch and manage disposable desktops
+    Sandbox {
+        #[command(subcommand)]
+        command: crate::commands::sandbox::SandboxCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Sandbox { command } => run(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Clone, ValueEnum)]
 pub enum NetworkMode {

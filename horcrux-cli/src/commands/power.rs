@@ -1,11 +1,112 @@
+//! registry-order: 90
 //! Guest power commands: Hyper-V-style automatic stop/start actions and
 //! manual save state / resume (`horcrux power ...`).
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::PowerCommands;
 use anyhow::{bail, Result};
 use serde_json::{json, Value};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum PowerCommands {
+    /// Node defaults, CRIU availability and every guest's saved state
+    Status,
+    /// The encrypted place saved memory goes to: `status` shows it and what is
+    /// wrong, `create` makes it (or unlocks it) and re-checks every guest
+    SaveLocation {
+        /// status | create
+        #[arg(default_value = "status")]
+        action: String,
+    },
+    /// Save a running guest's state to disk and stop it
+    Save {
+        /// vm or container
+        kind: String,
+        id: String,
+    },
+    /// Resume a guest from its saved state
+    Resume { kind: String, id: String },
+    /// Ask a VM's guest to hibernate itself now (start the VM to resume)
+    Hibernate { id: String },
+    /// Delete a guest's saved state (it then starts normally)
+    Discard { kind: String, id: String },
+    /// Set a guest's automatic stop/start action (overrides the node default)
+    Policy {
+        kind: String,
+        id: String,
+        /// save | shutdown | poweroff
+        #[arg(long)]
+        stop: Option<String>,
+        /// resume_if_running | always | nothing
+        #[arg(long)]
+        start: Option<String>,
+        /// Start delay in seconds
+        #[arg(long)]
+        delay: Option<u32>,
+        /// Start order (lower first)
+        #[arg(long)]
+        order: Option<i32>,
+        /// Passthrough VMs hibernate themselves at host shutdown: true | false
+        #[arg(long)]
+        guest_hibernate: Option<bool>,
+        /// Infrastructure guest (router, DNS): never RAM-saved; clean shutdown at host
+        /// stop, cold start first at boot, watched by the boot health gate: true | false
+        #[arg(long)]
+        critical: Option<bool>,
+        /// Guests (ids) that must be up first, comma separated (critical guests only)
+        #[arg(long, value_delimiter = ',')]
+        depends_on: Option<Vec<String>>,
+        /// Boot health check: qga | running | tcp:<host>:<port>
+        #[arg(long)]
+        health_check: Option<String>,
+        /// Remove all overrides (follow the node default)
+        #[arg(long)]
+        clear: bool,
+    },
+    /// Set the node default actions
+    NodeDefault {
+        #[arg(long)]
+        stop: Option<String>,
+        #[arg(long)]
+        start: Option<String>,
+        #[arg(long)]
+        delay: Option<u32>,
+        /// Directory for saved states ("" = default)
+        #[arg(long)]
+        dir: Option<String>,
+        /// When state cannot be saved: shutdown | poweroff
+        #[arg(long)]
+        fallback: Option<String>,
+        /// Where saved memory may go: require (encrypted storage only) | allow_unencrypted
+        #[arg(long)]
+        encryption: Option<String>,
+        /// Passthrough VMs hibernate themselves at host shutdown: true | false
+        #[arg(long)]
+        guest_hibernate: Option<bool>,
+        /// Seconds a guest may take to hibernate before the fallback applies
+        #[arg(long)]
+        hibernate_timeout: Option<u64>,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Save state on host shutdown / resume on boot (Hyper-V style)
+    Power {
+        #[command(subcommand)]
+        command: PowerCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Power { command } => handle_power_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Tabled, serde::Serialize)]
 struct GuestRow {

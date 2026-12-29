@@ -1,3 +1,4 @@
+//! registry-order: 40
 //! `horcrux doctor`: the node's own network self-check, run locally (no login, no API).
 //!
 //! It hands over to `/usr/sbin/horcrux-netguard doctor` (package sys-apps/horcrux-netguard), which prints
@@ -5,6 +6,30 @@
 //! `--bundle` (format: docs/SUPPORT-BUNDLE.md). It must work when the API is down, which is when it is needed.
 use std::ffi::OsString;
 use std::process::Command;
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Check this node's management network and web UI (PASS/FAIL with the exact fix); --repair fixes it, --bundle writes a support bundle
+    Doctor {
+        /// Flags for the check: --repair, --bundle [DIR], --json
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Doctor { args } => std::process::exit(run(args)),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 const DEFAULT_TOOL: &str = "/usr/sbin/horcrux-netguard";
 

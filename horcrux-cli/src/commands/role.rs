@@ -1,3 +1,4 @@
+//! registry-order: 50
 //! `horcrux role`: the host security role on THIS machine (design docs/design/occlumency-and-patronus-vm.md sections 2, 11, 12).
 //! Local only: it reads sysfs and writes /etc, so it needs no manager and no login. Milestone M1 applies the role to FRESH
 //! installs only (`apply --fresh-install`); in-place conversion of a host with guests is milestone M3.
@@ -15,6 +16,29 @@ use horcrux_convert::probe::Probe;
 use horcrux_convert::role::{self, Role, RoleConfig};
 use horcrux_convert::state;
 use std::path::PathBuf;
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Host security role: show it, check this machine for the Occlumency role, apply it to a fresh install
+    Role {
+        #[command(subcommand)]
+        command: crate::commands::role::RoleCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn local(&self, output: &str) -> Option<anyhow::Result<()>> {
+        let _ = output;
+        match self {
+            Cmd::Role { command } => Some(run(command)),
+        }
+    }
+    async fn run(self, _ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        unreachable!("handled by `local`, before the API client is built")
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum RoleCommands {

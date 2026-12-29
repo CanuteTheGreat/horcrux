@@ -1,3 +1,4 @@
+//! registry-order: 240
 //! `horcrux import proxmox ...`: plan and run imports of Proxmox VE guests
 //! (`/api/import/proxmox/*`).
 use crate::api::ApiClient;
@@ -5,6 +6,25 @@ use crate::output;
 use anyhow::{bail, Context, Result};
 use clap::{Args, Subcommand};
 use serde_json::{json, Map, Value};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Import guests from another hypervisor (Proxmox VE)
+    Import {
+        #[command(subcommand)]
+        command: crate::commands::import::ImportCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Import { command } => handle_import_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum ImportCommands {

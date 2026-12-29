@@ -1,9 +1,63 @@
+//! registry-order: 170
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::UserCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum UserCommands {
+    /// List users
+    List,
+    /// Create a user
+    Create {
+        /// Username
+        username: String,
+        /// Password
+        #[arg(short, long)]
+        password: String,
+        /// Role granted on / (e.g. Administrator, Auditor, VMAdmin);
+        /// "user" grants nothing (use `grant` for narrower paths)
+        #[arg(short, long, default_value = "user")]
+        role: String,
+    },
+    /// Delete a user
+    Delete { username: String },
+    /// Change password
+    Passwd {
+        /// Username
+        username: String,
+    },
+    /// List roles
+    Roles,
+    /// Grant a role on a path (Proxmox-style ACL)
+    Grant {
+        /// Username
+        username: String,
+        /// Role, optionally with the path it applies to: "VMUser@/vms/100"
+        /// (default path "/"). See `horcrux user roles`.
+        permission: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage users and authentication
+    User {
+        #[command(subcommand)]
+        command: UserCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::User { command } => handle_user_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 struct User {

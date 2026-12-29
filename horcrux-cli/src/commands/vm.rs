@@ -1,11 +1,183 @@
+//! registry-order: 120
 //! VM management commands
 use crate::api::ApiClient;
 use crate::output::{self, OutputFormat};
-use crate::VmCommands;
 use anyhow::Result;
 use horcrux_common::VmConfig;
 use serde::Serialize;
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum VmCommands {
+    /// List all VMs
+    List,
+    /// Show VM details
+    Show { id: String },
+    /// Create a new VM
+    Create {
+        /// VM name
+        #[arg(short, long)]
+        name: String,
+        /// Memory in MB
+        #[arg(short, long)]
+        memory: u64,
+        /// Number of CPUs
+        #[arg(short, long)]
+        cpus: u32,
+        /// Disk size in GB
+        #[arg(short, long)]
+        disk: u64,
+        /// Storage pool (id) for the first disk: a directory, NFS, CIFS,
+        /// GlusterFS or Ceph RBD pool (default: the node's VM storage)
+        #[arg(short, long)]
+        storage: Option<String>,
+    },
+    /// Add a new empty disk to a stopped VM
+    AddDisk {
+        id: String,
+        /// Disk size in GB
+        #[arg(long)]
+        size_gb: u64,
+        /// Storage pool (id); an RBD pool creates an RBD image
+        #[arg(short, long)]
+        storage: Option<String>,
+    },
+    /// Grow a VM disk (shrinking is refused)
+    ResizeDisk {
+        id: String,
+        /// Disk index (0 = first disk)
+        index: usize,
+        /// New size in GB
+        #[arg(long)]
+        size_gb: u64,
+    },
+    /// Show or change a VM disk's I/O limits (applied live to a running VM)
+    SetDiskLimits {
+        id: String,
+        /// Disk index (0 = first disk)
+        index: usize,
+        /// Read limit in MiB/s (0 = unlimited)
+        #[arg(long)]
+        read_mib: Option<u64>,
+        /// Write limit in MiB/s (0 = unlimited)
+        #[arg(long)]
+        write_mib: Option<u64>,
+        /// Read limit in operations/s (0 = unlimited)
+        #[arg(long)]
+        read_iops: Option<u64>,
+        /// Write limit in operations/s (0 = unlimited)
+        #[arg(long)]
+        write_iops: Option<u64>,
+        /// Remove every limit of the disk
+        #[arg(long, conflicts_with_all = ["read_mib", "write_mib", "read_iops", "write_iops"])]
+        clear: bool,
+    },
+    /// Start a VM
+    Start {
+        id: String,
+        /// The VM has a saved state that no longer resumes (its disks changed
+        /// since): set that state aside (kept, not deleted) and start the VM
+        /// normally ("discard and start")
+        #[arg(long)]
+        discard_state: bool,
+    },
+    /// Stop a VM (cold: for a resumable alternative use `power save`)
+    Stop { id: String },
+    /// Clean shutdown: press the VM's power button and wait until it has
+    /// really powered off (fails after the timeout, VM still running)
+    Shutdown {
+        id: String,
+        /// Seconds to wait for the guest to power off
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Force it off if the guest ignores the power button
+        #[arg(long)]
+        force: bool,
+    },
+    /// Reboot a VM: clean shutdown, then start (a guest that ignores the
+    /// power button is left running and the command fails; --force kills it)
+    #[command(alias = "reboot")]
+    Restart {
+        id: String,
+        /// Seconds to wait for the guest to power off
+        #[arg(long, default_value_t = 60)]
+        timeout: u64,
+        /// Force it off if the guest ignores the power button
+        #[arg(long)]
+        force: bool,
+    },
+    /// Hard reset a running VM (the virtual reset button: no guest
+    /// shutdown, memory and devices are reinitialised)
+    Reset { id: String },
+    /// Run a command inside a VM through the QEMU guest agent. Prints the
+    /// command's stdout and stderr and exits with its exit status (124 when
+    /// it did not finish in time, 128+N when killed by signal N).
+    Exec {
+        /// VM id
+        id: String,
+        /// Seconds to wait for the command (the node's default and maximum
+        /// apply)
+        #[arg(short, long)]
+        timeout: Option<u64>,
+        /// Add NAME=value to the command's environment (repeatable)
+        #[arg(short, long = "env")]
+        env: Vec<String>,
+        /// Feed this file to the command's standard input (`-` = this
+        /// process's standard input)
+        #[arg(long)]
+        stdin: Option<String>,
+        /// Program and arguments, after `--`
+        #[arg(last = true, required = true, num_args = 1..)]
+        command: Vec<String>,
+    },
+    /// Delete a VM
+    Delete { id: String },
+    /// Change a stopped VM's settings, or drop its passed-through PCI
+    /// devices (`--remove-hostpci`) to recover a VM that a bad passthrough
+    /// device keeps from booting.
+    Set {
+        id: String,
+        /// New name
+        #[arg(long)]
+        name: Option<String>,
+        /// Number of CPUs
+        #[arg(long)]
+        cpus: Option<u32>,
+        /// Memory in MB
+        #[arg(long)]
+        memory: Option<u64>,
+        /// Remove ALL passed-through PCI / mediated devices from the VM
+        #[arg(long)]
+        remove_hostpci: bool,
+    },
+    /// Clone a VM from template
+    Clone {
+        /// Template ID
+        template_id: String,
+        /// New VM name
+        #[arg(short, long)]
+        name: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage virtual machines
+    Vm {
+        #[command(subcommand)]
+        command: VmCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Vm { command } => handle_vm_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Tabled, Serialize)]
 struct VmRow {

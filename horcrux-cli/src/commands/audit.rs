@@ -1,9 +1,67 @@
+//! registry-order: 220
 use crate::api::ApiClient;
 use crate::output::{self, format_relative_time, OutputFormat};
-use crate::AuditCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum AuditCommands {
+    /// Query audit logs
+    Query {
+        /// Event type filter
+        #[arg(short = 't', long)]
+        event_type: Option<String>,
+        /// User filter
+        #[arg(short, long)]
+        user: Option<String>,
+        /// Severity filter (info, warning, error, critical)
+        #[arg(short, long)]
+        severity: Option<String>,
+        /// Limit results
+        #[arg(short, long, default_value = "50")]
+        limit: usize,
+    },
+    /// Show failed login attempts
+    FailedLogins {
+        /// User filter
+        #[arg(short, long)]
+        user: Option<String>,
+        /// Limit results
+        #[arg(short, long, default_value = "20")]
+        limit: usize,
+    },
+    /// Show security events
+    Security {
+        /// Limit results
+        #[arg(short, long, default_value = "20")]
+        limit: usize,
+    },
+    /// Export audit logs
+    Export {
+        /// Output file path
+        output: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Audit log operations
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Audit { command } => handle_audit_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 struct AuditEvent {

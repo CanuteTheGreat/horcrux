@@ -1,10 +1,78 @@
+//! registry-order: 260
 //! VM snapshot management commands
 use crate::api::ApiClient;
 use crate::output::{self, format_bytes, OutputFormat};
-use crate::SnapshotCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum SnapshotCommands {
+    /// List snapshots for a VM
+    List {
+        /// VM ID
+        vm_id: String,
+    },
+    /// Show snapshot details
+    Show {
+        /// VM ID
+        vm_id: String,
+        /// Snapshot ID
+        snapshot_id: String,
+    },
+    /// Create a snapshot
+    Create {
+        /// VM ID
+        vm_id: String,
+        /// Snapshot name
+        #[arg(short, long)]
+        name: String,
+        /// Description
+        #[arg(short, long)]
+        description: Option<String>,
+        /// Include memory (for running VMs)
+        #[arg(short = 'm', long)]
+        include_memory: bool,
+    },
+    /// Restore a snapshot
+    Restore {
+        /// VM ID
+        vm_id: String,
+        /// Snapshot ID
+        snapshot_id: String,
+    },
+    /// Delete a snapshot
+    Delete {
+        /// VM ID
+        vm_id: String,
+        /// Snapshot ID
+        snapshot_id: String,
+    },
+    /// Show snapshot tree
+    Tree {
+        /// VM ID
+        vm_id: String,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage VM snapshots
+    Snapshot {
+        #[command(subcommand)]
+        command: SnapshotCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Snapshot { command } => handle_snapshot_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Snapshot {

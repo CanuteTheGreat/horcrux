@@ -1,3 +1,4 @@
+//! registry-order: 230
 //! Authentication commands
 use crate::api::ApiClient;
 use crate::config::Config;
@@ -5,6 +6,28 @@ use crate::output;
 use anyhow::Result;
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Authentication commands
+    Auth {
+        #[command(subcommand)]
+        command: AuthCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    fn uses_local_socket(&self) -> bool {
+        false
+    }
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Auth { command } => handle_auth_command(command, ctx.api, ctx.config).await,
+        }
+    }
+}
+
 
 #[derive(Subcommand)]
 pub enum AuthCommands {

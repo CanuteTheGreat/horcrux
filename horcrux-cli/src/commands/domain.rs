@@ -1,3 +1,4 @@
+//! registry-order: 100
 use crate::{api::ApiClient, output};
 use anyhow::Result;
 use clap::{Subcommand, ValueEnum};
@@ -5,6 +6,25 @@ use horcrux_common::domain::{
     Class, CreateDomain, Domain, DomainView, Label, SetLabel, SignedLabel, Template,
     TemplateSource, TemplateUpdate, Trust,
 };
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Occlumency domains: VMs from read-only templates with a signed trust label
+    Domain {
+        #[command(subcommand)]
+        command: crate::commands::domain::DomainCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Domain { command } => run(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Clone, ValueEnum)]
 pub enum ClassArg {

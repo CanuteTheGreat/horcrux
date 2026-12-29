@@ -1,9 +1,59 @@
+//! registry-order: 130
 use crate::api::ApiClient;
 use crate::output::{self, format_bytes, OutputFormat};
-use crate::StorageCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum StorageCommands {
+    /// List storage pools
+    List,
+    /// Show storage pool details
+    Show { id: String },
+    /// Create a storage pool
+    Create {
+        /// Pool name
+        #[arg(short, long)]
+        name: String,
+        /// Storage type (zfs, ceph, lvm, directory, etc.)
+        #[arg(short = 't', long)]
+        storage_type: String,
+        /// Storage path
+        #[arg(short, long)]
+        path: String,
+    },
+    /// Delete a storage pool
+    Delete { id: String },
+    /// Create a volume in a pool
+    CreateVolume {
+        /// Pool ID
+        pool_id: String,
+        /// Volume name
+        name: String,
+        /// Size in GB
+        size: u64,
+    },
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage storage pools
+    Storage {
+        #[command(subcommand)]
+        command: StorageCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Storage { command } => handle_storage_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 #[derive(Debug, Serialize, Deserialize)]
 struct StoragePool {

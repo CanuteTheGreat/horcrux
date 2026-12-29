@@ -1,9 +1,56 @@
+//! registry-order: 160
 use crate::api::ApiClient;
 use crate::output::{self, format_bytes, OutputFormat};
-use crate::ClusterCommands;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use tabled::Tabled;
+
+#[derive(clap::Subcommand)]
+pub enum ClusterCommands {
+    /// List cluster nodes
+    List,
+    /// Show cluster status
+    Status,
+    /// Add a node to cluster
+    Add {
+        /// Node name
+        name: String,
+        /// Node address
+        address: String,
+    },
+    /// Remove a node from cluster
+    Remove { name: String },
+    /// Set a node's placement/HA weight (0-1000, default 100). Higher is
+    /// preferred for new VM placement and tried first for HA failover;
+    /// give older/slower nodes in a mixed-age cluster a lower weight.
+    SetPriority {
+        /// Node name
+        name: String,
+        /// New placement weight (0-1000)
+        priority: u32,
+    },
+    /// Show cluster architecture summary
+    Architecture,
+}
+
+// This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Manage cluster nodes
+    Cluster {
+        #[command(subcommand)]
+        command: ClusterCommands,
+    },
+}
+
+impl crate::commands::Area for Cmd {
+    async fn run(self, ctx: &mut crate::commands::Ctx<'_>) -> anyhow::Result<()> {
+        match self {
+            Cmd::Cluster { command } => handle_cluster_command(command, ctx.api, ctx.output).await,
+        }
+    }
+}
+
 
 // Field names and the `status` type mirror horcrux-api's actual JSON
 // response shape (horcrux-api/src/cluster/node.rs::Node) exactly --
