@@ -19,6 +19,9 @@ on:
       - '.forgejo/workflows/occlumency-netvm-image.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   image:
     name: Build, sign, check, refuse (and publish on main)
