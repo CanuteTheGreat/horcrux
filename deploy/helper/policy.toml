@@ -12,5 +12,6 @@ api_user = "horcrux"
 # rw_roots     = ["/var/lib/horcrux/vms", "/var/lib/horcrux/storage"]
 # ro_roots     = ["/var/lib/horcrux/iso", "/var/lib/horcrux/images", "/usr/share/qemu", "/usr/share/OVMF", "/usr/share/edk2", "/usr/share/AAVMF", "/usr/share/seabios", "/usr/share/horcrux"]
 # socket_roots = ["/var/lib/horcrux/vms", "/run/horcrux", "/var/run/horcrux"]
+# devices      = ["/dev/kvm", "/dev/net/tun", "/dev/vhost-net", "/dev/vhost-vsock", "/dev/vfio/*", "/dev/zvol/**", "/dev/mapper/*", "/dev/bus/usb/*/*", "/dev/dri/*"]
 # nft_tables   = ["horcrux", "horcrux_*", "hx_policy"]
 # modules      = ["vhost_vsock", "vhost_net", "tun"]
