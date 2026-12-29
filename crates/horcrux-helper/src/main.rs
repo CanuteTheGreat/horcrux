@@ -59,15 +59,19 @@ fn main() {
                 }
             }
         }
-        if !lvm_vgs.is_empty() && ctx.policy.zfs_roots.is_empty() {
+        if !lvm_vgs.is_empty() && ctx.policy.zfs_roots.is_empty() && ctx.policy.ceph_pools.is_empty() {
             return;
         }
-        match horcrux_helper::ops::zfs::adopt(&ctx) {
+        let both = horcrux_helper::ops::zfs::adopt(&ctx).and_then(|mut z| {
+            z.extend(horcrux_helper::ops::ceph::adopt(&ctx)?);
+            Ok(z)
+        });
+        match both {
             Ok(done) => {
                 for d in &done {
                     println!("marked {d}");
                 }
-                println!("{} dataset(s) marked", done.len());
+                println!("{} dataset(s) and image(s) marked", done.len());
                 return;
             }
             Err(e) => {

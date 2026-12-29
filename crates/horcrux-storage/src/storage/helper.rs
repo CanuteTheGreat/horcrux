@@ -199,3 +199,27 @@ pub(crate) async fn lv_activate(vgn: &str, lvn: &str, mode: LvmActivation) -> Re
     .await
     .map(|_| ())
 }
+// ---- Ceph RBD ----
+
+pub(crate) fn rbd_pool(s: &str) -> Result<horcrux_helper::proto::RbdPoolPath> {
+    horcrux_helper::proto::RbdPoolPath::new(s).map_err(bad)
+}
+
+pub(crate) fn rbd_name(s: &str) -> Result<horcrux_helper::proto::RbdName> {
+    horcrux_helper::proto::RbdName::new(s).map_err(bad)
+}
+
+pub(crate) fn snap(s: &str) -> Result<SnapLabel> {
+    SnapLabel::new(s).map_err(bad)
+}
+
+/// A read-only Ceph question; the tool's own text.
+pub(crate) async fn ceph_query(q: horcrux_helper::proto::CephQuery) -> Result<String> {
+    let v = call(Op::CephQuery { query: q }).await?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}
+
+pub(crate) fn ceph_query_blocking(q: horcrux_helper::proto::CephQuery) -> Result<String> {
+    let v = blocking(Op::CephQuery { query: q })?;
+    Ok(v["text"].as_str().unwrap_or_default().to_string())
+}

@@ -179,16 +179,9 @@ pub fn parse_zfs_capacity(line: &str) -> Option<(u64, u64)> {
 /// `max_avail` is what the pool can still store (replication and the fullest
 /// OSD already taken into account); total = stored raw bytes in the pool + that.
 pub fn ceph_capacity_gb(pool: &str) -> Option<(u64, u64)> {
-    // HORCRUX_CEPH_BIN lets tests (and unusual installs) point at another ceph binary.
-    let bin = std::env::var_os("HORCRUX_CEPH_BIN").unwrap_or_else(|| "ceph".into());
-    let out = std::process::Command::new(bin)
-        .args(["--connect-timeout", "5", "df", "--format", "json"])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    parse_ceph_df(&String::from_utf8_lossy(&out.stdout), pool)
+    // HORCRUX_CEPH_BIN lets tests (and unusual installs) point at another ceph binary (the helper reads it).
+    let text = helper::ceph_query_blocking(horcrux_helper::proto::CephQuery::Df {}).ok()?;
+    parse_ceph_df(&text, pool)
 }
 
 /// Parse `ceph df --format json` into (total, available) GB of `pool`.
@@ -1105,7 +1098,10 @@ impl StorageManager {
                 ));
             }
             StorageType::Ceph => {
-                let text = run_tool("rbd", &["ls", "-l", "--format", "json", &pool.path]).await?;
+                let text = helper::ceph_query(horcrux_helper::proto::CephQuery::Images {
+                    pool: helper::rbd_pool(&pool.path)?,
+                })
+                .await?;
                 let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap_or_default();
                 for it in items {
                     if it.get("snapshot").is_some() {
@@ -1264,7 +1260,11 @@ impl StorageManager {
             StorageType::Ceph => {
                 // rbd refuses a shrink without --allow-shrink, but with a 500:
                 // say so up front as a bad request.
-                let info = run_tool("rbd", &["info", "--format", "json", &target]).await?;
+                let info = helper::ceph_query(horcrux_helper::proto::CephQuery::ImageInfo {
+                    pool: helper::rbd_pool(&pool.path)?,
+                    image: helper::rbd_name(volume_name)?,
+                })
+                .await?;
                 let cur = serde_json::from_str::<serde_json::Value>(&info)
                     .ok()
                     .and_then(|v| v.get("size").and_then(|s| s.as_u64()));
@@ -1275,9 +1275,9 @@ impl StorageManager {
                         cur.unwrap_or(0).div_ceil(gb)
                     )));
                 }
-                run_tool("rbd", &["resize", "--size", &size_arg, &target])
+                self.ceph
+                    .resize_volume(&pool.path, volume_name, new_size_gb)
                     .await
-                    .map(|_| ())
             }
             ref t => Err(unsupported("Resizing volumes", t)),
         }

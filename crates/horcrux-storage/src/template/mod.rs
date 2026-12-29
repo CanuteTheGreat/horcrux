@@ -493,16 +493,10 @@ impl TemplateManager {
 
         let snapshot_name = format!("template-{}", template.id);
 
-        // Protect snapshot (required for cloning)
-        let protect_cmd = format!(
-            "rbd snap protect rbd/vms/{}@{}",
-            template.source_vm_id, snapshot_name
-        );
-        tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&protect_cmd)
-            .output()
-            .await?;
+        // Protect snapshot (required for cloning); it may be protected already
+        let _ = ceph
+            .protect_snapshot("rbd/vms", &template.source_vm_id, &snapshot_name)
+            .await;
 
         // Clone from snapshot (COW)
         ceph.clone_snapshot(
@@ -521,31 +515,16 @@ impl TemplateManager {
             horcrux_common::Error::System("Ceph backend not configured".to_string())
         })?;
 
-        // Create new RBD image
-        ceph.create_volume("rbd/vms", &request.new_vm_id, template.memory / 1024)
-            .await?;
-
-        // Copy data using rbd export/import
+        // A full copy of the template's snapshot into a new image: `rbd export | rbd import`, piped by the helper
+        // (import makes the image, so it is not created first).
         let snapshot_name = format!("template-{}", template.id);
-        let copy_cmd = format!(
-            "rbd export rbd/vms/{}@{} - | rbd import - rbd/vms/{}",
-            template.source_vm_id, snapshot_name, request.new_vm_id
-        );
-
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&copy_cmd)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone Ceph volume: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-
-        Ok(())
+        ceph.copy_snapshot(
+            "rbd/vms",
+            &template.source_vm_id,
+            &snapshot_name,
+            &request.new_vm_id,
+        )
+        .await
     }
 
     async fn clone_lvm_linked(&self, template: &Template, request: &CloneRequest) -> Result<()> {

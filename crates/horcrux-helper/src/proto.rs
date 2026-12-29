@@ -561,6 +561,60 @@ pub enum BtrfsWhat {
     Usage { path: AbsPath },
 }
 
+checked_string!(
+    /// An RBD pool, optionally with a namespace: `pool` or `pool/namespace` (letters, digits, `.`, `_`, `-`; no leading `-`).
+    RbdPoolPath,
+    |s| {
+        let mut n = 0;
+        let ok = s.split('/').all(|c| {
+            n += 1;
+            !c.is_empty()
+                && c.len() <= 64
+                && !c.starts_with('-')
+                && c != ".."
+                && c != "."
+                && c.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        });
+        ok && n <= 2
+    },
+    "an RBD pool"
+);
+checked_string!(
+    /// An RBD image name: no `/`, no `@`, no leading `-`.
+    RbdName,
+    |s| !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('-')
+        && s != "."
+        && s != ".."
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+    "an RBD image name"
+);
+checked_string!(
+    /// A kernel-mapped RBD device: `/dev/rbd` and a number.
+    RbdDevice,
+    |s| s
+        .strip_prefix("/dev/rbd")
+        .is_some_and(|n| !n.is_empty() && n.len() <= 9 && n.chars().all(|c| c.is_ascii_digit())),
+    "an RBD device"
+);
+
+/// What a read-only Ceph question asks; the answer is the tool's text, bounded.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
+pub enum CephQuery {
+    /// `ceph osd pool ls`
+    Pools {},
+    /// `ceph df --format json`
+    Df {},
+    /// `rbd ls -l --format json POOL`
+    Images { pool: RbdPoolPath },
+    /// `rbd info --format json POOL/IMAGE`
+    ImageInfo { pool: RbdPoolPath, image: RbdName },
+}
+
 /// Disk image formats the helper creates and resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1252,6 +1306,62 @@ pub enum Op {
     ShowMount {
         server: MountHost,
     },
+    /// A new RBD image (the helper marks it as its own).
+    RbdCreate {
+        pool: RbdPoolPath,
+        image: RbdName,
+        size_bytes: u64,
+    },
+    /// Remove an RBD image the helper made, that no running VM holds.
+    RbdRemove {
+        pool: RbdPoolPath,
+        image: RbdName,
+    },
+    RbdSnapCreate {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+    },
+    RbdSnapProtect {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+    },
+    RbdSnapRollback {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+    },
+    /// `rbd clone` of a snapshot to a new image.
+    RbdClone {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+        clone: RbdName,
+    },
+    /// A full copy of a snapshot into a new image: `rbd export | rbd import`, piped by the helper.
+    RbdCopy {
+        pool: RbdPoolPath,
+        image: RbdName,
+        snap: SnapLabel,
+        target: RbdName,
+    },
+    /// Grow an image (never shrink).
+    RbdResize {
+        pool: RbdPoolPath,
+        image: RbdName,
+        size_bytes: u64,
+    },
+    RbdMap {
+        pool: RbdPoolPath,
+        image: RbdName,
+    },
+    RbdUnmap {
+        device: RbdDevice,
+    },
+    CephQuery {
+        query: CephQuery,
+    },
     /// What a GlusterFS server says about its volumes (read-only).
     GlusterQuery {
         server: MountHost,
@@ -1401,6 +1511,17 @@ impl Op {
             Op::Mount { .. } => "mount",
             Op::Umount { .. } => "umount",
             Op::ShowMount { .. } => "show_mount",
+            Op::RbdCreate { .. } => "rbd_create",
+            Op::RbdRemove { .. } => "rbd_remove",
+            Op::RbdSnapCreate { .. } => "rbd_snap_create",
+            Op::RbdSnapProtect { .. } => "rbd_snap_protect",
+            Op::RbdSnapRollback { .. } => "rbd_snap_rollback",
+            Op::RbdClone { .. } => "rbd_clone",
+            Op::RbdCopy { .. } => "rbd_copy",
+            Op::RbdResize { .. } => "rbd_resize",
+            Op::RbdMap { .. } => "rbd_map",
+            Op::RbdUnmap { .. } => "rbd_unmap",
+            Op::CephQuery { .. } => "ceph_query",
             Op::GlusterQuery { .. } => "gluster_query",
             Op::ImageSnapshot { .. } => "image_snapshot",
             Op::LvCreate { .. } => "lv_create",
@@ -1462,6 +1583,24 @@ impl Op {
             }
             Op::LvMerge { vg, snap } => Some(format!("lv:{}/{}", vg.as_str(), snap.as_str())),
             Op::LvCopy { vg, dst, .. } => Some(format!("lv:{}/{}", vg.as_str(), dst.as_str())),
+            Op::RbdCreate { pool, image, .. }
+            | Op::RbdRemove { pool, image }
+            | Op::RbdSnapCreate { pool, image, .. }
+            | Op::RbdSnapProtect { pool, image, .. }
+            | Op::RbdSnapRollback { pool, image, .. }
+            | Op::RbdResize { pool, image, .. }
+            | Op::RbdMap { pool, image } => {
+                Some(format!("rbd:{}/{}", pool.as_str(), image.as_str()))
+            }
+            Op::RbdClone {
+                pool, clone: image, ..
+            }
+            | Op::RbdCopy {
+                pool,
+                target: image,
+                ..
+            } => Some(format!("rbd:{}/{}", pool.as_str(), image.as_str())),
+            Op::RbdUnmap { device } => Some(format!("rbd:{}", device.as_str())),
             Op::Mount { target, .. } | Op::Umount { target } => {
                 Some(format!("mount:{}", target.as_str()))
             }
@@ -1518,6 +1657,17 @@ impl Op {
             | Op::LvmQuery { .. }
             | Op::ImageMeasure { .. }
             | Op::LvCreate { .. }
+            | Op::RbdCreate { .. }
+            | Op::RbdRemove { .. }
+            | Op::RbdSnapCreate { .. }
+            | Op::RbdSnapProtect { .. }
+            | Op::RbdSnapRollback { .. }
+            | Op::RbdClone { .. }
+            | Op::RbdCopy { .. }
+            | Op::RbdResize { .. }
+            | Op::RbdMap { .. }
+            | Op::RbdUnmap { .. }
+            | Op::CephQuery { .. }
             | Op::GlusterQuery { .. }
             | Op::BtrfsSubvolCreate { .. }
             | Op::BtrfsSubvolDelete { .. }
@@ -1632,6 +1782,13 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         {
             return Err(ProtoError::Refused(
                 "volume size must be a multiple of 512 bytes, between 1 MiB and 1 EiB".into(),
+            ));
+        }
+        Op::RbdCreate { size_bytes, .. } | Op::RbdResize { size_bytes, .. }
+            if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % (1 << 20) != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "image size must be a whole number of MiB, between 1 MiB and 1 EiB".into(),
             ));
         }
         Op::VlanCreate { id, .. } if !(1..=4094).contains(id) => {

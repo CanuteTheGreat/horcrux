@@ -2,6 +2,7 @@
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
 pub mod btrfs;
+pub mod ceph;
 pub mod image;
 pub mod lvm;
 pub mod mounts;
@@ -219,6 +220,35 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ZfsQuery { query } => zfs::query(ctx, query),
         Op::Mount { spec, target } => mounts::mount(ctx, spec, target),
         Op::Umount { target } => mounts::umount(ctx, target),
+        Op::RbdCreate {
+            pool,
+            image,
+            size_bytes,
+        } => ceph::create(ctx, pool, image, *size_bytes),
+        Op::RbdRemove { pool, image } => ceph::remove(ctx, pool, image),
+        Op::RbdSnapCreate { pool, image, snap } => ceph::snap_create(ctx, pool, image, snap),
+        Op::RbdSnapProtect { pool, image, snap } => ceph::snap_protect(ctx, pool, image, snap),
+        Op::RbdSnapRollback { pool, image, snap } => ceph::snap_rollback(ctx, pool, image, snap),
+        Op::RbdClone {
+            pool,
+            image,
+            snap,
+            clone,
+        } => ceph::clone(ctx, pool, image, snap, clone),
+        Op::RbdCopy {
+            pool,
+            image,
+            snap,
+            target,
+        } => ceph::copy(ctx, pool, image, snap, target),
+        Op::RbdResize {
+            pool,
+            image,
+            size_bytes,
+        } => ceph::resize(ctx, pool, image, *size_bytes),
+        Op::RbdMap { pool, image } => ceph::map(ctx, pool, image),
+        Op::RbdUnmap { device } => ceph::unmap(ctx, device),
+        Op::CephQuery { query } => ceph::query(ctx, query),
         Op::ShowMount { server } => mounts::show_mount(ctx, server),
         Op::GlusterQuery { server, what } => mounts::gluster_query(ctx, server, what),
         Op::LvCreate {

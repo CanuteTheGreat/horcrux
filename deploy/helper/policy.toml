@@ -32,3 +32,10 @@ api_user = "horcrux"
 # volumes with the helper's tag `horcrux` are ever changed; tag volumes older versions made with
 # `horcrux-helperd adopt --lvm-vg VG`.
 # lvm_vgs = ["vg0"]
+# Ceph RBD: pools Horcrux may create/remove/resize/snapshot images in (exact names; empty = every RBD change refused), and the cephx
+# identity the helper uses. All three files must be owned by root and closed to others; a request never carries a path or secret.
+# After switching on, `horcrux-helperd adopt` marks the images older versions made (every image in the listed pools).
+# ceph_pools   = ["vmpool"]
+# ceph_conf    = "/etc/ceph/ceph.conf"
+# ceph_id      = "horcrux"
+# ceph_keyring = "/etc/ceph/ceph.client.horcrux.keyring"

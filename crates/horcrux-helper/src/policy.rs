@@ -52,6 +52,17 @@ pub struct PolicyFile {
     /// disk must have been created for its VM through the helper).
     #[serde(default)]
     pub disk_owner: DiskOwnerMode,
+    /// Ceph pools Horcrux may create, change and remove RBD images in (names, exact). Empty by default: every RBD change is refused.
+    /// The helper only removes, rolls back or resizes images that carry its own mark (image metadata `horcrux.managed`).
+    #[serde(default)]
+    pub ceph_pools: Vec<String>,
+    /// cephx identity the helper uses, all from root-owned files named here, never from a request: `--conf`, `--id`, `--keyring`.
+    #[serde(default)]
+    pub ceph_conf: Option<PathBuf>,
+    #[serde(default)]
+    pub ceph_id: Option<String>,
+    #[serde(default)]
+    pub ceph_keyring: Option<PathBuf>,
     /// Directories network file systems may be mounted below (one new directory per mount, made by the helper).
     #[serde(default = "d_mount_roots")]
     pub mount_roots: Vec<PathBuf>,
@@ -154,6 +165,10 @@ pub struct Policy {
     pub nft_tables: Vec<String>,
     pub modules: Vec<String>,
     pub zfs_roots: Vec<String>,
+    pub ceph_pools: Vec<String>,
+    pub ceph_conf: Option<PathBuf>,
+    pub ceph_id: Option<String>,
+    pub ceph_keyring: Option<PathBuf>,
     pub disk_owner: DiskOwnerMode,
     pub mount_roots: Vec<PathBuf>,
     pub mount_servers: Vec<String>,
@@ -206,6 +221,27 @@ impl Policy {
         p.callers = vec![api.0, 0];
         p.untrusted = vec![api.0];
         p.api = Some(api);
+        for c in &p.ceph_pools {
+            if crate::proto::RbdPoolPath::new(c).is_err() || c.contains('/') {
+                return Err(PolicyError(format!("ceph_pools: {c:?} is not a pool name")));
+            }
+        }
+        for f in p.ceph_conf.iter().chain(&p.ceph_keyring) {
+            if !f.is_absolute()
+                || f.components()
+                    .any(|c| matches!(c, std::path::Component::ParentDir))
+            {
+                return Err(PolicyError(format!(
+                    "{} is not a plain absolute path",
+                    f.display()
+                )));
+            }
+        }
+        if let Some(i) = &p.ceph_id {
+            if crate::proto::RbdName::new(i).is_err() {
+                return Err(PolicyError(format!("ceph_id: {i:?} is not a cephx id")));
+            }
+        }
         for r in &p.zfs_roots {
             if !crate::proto::zfs_name_ok(r) {
                 return Err(PolicyError(format!(
@@ -254,6 +290,10 @@ impl Policy {
             nft_tables: f.nft_tables,
             modules: f.modules,
             zfs_roots: f.zfs_roots,
+            ceph_pools: f.ceph_pools,
+            ceph_conf: f.ceph_conf,
+            ceph_id: f.ceph_id,
+            ceph_keyring: f.ceph_keyring,
             disk_owner: f.disk_owner,
             mount_roots: f.mount_roots,
             mount_servers: f.mount_servers,

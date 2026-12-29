@@ -27,6 +27,12 @@ pub struct StorageEnv {
     pub dev_root: PathBuf,
     /// empty = `btrfs` from `$PATH`
     pub btrfs_tool: Vec<String>,
+    /// empty = `$HORCRUX_RBD_BIN` or `rbd`; `$HORCRUX_CEPH_BIN` or `ceph`
+    pub rbd_tool: Vec<String>,
+    pub ceph_tool: Vec<String>,
+    /// `/sys/bus/rbd/devices` and `/dev`
+    pub sys_rbd: PathBuf,
+    pub dev_dir: PathBuf,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -49,6 +55,10 @@ impl StorageEnv {
             lvm_prefix: vec![],
             dev_root: "/dev".into(),
             btrfs_tool: vec![],
+            rbd_tool: vec![],
+            ceph_tool: vec![],
+            sys_rbd: "/sys/bus/rbd/devices".into(),
+            dev_dir: "/dev".into(),
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),
