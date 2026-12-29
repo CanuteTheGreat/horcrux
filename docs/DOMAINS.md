@@ -173,4 +173,8 @@ only by the byte comparison afterwards (the comparison caught it, nothing was co
   "Domain not found ... domNNN" on stderr into the API log past the redaction; the scheduled vulnerability scanner wrote a record naming a disposable domain): both fixed
   (a domain's VM is never a scan target). Limits: an old image (2026-12-18) cannot be updated with a plain `emerge @world` (sqlite needs ICU headers the slimmed image lacks;
   a later plan has a slot conflict); on it only the product updater (`horcrux-autoupdate run`) is a supported path, see the result of the migrated-install run in the run notes.
-  Desktop guests (XFCE) are not covered by this run unless stated otherwise in the run notes. ZFS versions other than 2.4.x are not tried.
+  The old 2026-12-18 image was brought up to date with the product updater (`horcrux-autoupdate run`, update_cmd=autoupdate) and then passed the same suite and reboot check
+  (a migrated installation; ZFS 2.4.4 after the update).
+  Desktop guests (Debian + XFCE/LightDM): seen once in a hand-driven run on a real host (an active x11 session, the XFCE panel and desktop running, the X server answering a
+  client, home kept over a template update), but the full run was killed by the lab host's memory limit before its log was saved, so it is **not proven** here.
+  ZFS versions other than 2.4.x are not tried.
