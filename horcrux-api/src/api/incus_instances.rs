@@ -148,6 +148,14 @@ async fn adopt(
             )))
         }
     };
+    crate::api::unavailable::tool(
+        if b == Backend::Incus { "incus" } else { "lxc" },
+        if b == Backend::Incus {
+            "app-containers/incus"
+        } else {
+            "app-containers/lxd"
+        },
+    )?;
     let vm = state.vm_manager.adopt_instance(b, &req.name).await?;
     Ok((StatusCode::CREATED, Json(vm)))
 }

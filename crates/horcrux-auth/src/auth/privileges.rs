@@ -743,6 +743,38 @@ mod tests {
         );
     }
 
+    /// The iSCSI target routes sit under the NAS area: reading needs Sys.Audit, every change Sys.Modify
+    /// (the LUN and ACL deletes are nested under their target, so the area rule covers them).
+    #[test]
+    fn iscsi_target_routes_map_to_nas_privileges() {
+        let iqn = "iqn.2026-12.com.horcrux%3Abackups";
+        for p in [
+            "/api/nas/iscsi/targets".to_string(),
+            format!("/api/nas/iscsi/targets/{iqn}/luns"),
+            format!("/api/nas/iscsi/targets/{iqn}/acls"),
+        ] {
+            assert_eq!(
+                priv_of(requirement("GET", &p)),
+                (P::SysAudit, "/nas".into()),
+                "GET {p}"
+            );
+        }
+        for (m, p) in [
+            ("POST", "/api/nas/iscsi/targets".to_string()),
+            ("DELETE", format!("/api/nas/iscsi/targets/{iqn}")),
+            ("POST", format!("/api/nas/iscsi/targets/{iqn}/luns")),
+            ("DELETE", format!("/api/nas/iscsi/targets/{iqn}/luns/1")),
+            ("POST", format!("/api/nas/iscsi/targets/{iqn}/acls")),
+            ("DELETE", format!("/api/nas/iscsi/targets/{iqn}/acls/ALL")),
+        ] {
+            assert_eq!(
+                priv_of(requirement(m, &p)),
+                (P::SysModify, "/nas".into()),
+                "{m} {p}"
+            );
+        }
+    }
+
     #[test]
     fn san_routes_map_to_storage_privileges() {
         for p in [

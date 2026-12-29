@@ -165,6 +165,13 @@ pub async fn nas_list_snapshot_policies(
 }
 
 /// Fill a row from a request body (create: over defaults, update: over the stored row).
+/// A policy or task moved over from the old NAS scheduler has the name and schedule but no dataset.
+fn no_dataset_yet(what: &str) -> ApiError {
+    ApiError::BadRequest(format!(
+        "This {what} has no dataset yet (it came from the old NAS scheduler, which never stored one). Set the dataset or datasets, then switch it on."
+    ))
+}
+
 fn apply_policy_body(row: &mut PolicyRow, body: &serde_json::Value) -> Result<(), ApiError> {
     if let Some(n) = body.get("name") {
         let n = n
@@ -318,6 +325,9 @@ pub async fn nas_update_snapshot_policy(
         .await?
         .ok_or_else(|| ApiError::NotFound("Policy not found".to_string()))?;
     apply_policy_body(&mut row, &body)?;
+    if row.enabled && row.target_pattern.trim().is_empty() {
+        return Err(no_dataset_yet("policy"));
+    }
     row.updated_at = now();
     sqlx::query(
         "UPDATE nas_snapshot_policies SET name = ?, target_pattern = ?, recursive = ?, schedule = ?, prefix = ?, keep_count = ?, keep_hourly = ?, keep_days = ?, keep_weeks = ?, keep_months = ?, enabled = ?, updated_at = ? WHERE id = ?",
@@ -370,6 +380,9 @@ pub async fn nas_run_snapshot_policy(
     let p = load_policy(&state, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound("Policy not found".to_string()))?;
+    if p.target_pattern.trim().is_empty() {
+        return Err(no_dataset_yet("policy"));
+    }
     let guard = RunGuard::take(&id)
         .ok_or_else(|| ApiError::Conflict("This policy is running already".to_string()))?;
     let st = state.clone();
@@ -757,6 +770,9 @@ pub async fn nas_update_replication_task(
         .await?
         .ok_or_else(|| ApiError::NotFound("Task not found".to_string()))?;
     apply_task_body(&mut row, &body)?;
+    if row.enabled && (row.source_dataset.trim().is_empty() || row.dest_dataset.trim().is_empty()) {
+        return Err(no_dataset_yet("task"));
+    }
     row.updated_at = now();
     sqlx::query(
         "UPDATE nas_replication_tasks SET name = ?, source_dataset = ?, dest_dataset = ?, dest_host = ?, transport = ?, ssh_key_id = ?, ssh_port = ?, ssh_user = ?, recursive = ?, compressed = ?, rate_limit_kbps = ?, schedule = ?, enabled = ?, updated_at = ? WHERE id = ?",
@@ -817,6 +833,9 @@ pub async fn nas_run_replication_task(
     let t = load_task(&state, &id)
         .await?
         .ok_or_else(|| ApiError::NotFound("Task not found".to_string()))?;
+    if t.source_dataset.trim().is_empty() || t.dest_dataset.trim().is_empty() {
+        return Err(no_dataset_yet("task"));
+    }
     let guard = RunGuard::take(&id)
         .ok_or_else(|| ApiError::Conflict("This task is running already".to_string()))?;
     let history_id = start_task_run(&state, &t, "manual").await?;

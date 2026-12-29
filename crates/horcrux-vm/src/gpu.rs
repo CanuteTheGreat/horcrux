@@ -56,7 +56,19 @@ impl GpuManager {
         let mut devices = Vec::new();
 
         // Use lspci to find GPU devices
-        let output = Command::new("lspci").args(["-nn", "-D"]).output().await?;
+        let output = match Command::new("lspci").args(["-nn", "-D"]).output().await {
+            Ok(o) => o,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(horcrux_common::Error::NodeLacks {
+                    reason: "lspci-missing",
+                    message:
+                        "The lspci command isn't installed on this node, so GPUs can't be listed."
+                            .into(),
+                    hint: "Install sys-apps/pciutils, then scan again.".into(),
+                })
+            }
+            Err(e) => return Err(e.into()),
+        };
 
         if !output.status.success() {
             return Err(horcrux_common::Error::System(
@@ -206,7 +218,9 @@ impl GpuManager {
     pub async fn get_device(&self, pci_address: &str) -> Result<GpuDevice> {
         let devices = self.devices.read().await;
         devices.get(pci_address).cloned().ok_or_else(|| {
-            horcrux_common::Error::System(format!("GPU device {} not found", pci_address))
+            horcrux_common::Error::NotFound(format!(
+                "There is no GPU {pci_address} in the device list. Scan for devices first, then pick one from the list."
+            ))
         })
     }
 
@@ -240,6 +254,13 @@ impl GpuManager {
     /// Unbind GPU from vfio-pci driver
     pub async fn unbind_from_vfio(&self, pci_address: &str) -> Result<()> {
         let unbind_path = "/sys/bus/pci/drivers/vfio-pci/unbind";
+        if !Path::new(unbind_path).exists() {
+            return Err(horcrux_common::Error::NodeLacks {
+                reason: "vfio-pci-not-loaded",
+                message: "The vfio-pci driver isn't loaded on this node, so no GPU is bound to it.".into(),
+                hint: "Nothing to unbind. To pass a GPU through, bind it first (modprobe vfio-pci, then Bind to VFIO).".into(),
+            });
+        }
         tokio::fs::write(unbind_path, pci_address).await?;
 
         tracing::info!("Unbound GPU {} from vfio-pci driver", pci_address);

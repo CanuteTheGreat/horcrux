@@ -67,6 +67,8 @@ tags:
     description: VM cloning and templating
   - name: Containers
     description: Container management (LXC, Docker, Podman, LXD, Incus)
+  - name: iSCSI Targets
+    description: NAS iSCSI targets, their LUNs and the initiators allowed to log in
   - name: Storage
     description: Storage pool and volume management
   - name: Backup & Restore
@@ -659,6 +661,189 @@ paths:
                 $ref: '#/components/schemas/StoragePool'
         '400':
           $ref: '#/components/responses/BadRequest'
+
+  /api/nas/iscsi/targets:
+    get:
+      tags: [iSCSI Targets]
+      summary: List iSCSI targets
+      description: Targets with their LUNs (LUN 0, the target's own controller, is not listed) and allowed initiators
+      responses:
+        '200':
+          description: Targets
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+    post:
+      tags: [iSCSI Targets]
+      summary: Create an iSCSI target
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, description: Short name; the IQN is generated from it}
+      responses:
+        '200':
+          description: The created target
+        '409':
+          description: A target with this name exists
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+  /api/nas/iscsi/targets/{target_id}:
+    delete:
+      tags: [iSCSI Targets]
+      summary: Delete an iSCSI target
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+      responses:
+        '200':
+          description: Deleted
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+  /api/nas/iscsi/targets/{target_id}/luns:
+    get:
+      tags: [iSCSI Targets]
+      summary: List the LUNs of a target
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+      responses:
+        '200':
+          description: LUNs
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+    post:
+      tags: [iSCSI Targets]
+      summary: Add a LUN to a target
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lun_id, path]
+              properties:
+                lun_id: {type: integer, minimum: 1}
+                path: {type: string, description: Existing file or block device}
+                read_only: {type: boolean}
+      responses:
+        '200':
+          description: The LUN
+        '400':
+          description: Missing field, LUN 0, or the backing path does not exist
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '409':
+          description: The target already has this LUN number
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+  /api/nas/iscsi/targets/{target_id}/luns/{lun_id}:
+    delete:
+      tags: [iSCSI Targets]
+      summary: Remove a LUN from a target
+      description: The backing file or volume is kept.
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+        - name: lun_id
+          in: path
+          required: true
+          schema: {type: integer}
+      responses:
+        '200':
+          description: Removed
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+  /api/nas/iscsi/targets/{target_id}/acls:
+    get:
+      tags: [iSCSI Targets]
+      summary: List the initiators allowed to connect
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+      responses:
+        '200':
+          description: Allowed initiators (ALL = any initiator)
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+    post:
+      tags: [iSCSI Targets]
+      summary: Allow an initiator to connect
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [initiator_pattern]
+              properties:
+                initiator_pattern: {type: string, description: Initiator IQN, address or ALL}
+      responses:
+        '200':
+          description: Allowed
+        '409':
+          description: Already allowed
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
+  /api/nas/iscsi/targets/{target_id}/acls/{initiator}:
+    delete:
+      tags: [iSCSI Targets]
+      summary: Stop allowing an initiator
+      parameters:
+        - name: target_id
+          in: path
+          required: true
+          description: Target IQN (percent-encode it), e.g. iqn.2026-12.com.horcrux%3Abackups
+          schema: {type: string}
+        - name: initiator
+          in: path
+          required: true
+          description: Initiator exactly as listed (percent-encode it; a / in an address is %2F)
+          schema: {type: string}
+      responses:
+        '200':
+          description: Removed
+        '404':
+          description: No such target, LUN or initiator; the body says what to do
+        '424':
+          description: This node has no iSCSI target framework (tgtadm); the body says what to install
 
   /api/monitoring/node:
     get:

@@ -190,7 +190,10 @@ fn nas_routes() -> Router<Arc<AppState>> {
             "/api/nas/iscsi/targets/:target_id/luns",
             post(nas_create_iscsi_lun),
         )
-        .route("/api/nas/iscsi/luns/:lun_id", delete(nas_delete_iscsi_lun))
+        .route(
+            "/api/nas/iscsi/targets/:target_id/luns/:lun_id",
+            delete(nas_delete_iscsi_lun),
+        )
         .route(
             "/api/nas/iscsi/targets/:target_id/acls",
             get(nas_list_iscsi_acls),
@@ -199,7 +202,10 @@ fn nas_routes() -> Router<Arc<AppState>> {
             "/api/nas/iscsi/targets/:target_id/acls",
             post(nas_create_iscsi_acl),
         )
-        .route("/api/nas/iscsi/acls/:acl_id", delete(nas_delete_iscsi_acl))
+        .route(
+            "/api/nas/iscsi/targets/:target_id/acls/:initiator",
+            delete(nas_delete_iscsi_acl),
+        )
         // Directory/Auth configuration
         .route("/api/nas/directory/config", get(nas_get_directory_config))
         .route(
@@ -270,38 +276,6 @@ fn nas_routes() -> Router<Arc<AppState>> {
             "/api/nas/directory/ad/verify-prereqs",
             post(nas_verify_ad_prereqs),
         )
-        // Scheduler endpoints
-        .route("/api/nas/scheduler/jobs", get(nas_list_scheduled_jobs))
-        .route("/api/nas/scheduler/jobs", post(nas_create_scheduled_job))
-        .route(
-            "/api/nas/scheduler/jobs/:job_id",
-            get(nas_get_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id",
-            put(nas_update_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id",
-            delete(nas_delete_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id/run",
-            post(nas_run_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id/pause",
-            post(nas_pause_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id/resume",
-            post(nas_resume_scheduled_job),
-        )
-        .route(
-            "/api/nas/scheduler/jobs/:job_id/history",
-            get(nas_get_job_history),
-        )
-        .route("/api/nas/scheduler/status", get(nas_get_scheduler_status))
         // FTP-specific endpoints
         .route("/api/nas/ftp/config", get(nas_get_ftp_config))
         .route("/api/nas/ftp/config", put(nas_update_ftp_config))

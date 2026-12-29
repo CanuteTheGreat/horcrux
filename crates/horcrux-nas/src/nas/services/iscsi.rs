@@ -370,6 +370,9 @@ pub struct IscsiTargetInfo {
     pub read_bytes: u64,
     /// Total write bytes
     pub write_bytes: u64,
+    /// Initiators allowed to log in (`ALL` = any initiator)
+    #[serde(default)]
+    pub acls: Vec<String>,
 }
 
 /// iSCSI LUN info (runtime status)
@@ -801,9 +804,24 @@ impl IscsiTargetManager {
         let mut targets = Vec::new();
         let mut current_target: Option<IscsiTargetInfo> = None;
         let mut current_lun: Option<IscsiLunInfo> = None;
+        let mut in_acl_section = false;
 
         for line in output.lines() {
             let line = line.trim();
+
+            // "ACL information:" lists one initiator (or ALL) per line until the next section
+            if line == "ACL information:" {
+                in_acl_section = true;
+                continue;
+            }
+            if in_acl_section {
+                if line.is_empty() || line.ends_with(':') || line.starts_with("Target ") {
+                    in_acl_section = false;
+                } else if let Some(ref mut target) = current_target {
+                    target.acls.push(line.to_string());
+                    continue;
+                }
+            }
 
             // Parse target header
             if line.starts_with("Target ") && line.contains(':') {
@@ -834,6 +852,7 @@ impl IscsiTargetManager {
                         sessions: 0,
                         read_bytes: 0,
                         write_bytes: 0,
+                        acls: Vec::new(),
                     });
                 }
             }
@@ -876,9 +895,14 @@ impl IscsiTargetManager {
                 if let Some(ref mut lun) = current_lun {
                     if let Some(size_str) = line.strip_prefix("Size:") {
                         let size_part = size_str.split(',').next().unwrap_or("0");
-                        lun.size_bytes = size_part.trim().parse().unwrap_or(0);
+                        lun.size_bytes = Self::parse_tgt_size(size_part);
                     }
                 }
+            }
+
+            // LUN 0 of every tgt target is its own controller, not a disk the user added
+            if line == "Type: controller" {
+                current_lun = None;
             }
 
             // Parse backing store type
@@ -909,7 +933,31 @@ impl IscsiTargetManager {
             targets.push(target);
         }
 
+        // tgtadm rounds ("67 MB" for a 64 MiB file, and newer versions count in decimal MB),
+        // so a LUN backed by a regular file reports the file's exact size.
+        for lun in targets.iter_mut().flat_map(|t| t.luns.iter_mut()) {
+            if let Ok(meta) = std::fs::metadata(&lun.path) {
+                if meta.is_file() {
+                    lun.size_bytes = meta.len();
+                }
+            }
+        }
+
         targets
+    }
+
+    /// tgtadm prints sizes as "1074 MB" (rounded; the exact size comes from the backing file
+    /// when there is one); a bare number is bytes
+    fn parse_tgt_size(text: &str) -> u64 {
+        let mut it = text.split_whitespace();
+        let n: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+        match it.next() {
+            Some("KB") => n << 10,
+            Some("MB") => n << 20,
+            Some("GB") => n << 30,
+            Some("TB") => n << 40,
+            _ => n,
+        }
     }
 
     /// Parse LIO target output
@@ -941,6 +989,7 @@ impl IscsiTargetManager {
                             sessions: 0,
                             read_bytes: 0,
                             write_bytes: 0,
+                            acls: Vec::new(),
                         });
                         break;
                     }
@@ -954,10 +1003,29 @@ impl IscsiTargetManager {
     /// Get target by IQN
     pub async fn get_target(&self, iqn: &str) -> Result<IscsiTargetInfo> {
         let targets = self.list_targets().await?;
-        targets
+        let mut target = targets
             .into_iter()
             .find(|t| t.iqn == iqn)
-            .ok_or_else(|| Error::NotFound(format!("Target '{}' not found", iqn)))
+            .ok_or_else(|| Error::NotFound(format!("Target '{}' not found", iqn)))?;
+        if self.config.backend == IscsiBackend::Lio {
+            target.acls = self.list_acls_lio(iqn).await;
+        }
+        Ok(target)
+    }
+
+    /// Initiators with an ACL on a LIO target (`targetcli .../acls ls`)
+    async fn list_acls_lio(&self, iqn: &str) -> Vec<String> {
+        let out = Command::new("targetcli")
+            .args([&format!("/iscsi/{}/tpg1/acls ls", iqn)])
+            .output()
+            .await;
+        let Ok(out) = out else { return Vec::new() };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("o- "))
+            .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
+            .filter(|n| n.starts_with("iqn.") || n.starts_with("eui.") || n.starts_with("naa."))
+            .collect()
     }
 
     /// Get TID for IQN (tgtd only)
@@ -2013,6 +2081,68 @@ mod tests {
         let config = IscsiGlobalConfig::default();
         assert_eq!(config.max_connections, 8);
         assert!(config.immediate_data);
+    }
+
+    /// `tgtadm --op show` as tgt 1.0.9x prints it: LUN 0 is the target's own
+    /// controller, sizes are in MiB, the ACL section lists one initiator per line.
+    const TGT_SHOW: &str = "Target 1: iqn.2026-12.com.horcrux:backups
+    System information:
+        Driver: iscsi
+        State: ready
+    I_T nexus information:
+        I_T nexus: 3
+            Initiator: iqn.1993-08.org.debian:01:abc alias: lab
+    LUN information:
+        LUN: 0
+            Type: controller
+            SCSI ID: IET     00010000
+            Size: 0 MB, Block size: 1
+            Online: Yes
+            Backing store type: null
+            Backing store path: None
+        LUN: 1
+            Type: disk
+            SCSI ID: IET     00010001
+            Size: 1074 MB, Block size: 512
+            Online: Yes
+            Backing store type: rdwr
+            Backing store path: /var/lib/iscsi/disk1.img
+    Account information:
+    ACL information:
+        ALL
+        iqn.1993-08.org.debian:01:abc
+Target 2: iqn.2026-12.com.horcrux:empty
+    System information:
+        Driver: iscsi
+        State: ready
+    LUN information:
+        LUN: 0
+            Type: controller
+            Size: 0 MB, Block size: 1
+            Backing store type: null
+            Backing store path: None
+    Account information:
+    ACL information:
+";
+
+    #[test]
+    fn tgt_show_gives_luns_without_the_controller_and_the_acl_list() {
+        let m = IscsiTargetManager::new();
+        let t = m.parse_tgtd_targets(TGT_SHOW);
+        assert_eq!(t.len(), 2);
+        assert_eq!(t[0].iqn, "iqn.2026-12.com.horcrux:backups");
+        assert_eq!(t[0].sessions, 1);
+        assert_eq!(
+            t[0].luns.len(),
+            1,
+            "LUN 0 is the controller: {:?}",
+            t[0].luns
+        );
+        assert_eq!(t[0].luns[0].lun_id, 1);
+        assert_eq!(t[0].luns[0].path, "/var/lib/iscsi/disk1.img");
+        assert_eq!(t[0].luns[0].size_bytes, 1074 << 20);
+        assert_eq!(t[0].acls, ["ALL", "iqn.1993-08.org.debian:01:abc"]);
+        assert!(t[1].luns.is_empty() && t[1].acls.is_empty());
     }
 
     #[test]

@@ -405,10 +405,6 @@ async fn web_ui_and_terraform_provider_call_only_routes_that_exist() {
             "the route is POST /api/nas/directory/ad/test-trust",
         ),
         (
-            "/api/nas/iscsi/targets/{}/{}",
-            "only the target itself (get/put/delete) exists",
-        ),
-        (
             "/api/nas/datasets",
             "datasets are read per pool or by id, not as one list",
         ),

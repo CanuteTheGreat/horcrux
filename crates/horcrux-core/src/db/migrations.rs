@@ -262,6 +262,17 @@ pub async fn run_migrations_until(pool: &SqlitePool, stop_before: Option<&str>) 
         MIGRATION_033_NAS_REPLICATION_RUN_STATE,
     )
     .await?;
+    // The old NAS job scheduler (019) stored jobs and never ran one; the snapshot
+    // policies and replication tasks above are the feature that does. Its snapshot
+    // and replication jobs move there (switched off: the old rows never held a
+    // dataset), then its tables go.
+    #[cfg(feature = "nas")]
+    run_migration(
+        pool,
+        "034_retire_nas_scheduler",
+        MIGRATION_034_RETIRE_NAS_SCHEDULER,
+    )
+    .await?;
 
     Ok(())
 }
@@ -1368,6 +1379,32 @@ ALTER TABLE nas_replication_tasks ADD COLUMN last_message TEXT;
 ALTER TABLE nas_replication_history ADD COLUMN trigger_kind TEXT NOT NULL DEFAULT 'manual';
 ";
 
+// Old job rows keep only name, type and cron schedule (create dropped the dataset and
+// every other parameter), so a moved job arrives disabled with an empty dataset: the
+// user sets the dataset on the Snapshots & Replication page and switches it on. Job
+// types with no counterpart (scrub, health check, quota/SMART check, custom script,
+// resilver, S3 cleanup, retention cleanup) never ran and are dropped with the tables.
+#[cfg(feature = "nas")]
+const MIGRATION_034_RETIRE_NAS_SCHEDULER: &str = "
+INSERT OR IGNORE INTO nas_snapshot_policies
+    (id, name, target_pattern, schedule, recursive, keep_count, enabled, created_at, updated_at)
+SELECT 'old-' || id, name || ' (from old scheduler)', '', schedule, 1, 10, 0,
+       created_at, strftime('%s', 'now')
+FROM nas_scheduled_jobs
+WHERE job_type LIKE '%snapshot%';
+
+INSERT OR IGNORE INTO nas_replication_tasks
+    (id, name, source_dataset, dest_dataset, schedule, enabled, created_at, updated_at)
+SELECT 'old-' || id, name || ' (from old scheduler)', '', '', schedule, 0,
+       created_at, strftime('%s', 'now')
+FROM nas_scheduled_jobs
+WHERE job_type LIKE '%replication%';
+
+DROP TABLE IF EXISTS nas_job_dependencies;
+DROP TABLE IF EXISTS nas_job_history;
+DROP TABLE IF EXISTS nas_scheduled_jobs;
+";
+
 #[cfg(all(test, feature = "nas"))]
 mod tests {
     use super::*;
@@ -1425,6 +1462,73 @@ mod tests {
             .execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO nas_replication_tasks (id, name, source_dataset, dest_dataset, created_at, updated_at) VALUES ('t', 'x', 'tank/a', 'b/a', 1, 1)")
             .execute(&pool).await.unwrap();
+    }
+
+    /// Fills a table that migration 034 retires: it no longer exists in the final schema, so
+    /// the SQL schema check lists this function instead of scanning the statements.
+    async fn seed_retired_table(pool: &SqlitePool, sql: &'static str, binds: &[&str]) {
+        let mut q = sqlx::query(sql);
+        for b in binds {
+            q = q.bind(*b);
+        }
+        q.execute(pool).await.unwrap();
+    }
+
+    /// The old job scheduler's snapshot and replication jobs move to the feature that runs
+    /// (switched off, schedule kept), the other types and the old tables are gone.
+    #[tokio::test]
+    async fn old_scheduler_jobs_move_to_snapshot_policies_and_replication() {
+        let pool = mem().await;
+        run_migrations_until(&pool, Some("034_retire_nas_scheduler"))
+            .await
+            .unwrap();
+        for (id, name, ty, sched) in [
+            ("j1", "nightly", "\"snapshot\"", "0 2 * * *"),
+            ("j2", "offsite", "\"replication\"", "30 3 * * *"),
+            ("j3", "monthly scrub", "\"scrub\"", "0 0 1 * *"),
+        ] {
+            seed_retired_table(
+                &pool,
+                "INSERT INTO nas_scheduled_jobs (id, name, job_type, schedule, created_at, updated_at) VALUES (?, ?, ?, ?, 5, 5)",
+                &[id, name, ty, sched],
+            )
+            .await;
+        }
+        seed_retired_table(
+            &pool,
+            "INSERT INTO nas_job_history (id, job_id, started_at, status) VALUES (?, ?, 6, 'running')",
+            &["h", "j1"],
+        )
+        .await;
+        run_migrations(&pool).await.unwrap();
+
+        let (name, sched, enabled, target): (String, String, i64, String) = sqlx::query_as(
+            "SELECT name, schedule, enabled, target_pattern FROM nas_snapshot_policies WHERE id = 'old-j1'",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            (name.as_str(), sched.as_str(), enabled, target.as_str()),
+            ("nightly (from old scheduler)", "0 2 * * *", 0, "")
+        );
+        let (name, sched, enabled): (String, String, i64) = sqlx::query_as(
+            "SELECT name, schedule, enabled FROM nas_replication_tasks WHERE id = 'old-j2'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            (name.as_str(), sched.as_str(), enabled),
+            ("offsite (from old scheduler)", "30 3 * * *", 0)
+        );
+        let moved: i64 = sqlx::query_scalar(
+            "SELECT (SELECT COUNT(*) FROM nas_snapshot_policies) + (SELECT COUNT(*) FROM nas_replication_tasks)",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(moved, 2, "the scrub job has no counterpart");
+        let left: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('nas_scheduled_jobs', 'nas_job_history', 'nas_job_dependencies')",
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(left, 0);
+        // running again changes nothing
+        run_migrations(&pool).await.unwrap();
     }
 
     /// A migration is one transaction: one that fails leaves nothing behind and is not recorded.
