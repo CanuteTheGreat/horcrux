@@ -1,0 +1,38 @@
+# GUI kiosk smoke: on every change of what the graphical installer is made of, build its stack from the binhost in a container and start the
+# installer under cage (headless). The ISO tests found the 67544 fault (cage did not start on the image's wlroots) a day late; this finds it in ~10 min.
+name: GUI kiosk smoke
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'build/live-iso/common/overlay/usr/libexec/live-installer-gui'
+      - 'build/live-iso/common/overlay/usr/lib/live-installer/liveinst/gui.py'
+      - 'build/live-iso/common/packages-gui.txt'
+      - 'build/live-iso/common/portage-gui/**'
+      - 'build/live-iso/common/portage-local/**'
+      - 'build/live-iso/common/gui-smoke/**'
+      - 'build/live-iso/common/arch/**'
+      - 'build/live-iso/common/portage/**'
+      - 'build/live-iso/project/portage/**'
+      - 'ci/gui-kiosk-smoke.sh'
+      - '.forgejo/workflows/gui-kiosk-smoke.yml'
+  schedule:
+    - cron: '40 5 * * *'   # the binhost moves without a push here (a rebuilt wlroots, a new gtk)
+  workflow_dispatch:
+concurrency:
+  group: "latest:gui-kiosk-smoke@${{ github.ref }}"
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  smoke:
+    name: GUI kiosk smoke (x86_64)
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Smoke
+        run: bash ci/gui-kiosk-smoke.sh x86_64
