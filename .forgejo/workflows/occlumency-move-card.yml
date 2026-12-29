@@ -50,7 +50,7 @@ jobs:
       matrix:
         include:
           - {init: openrc,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
-          - {init: systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-gnome-light-systemd-daily-x86_64.iso", sha: ""}
+          - {init: systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-systemd-daily-x86_64.iso", sha: ""}
     env:
       W: /tmp/mc
       CARGO_BUILD_JOBS: "4"
