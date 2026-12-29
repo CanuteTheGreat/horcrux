@@ -49,3 +49,11 @@ api_user = "horcrux"
 # san_multipath      = false                              # may the helper tell multipathd about WWIDs and paths
 # san_vgs            = ["vg_san"]                         # shared LVM groups to lock, activate and scrub in
 # san_devices        = ["/dev/disk/by-id/wwn-*"]          # devices a shared VG may be created on (disk guard applies)
+
+# Open vSwitch: bridges Horcrux may create and change (names, `*` within a name). Empty = every OVS change is refused. Bridges, ports and
+# flows are only deleted when the helper made them (external_ids:horcrux-managed=1).
+# ovs_bridges = ["ovsbr*"]
+# Devices a VXLAN link may be bound to (default: any device name; the link is still only enslaved to a Linux bridge).
+# vxlan_devices = ["eth*", "bond0"]
+# The net VM supervisor loads two nftables tables of its own; a node that runs it adds them to nft_tables:
+# nft_tables = ["horcrux", "horcrux_*", "hx_policy", "hx_netvm", "hx_netvm_host"]

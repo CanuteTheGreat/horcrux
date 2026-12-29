@@ -6,7 +6,6 @@ use crate::status::{self, NetvmJson, Port};
 use crate::supervisor::{Backend, Cmd};
 use crate::vsock::{serve_update, vsock_request};
 use crate::zones::{self, System};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
@@ -154,24 +153,14 @@ impl Backend for Real {
             self.cfg.netvm.admin_zone.as_deref(),
         )
         .map_err(|e| e.to_string())?;
-        let mut ch = std::process::Command::new("nft")
-            .args(["-f", "-"])
-            .stdin(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("nft: {e}"))?;
-        ch.stdin
-            .take()
-            .unwrap()
-            .write_all(rules.as_bytes())
-            .map_err(|e| e.to_string())?;
-        let o = ch.wait_with_output().map_err(|e| e.to_string())?;
-        if !o.status.success() {
-            return Err(format!(
-                "nft: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
-        }
+        // the ruleset is loaded by the privileged helper (typed: only tables on its policy list)
+        let script = horcrux_helper::proto::NftScript::new(&rules).map_err(|e| e.to_string())?;
+        horcrux_helper::client::backend()
+            .call(horcrux_helper::proto::Op::NftRuleset {
+                script,
+                check_only: false,
+            })
+            .map_err(|e| format!("nft: {}", e.message.trim()))?;
         Ok(())
     }
     fn adopt(&mut self) -> Option<u32> {

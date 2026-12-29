@@ -16,12 +16,13 @@ base64 = { workspace = true }
 hex = { workspace = true }
 libc = "0.2"
 tokio = { workspace = true, optional = true }
+horcrux-helper = { path = "../horcrux-helper", optional = true }
 horcrux-vm = { path = "../horcrux-vm", optional = true }
 
 [features]
 default = []
 # the supervisor daemon (starts the net VM through horcrux-vm's unprivileged launcher); the CLI and the API do not need it
-supervisor = ["dep:horcrux-vm", "dep:tokio"]
+supervisor = ["dep:horcrux-vm", "dep:tokio", "dep:horcrux-helper"]
 
 [[bin]]
 name = "horcrux-netvmd"

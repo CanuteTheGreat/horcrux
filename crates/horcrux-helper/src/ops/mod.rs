@@ -4,14 +4,16 @@
 pub mod btrfs;
 pub mod ceph;
 pub mod image;
-pub mod lvm;
 pub mod iscsi;
+pub mod lvm;
 pub mod mounts;
 pub mod net;
+pub mod ovs;
 pub mod own;
 pub mod san;
 pub mod tap;
 pub mod vm;
+pub mod vxlan;
 pub mod zfs;
 
 use crate::policy::Policy;
@@ -290,6 +292,61 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::BtrfsQuery { what } => btrfs::query(ctx, what),
         Op::BtrfsSetCompression { path, algo } => btrfs::set_compression(ctx, path, *algo),
         Op::BtrfsDefrag { path } => btrfs::defrag(ctx, path),
+        Op::OvsBridgeCreate {
+            name,
+            netdev,
+            fail_mode,
+            protocols,
+            controller,
+        } => ovs::bridge_create(
+            ctx,
+            name,
+            *netdev,
+            *fail_mode,
+            protocols,
+            controller.as_ref(),
+        ),
+        Op::OvsBridgeDelete { name } => ovs::bridge_delete(ctx, name),
+        Op::OvsPortAdd {
+            bridge,
+            port,
+            kind,
+            tag,
+            trunks,
+        } => ovs::port_add(ctx, bridge, port, kind, *tag, trunks),
+        Op::OvsPortDelete { bridge, port } => ovs::port_delete(ctx, bridge, port),
+        Op::OvsPortSetTag { port, tag } => ovs::port_set_tag(ctx, port, *tag),
+        Op::OvsPortSetTrunks { port, trunks } => ovs::port_set_trunks(ctx, port, trunks),
+        Op::OvsFlowAdd {
+            bridge,
+            table,
+            priority,
+            matches,
+            actions,
+        } => ovs::flow_add(ctx, bridge, *table, *priority, matches, actions),
+        Op::OvsFlowsDelete { bridge } => ovs::flows_delete(ctx, bridge),
+        Op::OvsQuery { query } => ovs::query(ctx, query),
+        Op::VxlanCreate {
+            vni,
+            local,
+            group,
+            remotes,
+            port,
+            bridge,
+            device,
+        } => vxlan::create(
+            ctx,
+            *vni,
+            local,
+            group.as_ref(),
+            remotes,
+            *port,
+            bridge,
+            device,
+        ),
+        Op::VxlanDelete { vni } => vxlan::delete(ctx, *vni),
+        Op::VxlanRemote { vni, remote, add } => vxlan::remote(ctx, *vni, remote, *add),
+        Op::VxlanQuery { query } => vxlan::query(ctx, query),
         Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
         Op::IscsiDiscover {
             portal,

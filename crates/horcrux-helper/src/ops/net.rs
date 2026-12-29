@@ -21,7 +21,7 @@ pub enum LinkKind {
     Other,
 }
 
-fn kind(ctx: &Ctx, name: &str) -> Option<LinkKind> {
+pub(super) fn kind(ctx: &Ctx, name: &str) -> Option<LinkKind> {
     let dir = ctx.net.sys_class_net.join(name);
     if !dir.exists() {
         return None;

@@ -3,8 +3,8 @@
 //! Provides overlay networking across physical network boundaries.
 //! VXLAN encapsulates Layer 2 frames in UDP packets for tunneling.
 
+use horcrux_helper::proto::{IfName, Op, VxlanWhat};
 use std::net::IpAddr;
-use std::process::Command;
 
 /// VXLAN configuration
 #[derive(Debug, Clone)]
@@ -21,6 +21,16 @@ pub struct VxlanConfig {
 pub struct VxlanManager;
 
 impl VxlanManager {
+    fn call(op: Op) -> Result<serde_json::Value, String> {
+        horcrux_helper::client::backend()
+            .call(op)
+            .map_err(|e| e.message)
+    }
+
+    fn ifname(s: &str) -> Result<IfName, String> {
+        IfName::new(s).map_err(|e| e.to_string())
+    }
+
     /// Create a VXLAN interface
     pub fn create_vxlan(config: &VxlanConfig) -> Result<(), String> {
         // Validate VNI
@@ -30,174 +40,56 @@ impl VxlanManager {
                 config.vni
             ));
         }
-
-        let vxlan_iface = format!("vxlan{}", config.vni);
-
-        // Build ip command based on unicast or multicast mode
-        let vni_str = config.vni.to_string();
-        let port_str = config.port.to_string();
-        let local_ip_str = config.local_ip.to_string();
-
-        let mut args = vec![
-            "link",
-            "add",
-            &vxlan_iface,
-            "type",
-            "vxlan",
-            "id",
-            &vni_str,
-            "dstport",
-            &port_str,
-        ];
-
-        args.extend(&["local", &local_ip_str]);
-
-        // Multicast mode
-        let group_str;
-        if let Some(group) = &config.group {
-            group_str = group.to_string();
-            args.extend(&["group", &group_str]);
-        }
-
-        // Add dev parameter (required for multicast)
-        args.extend(&["dev", &config.device]);
-
-        // Create VXLAN interface
-        let output = Command::new("ip")
-            .args(&args)
-            .output()
-            .map_err(|e| format!("Failed to execute ip command: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to create VXLAN interface: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        // Add remote tunnel endpoints (for unicast VXLAN)
-        for remote_ip in &config.remote_ips {
-            Self::add_remote_endpoint(&vxlan_iface, remote_ip)?;
-        }
-
-        // Bring interface up
-        let output = Command::new("ip")
-            .args(["link", "set", "dev", &vxlan_iface, "up"])
-            .output()
-            .map_err(|e| format!("Failed to bring up VXLAN interface: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to bring up VXLAN interface: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        // Add to bridge
-        let output = Command::new("ip")
-            .args(["link", "set", "dev", &vxlan_iface, "master", &config.bridge])
-            .output()
-            .map_err(|e| format!("Failed to add VXLAN to bridge: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to add VXLAN to bridge: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        Ok(())
+        Self::call(Op::VxlanCreate {
+            vni: config.vni,
+            local: config.local_ip,
+            group: config.group,
+            remotes: config.remote_ips.clone(),
+            port: config.port,
+            bridge: Self::ifname(&config.bridge)?,
+            device: Self::ifname(&config.device)?,
+        })
+        .map(|_| ())
     }
 
     /// Delete a VXLAN interface
     pub fn delete_vxlan(vni: u32) -> Result<(), String> {
-        let vxlan_iface = format!("vxlan{}", vni);
-
-        let output = Command::new("ip")
-            .args(["link", "delete", &vxlan_iface])
-            .output()
-            .map_err(|e| format!("Failed to delete VXLAN interface: {}", e))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("Cannot find device") {
-                return Err(format!("Failed to delete VXLAN interface: {}", stderr));
-            }
-        }
-
-        Ok(())
+        Self::call(Op::VxlanDelete { vni }).map(|_| ())
     }
 
     /// Add a remote tunnel endpoint (for unicast VXLAN)
     pub fn add_remote_endpoint(vxlan_iface: &str, remote_ip: &IpAddr) -> Result<(), String> {
-        let remote_str = remote_ip.to_string();
-
-        // bridge fdb append 00:00:00:00:00:00 dev vxlan100 dst <remote_ip>
-        let output = Command::new("bridge")
-            .args([
-                "fdb",
-                "append",
-                "00:00:00:00:00:00",
-                "dev",
-                vxlan_iface,
-                "dst",
-                &remote_str,
-            ])
-            .output()
-            .map_err(|e| format!("Failed to add remote endpoint: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to add remote endpoint: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        Ok(())
+        Self::call(Op::VxlanRemote {
+            vni: Self::vni_of(vxlan_iface)?,
+            remote: *remote_ip,
+            add: true,
+        })
+        .map(|_| ())
     }
 
     /// Remove a remote tunnel endpoint
     pub fn remove_remote_endpoint(vxlan_iface: &str, remote_ip: &IpAddr) -> Result<(), String> {
-        let remote_str = remote_ip.to_string();
+        Self::call(Op::VxlanRemote {
+            vni: Self::vni_of(vxlan_iface)?,
+            remote: *remote_ip,
+            add: false,
+        })
+        .map(|_| ())
+    }
 
-        let output = Command::new("bridge")
-            .args([
-                "fdb",
-                "delete",
-                "00:00:00:00:00:00",
-                "dev",
-                vxlan_iface,
-                "dst",
-                &remote_str,
-            ])
-            .output()
-            .map_err(|e| format!("Failed to remove remote endpoint: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to remove remote endpoint: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        Ok(())
+    fn vni_of(iface: &str) -> Result<u32, String> {
+        iface
+            .strip_prefix("vxlan")
+            .and_then(|n| n.parse().ok())
+            .ok_or_else(|| format!("{iface} is not a vxlan<VNI> interface"))
     }
 
     /// List all VXLAN interfaces
     pub fn list_vxlans() -> Result<Vec<String>, String> {
-        let output = Command::new("ip")
-            .args(["-d", "link", "show", "type", "vxlan"])
-            .output()
-            .map_err(|e| format!("Failed to list VXLANs: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "Failed to list VXLANs: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let v = Self::call(Op::VxlanQuery {
+            query: VxlanWhat::List {},
+        })?;
+        let stdout = v["text"].as_str().unwrap_or_default();
         let vxlans: Vec<String> = stdout
             .lines()
             .filter(|line| line.contains("vxlan"))
@@ -214,21 +106,11 @@ impl VxlanManager {
     /// Get VXLAN interface details
     pub fn get_vxlan_info(vni: u32) -> Result<VxlanInfo, String> {
         let vxlan_iface = format!("vxlan{}", vni);
-
-        let output = Command::new("ip")
-            .args(["-d", "-j", "link", "show", &vxlan_iface])
-            .output()
-            .map_err(|e| format!("Failed to get VXLAN info: {}", e))?;
-
-        if !output.status.success() {
-            return Err(format!(
-                "VXLAN interface not found: {}",
-                String::from_utf8_lossy(&output.stderr)
-            ));
-        }
-
-        // Parse JSON output (simplified - in production, use serde_json)
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let v = Self::call(Op::VxlanQuery {
+            query: VxlanWhat::Info { vni },
+        })
+        .map_err(|e| format!("VXLAN interface not found: {e}"))?;
+        let stdout = v["text"].as_str().unwrap_or_default();
 
         Ok(VxlanInfo {
             vni,

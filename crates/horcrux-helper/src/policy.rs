@@ -66,6 +66,13 @@ pub struct PolicyFile {
     /// Directories network file systems may be mounted below (one new directory per mount, made by the helper).
     #[serde(default = "d_mount_roots")]
     pub mount_roots: Vec<PathBuf>,
+    /// Open vSwitch bridges Horcrux may create and change (`*` matches within a name). Empty by default: every OVS change is refused.
+    /// The helper only deletes a bridge, port or flow set it made itself (`external_ids:horcrux-managed`).
+    #[serde(default)]
+    pub ovs_bridges: Vec<String>,
+    /// Physical devices a VXLAN link may be bound to (`*` matches within a name).
+    #[serde(default = "d_vxlan_devices")]
+    pub vxlan_devices: Vec<String>,
     /// LVM volume groups Horcrux may create logical volumes in (names). Empty by default: every LVM change is refused. The helper
     /// only changes, snapshots, merges or removes a logical volume that carries its own tag `horcrux` (set at creation, or by
     /// `horcrux-helperd adopt --lvm-vg VG` for volumes older versions made) in one of these groups.
@@ -170,6 +177,9 @@ fn d_devices() -> Vec<String> {
     .map(|s| s.to_string())
     .collect()
 }
+fn d_vxlan_devices() -> Vec<String> {
+    vec!["*".into()]
+}
 fn d_nft() -> Vec<String> {
     vec!["horcrux".into(), "horcrux_*".into(), "hx_policy".into()]
 }
@@ -211,6 +221,8 @@ pub struct Policy {
     pub san_multipath: bool,
     pub san_vgs: Vec<String>,
     pub san_devices: Vec<String>,
+    pub ovs_bridges: Vec<String>,
+    pub vxlan_devices: Vec<String>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -346,6 +358,8 @@ impl Policy {
             san_multipath: f.san_multipath,
             san_vgs: f.san_vgs,
             san_devices: f.san_devices,
+            ovs_bridges: f.ovs_bridges,
+            vxlan_devices: f.vxlan_devices,
             callers: vec![0],
             api: None,
             untrusted: vec![],

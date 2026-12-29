@@ -34,7 +34,6 @@ use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::net::IpAddr;
-use tokio::process::Command;
 
 /// The table policies are enforced in (bridge family).
 pub const TABLE: &str = "horcrux_netpol";
@@ -345,24 +344,19 @@ pub fn policy_view(ruleset: &Ruleset, policy_id: &str) -> Vec<String> {
 
 /// Load an `nft -f` script (one atomic transaction).
 pub async fn run_nft_script(script: &str) -> Result<()> {
-    use tokio::io::AsyncWriteExt;
-    let mut child = Command::new("nft")
-        .args(["-f", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| horcrux_common::Error::System(format!("nftables: cannot run nft: {}", e)))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(script.as_bytes()).await?;
-    }
-    let out = child.wait_with_output().await?;
-    if !out.status.success() {
-        return Err(horcrux_common::Error::System(format!(
-            "nftables: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
+    use horcrux_helper::proto::{NftScript, Op};
+    let script = NftScript::new(script)
+        .map_err(|e| horcrux_common::Error::System(format!("nftables: {e}")))?;
+    tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend()
+            .call(Op::NftRuleset {
+                script,
+                check_only: false,
+            })
+            .map_err(|e| horcrux_common::Error::System(format!("nftables: {}", e.message.trim())))
+    })
+    .await
+    .map_err(|e| horcrux_common::Error::System(format!("nftables: {e}")))??;
     Ok(())
 }
 

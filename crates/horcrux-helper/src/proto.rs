@@ -355,6 +355,107 @@ impl NftScript {
 pub const NFT_SCRIPT_MAX: usize = 40 * 1024;
 
 // ---------------------------------------------------------------------
+// Open vSwitch and VXLAN (family 2)
+// ---------------------------------------------------------------------
+
+checked_string!(
+    /// An Open vSwitch bridge or port name: at most 15 characters (the kernel's limit), letters, digits, `_ . -`, not starting with `-`.
+    OvsName,
+    |s| !s.is_empty()
+        && s.len() <= 15
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
+    "an Open vSwitch bridge or port name"
+);
+checked_string!(
+    /// One word of an OpenFlow match or action: no `,` `=` space or quote, so it cannot become a second field.
+    OvsToken,
+    |s| !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with('-')
+        && s.chars().all(|c| c.is_ascii_alphanumeric()
+            || matches!(c, '_' | '.' | ':' | '/' | '-' | '(' | ')' | '>')),
+    "an OpenFlow match or action word"
+);
+checked_string!(
+    /// An OpenFlow match field name.
+    OvsField,
+    |s| !s.is_empty()
+        && s.len() <= 32
+        && s.chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'),
+    "an OpenFlow match field"
+);
+checked_string!(
+    /// An OVS controller target: `tcp:HOST:PORT`, `ssl:...`, `unix:PATH`, `ptcp:...`, `pssl:...`, `punix:PATH`.
+    OvsController,
+    |s| s.len() <= 200
+        && ["tcp:", "ssl:", "unix:", "ptcp:", "pssl:", "punix:"]
+            .iter()
+            .any(|p| s.starts_with(p))
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric()
+                || matches!(c, ':' | '.' | '_' | '-' | '/' | '[' | ']')),
+    "an OVS controller target"
+);
+checked_string!(
+    /// An OpenFlow protocol version (`OpenFlow10` ... `OpenFlow15`).
+    OvsProtocol,
+    |s| s
+        .strip_prefix("OpenFlow")
+        .is_some_and(|n| matches!(n, "10" | "11" | "12" | "13" | "14" | "15")),
+    "an OpenFlow protocol version"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OvsFailMode {
+    Standalone,
+    Secure,
+}
+
+/// What kind of port, with exactly the options that kind takes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "type", deny_unknown_fields)]
+pub enum OvsPortKind {
+    Internal {},
+    System {},
+    Patch {
+        peer: OvsName,
+    },
+    Vxlan {
+        remote_ip: std::net::IpAddr,
+        key: Option<u32>,
+    },
+    Gre {
+        remote_ip: std::net::IpAddr,
+    },
+    Geneve {
+        remote_ip: std::net::IpAddr,
+    },
+}
+
+/// A read-only Open vSwitch question; the answer is the tool's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
+pub enum OvsWhat {
+    Version {},
+    ListBridges {},
+    ListPorts { bridge: OvsName },
+    BridgeInfo { bridge: OvsName },
+    DumpFlows { bridge: OvsName },
+}
+
+/// Read-only questions about VXLAN links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
+pub enum VxlanWhat {
+    List {},
+    Info { vni: u32 },
+}
+
+// ---------------------------------------------------------------------
 // Storage types (family 3)
 // ---------------------------------------------------------------------
 
@@ -1365,6 +1466,73 @@ pub enum Op {
     CephQuery {
         query: CephQuery,
     },
+    // -- family 2: Open vSwitch and VXLAN -----------------------------------------------------------------
+    /// `ovs-vsctl add-br`, marked as the helper's own (`external_ids:horcrux-managed`); the name must match the policy's `ovs_bridges`.
+    OvsBridgeCreate {
+        name: OvsName,
+        netdev: bool,
+        fail_mode: Option<OvsFailMode>,
+        protocols: Vec<OvsProtocol>,
+        controller: Option<OvsController>,
+    },
+    /// Only a bridge the helper made.
+    OvsBridgeDelete {
+        name: OvsName,
+    },
+    OvsPortAdd {
+        bridge: OvsName,
+        port: OvsName,
+        kind: OvsPortKind,
+        tag: Option<u16>,
+        trunks: Vec<u16>,
+    },
+    OvsPortDelete {
+        bridge: OvsName,
+        port: OvsName,
+    },
+    OvsPortSetTag {
+        port: OvsName,
+        tag: u16,
+    },
+    OvsPortSetTrunks {
+        port: OvsName,
+        trunks: Vec<u16>,
+    },
+    OvsFlowAdd {
+        bridge: OvsName,
+        table: u8,
+        priority: u16,
+        matches: Vec<(OvsField, OvsToken)>,
+        actions: Vec<OvsToken>,
+    },
+    OvsFlowsDelete {
+        bridge: OvsName,
+    },
+    OvsQuery {
+        query: OvsWhat,
+    },
+    /// `ip link add vxlan<vni> type vxlan ...` enslaved to a bridge, up; the name is derived from the VNI.
+    VxlanCreate {
+        vni: u32,
+        local: std::net::IpAddr,
+        group: Option<std::net::IpAddr>,
+        remotes: Vec<std::net::IpAddr>,
+        port: u16,
+        bridge: IfName,
+        device: IfName,
+    },
+    VxlanDelete {
+        vni: u32,
+    },
+    /// `bridge fdb append|delete 00:00:00:00:00:00 dev vxlan<vni> dst REMOTE`
+    VxlanRemote {
+        vni: u32,
+        remote: std::net::IpAddr,
+        add: bool,
+    },
+    VxlanQuery {
+        query: VxlanWhat,
+    },
     /// What a GlusterFS server says about its volumes (read-only).
     GlusterQuery {
         server: MountHost,
@@ -1639,6 +1807,19 @@ impl Op {
             Op::CephQuery { .. } => "ceph_query",
             Op::GlusterQuery { .. } => "gluster_query",
             Op::ImageSnapshot { .. } => "image_snapshot",
+            Op::OvsBridgeCreate { .. } => "ovs_bridge_create",
+            Op::OvsBridgeDelete { .. } => "ovs_bridge_delete",
+            Op::OvsPortAdd { .. } => "ovs_port_add",
+            Op::OvsPortDelete { .. } => "ovs_port_delete",
+            Op::OvsPortSetTag { .. } => "ovs_port_set_tag",
+            Op::OvsPortSetTrunks { .. } => "ovs_port_set_trunks",
+            Op::OvsFlowAdd { .. } => "ovs_flow_add",
+            Op::OvsFlowsDelete { .. } => "ovs_flows_delete",
+            Op::OvsQuery { .. } => "ovs_query",
+            Op::VxlanCreate { .. } => "vxlan_create",
+            Op::VxlanDelete { .. } => "vxlan_delete",
+            Op::VxlanRemote { .. } => "vxlan_remote",
+            Op::VxlanQuery { .. } => "vxlan_query",
             Op::LvCreate { .. } => "lv_create",
             Op::LvRemove { .. } => "lv_remove",
             Op::LvRename { .. } => "lv_rename",
@@ -1754,6 +1935,17 @@ impl Op {
                 ..
             } => Some(format!("rbd:{}/{}", pool.as_str(), image.as_str())),
             Op::RbdUnmap { device } => Some(format!("rbd:{}", device.as_str())),
+            Op::OvsBridgeCreate { .. }
+            | Op::OvsBridgeDelete { .. }
+            | Op::OvsPortAdd { .. }
+            | Op::OvsPortDelete { .. }
+            | Op::OvsPortSetTag { .. }
+            | Op::OvsPortSetTrunks { .. }
+            | Op::OvsFlowAdd { .. }
+            | Op::OvsFlowsDelete { .. } => Some("ovs".to_string()),
+            Op::VxlanCreate { vni, .. } | Op::VxlanDelete { vni } | Op::VxlanRemote { vni, .. } => {
+                Some(format!("vxlan:{vni}"))
+            }
             Op::Mount { target, .. } | Op::Umount { target } => {
                 Some(format!("mount:{}", target.as_str()))
             }
@@ -1798,6 +1990,19 @@ impl Op {
             | Op::ZpoolScrub { .. }
             | Op::ZfsQuery { .. }
             | Op::ShowMount { .. }
+            | Op::OvsBridgeCreate { .. }
+            | Op::OvsBridgeDelete { .. }
+            | Op::OvsPortAdd { .. }
+            | Op::OvsPortDelete { .. }
+            | Op::OvsPortSetTag { .. }
+            | Op::OvsPortSetTrunks { .. }
+            | Op::OvsFlowAdd { .. }
+            | Op::OvsFlowsDelete { .. }
+            | Op::OvsQuery { .. }
+            | Op::VxlanCreate { .. }
+            | Op::VxlanDelete { .. }
+            | Op::VxlanRemote { .. }
+            | Op::VxlanQuery { .. }
             | Op::LvRemove { .. }
             | Op::LvRename { .. }
             | Op::LvSnapshot { .. }
@@ -1921,6 +2126,47 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         {
             return Err(ProtoError::Refused(
                 "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
+            ));
+        }
+        Op::VxlanCreate { vni, remotes, .. } if *vni > 16_777_215 || remotes.len() > 64 => {
+            return Err(ProtoError::Refused(
+                "VXLAN VNI must be 0-16777215 and at most 64 remote endpoints".into(),
+            ));
+        }
+        Op::VxlanDelete { vni }
+        | Op::VxlanRemote { vni, .. }
+        | Op::VxlanQuery {
+            query: VxlanWhat::Info { vni },
+        } if *vni > 16_777_215 => {
+            return Err(ProtoError::Refused("VXLAN VNI must be 0-16777215".into()));
+        }
+        Op::OvsPortAdd { tag, trunks, .. }
+            if tag.is_some_and(|t| t == 0 || t > 4095)
+                || trunks.len() > 128
+                || trunks.iter().any(|t| *t == 0 || *t > 4095) =>
+        {
+            return Err(ProtoError::Refused(
+                "VLAN ids are 1-4095, at most 128 trunks".into(),
+            ));
+        }
+        Op::OvsPortSetTag { tag, .. } if *tag == 0 || *tag > 4095 => {
+            return Err(ProtoError::Refused("VLAN ids are 1-4095".into()));
+        }
+        Op::OvsPortSetTrunks { trunks, .. }
+            if trunks.len() > 128 || trunks.iter().any(|t| *t == 0 || *t > 4095) =>
+        {
+            return Err(ProtoError::Refused(
+                "VLAN ids are 1-4095, at most 128 trunks".into(),
+            ));
+        }
+        Op::OvsBridgeCreate { protocols, .. } if protocols.len() > 6 => {
+            return Err(ProtoError::Refused("too many protocols".into()));
+        }
+        Op::OvsFlowAdd {
+            matches, actions, ..
+        } if matches.len() > 32 || actions.len() > 32 || actions.is_empty() => {
+            return Err(ProtoError::Refused(
+                "a flow has 1-32 actions and at most 32 matches".into(),
             ));
         }
         Op::LvCreate { size_bytes, .. }

@@ -21,6 +21,9 @@ pub struct StorageEnv {
     pub umount_tool: Vec<String>,
     pub showmount_tool: Vec<String>,
     pub gluster_tool: Vec<String>,
+    /// empty = `ovs-vsctl` / `ovs-ofctl` from `$PATH`
+    pub ovs_vsctl: Vec<String>,
+    pub ovs_ofctl: Vec<String>,
     /// empty = `lvs`, `lvcreate`, ... from `$PATH`; tests give a stand-in script that takes the verb as its first argument
     pub lvm_prefix: Vec<String>,
     /// `/dev`
@@ -58,6 +61,8 @@ impl StorageEnv {
             umount_tool: vec![],
             showmount_tool: vec![],
             gluster_tool: vec![],
+            ovs_vsctl: vec![],
+            ovs_ofctl: vec![],
             lvm_prefix: vec![],
             dev_root: "/dev".into(),
             btrfs_tool: vec![],
