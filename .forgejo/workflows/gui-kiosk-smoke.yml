@@ -29,10 +29,15 @@ jobs:
     name: GUI kiosk smoke (x86_64)
     runs-on: linux-cross-x86_64
     container: catthehacker/ubuntu:act-latest
-    timeout-minutes: 90
+    timeout-minutes: 170  # no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 1
+      - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Smoke
         run: bash ci/gui-kiosk-smoke.sh x86_64
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
