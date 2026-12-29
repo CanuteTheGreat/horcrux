@@ -9,13 +9,17 @@ resident, a build that had been green hours before. Nothing had jumped; the crat
 other workflow's build sat on the edge and failed at random. No budget was hit, because only a few ci.yml jobs run ci/mem-probe.sh.
 This runs inside every job that installs Rust (ci/install-rust.sh), costs one getrusage call and prints one line per big crate:
 
-  RUSTC-PEAK horcrux_api (lib): 4.93 GB = 4.59 GiB of the job limit 6.00 GiB, 1.41 GiB free     (and a ::warning:: below 0.5 GiB free)
+  RUSTC-PEAK horcrux_api (lib): anon 4.20 GiB (rustc 4.20, job 4.31), rss 4.59 GiB = 4.93 GB; job limit 6.00 GiB, 1.69 GiB free
+  (and a ::warning:: below 0.5 GiB free)
 
-The peak is the kernel's ru_maxrss of the compile (exact, not sampled). The limit is the cgroup's (v2 memory.max, v1
-memory.limit_in_bytes) or $RW_PEAK_LIMIT_BYTES; no limit = no warning. A compile the kernel killed is reported the same way, with exit 137.
+Two numbers: "rss" is the kernel's ru_maxrss of the compile (exact; it also counts the file-backed pages of the mapped dependency
+metadata, ~0.7 GB), "anon" is the anonymous memory of the compile's process tree and of the whole job cgroup sampled every 50 ms (what the
+kernel's OOM killer counts: run 67031 died with anon-rss 5.85 GB). The warning uses the larger of the two anon figures; rss is reported
+for comparison with older measurements. The limit is the cgroup's (v2 memory.max, v1 memory.limit_in_bytes) or $RW_PEAK_LIMIT_BYTES
+(the job cgroup is then not sampled); no limit = no warning. A compile the kernel killed is reported the same way, with exit 137.
 The line is also appended to $RW_PEAK_LOG (default /tmp/rw-rustc-peak.log). Never changes the exit status of the command.
 """
-import os, resource, subprocess, sys
+import os, resource, subprocess, sys, threading, time
 
 HEADROOM = 0.5 * 2**30
 
@@ -34,6 +38,35 @@ def limit_bytes():
     return 0
 
 
+def tree_anon(pid):
+    """RssAnon of pid and all its descendants, bytes (0 when unreadable)."""
+    total, todo = 0, [pid]
+    while todo:
+        p = todo.pop()
+        try:
+            for l in open("/proc/%d/status" % p):
+                if l.startswith("RssAnon:"):
+                    total += int(l.split()[1]) * 1024
+                    break
+            for t in os.listdir("/proc/%d/task" % p):
+                todo += [int(c) for c in open("/proc/%d/task/%s/children" % (p, t)).read().split()]
+        except (OSError, ValueError):
+            pass
+    return total
+
+
+def cgroup_anon():
+    for f, key in (("/sys/fs/cgroup/memory.stat", "anon"), ("/sys/fs/cgroup/memory/memory.stat", "total_rss")):
+        try:
+            for l in open(f):
+                k, _, v = l.partition(" ")
+                if k == key:
+                    return int(v)
+        except OSError:
+            pass
+    return 0
+
+
 def main(argv):
     if not argv:
         return 2
@@ -45,17 +78,35 @@ def main(argv):
             kind = argv[i + 1]
         if a == "--test":
             kind = "test"
+    use_cgroup = "RW_PEAK_LIMIT_BYTES" not in os.environ
+    peaks = {"tree": 0, "job": 0}
+    stop = threading.Event()
+
+    def sample(pid):
+        while not stop.is_set():
+            peaks["tree"] = max(peaks["tree"], tree_anon(pid))
+            if use_cgroup:
+                peaks["job"] = max(peaks["job"], cgroup_anon())
+            stop.wait(0.05)
+
     try:
-        rc = subprocess.call(argv)
+        proc = subprocess.Popen(argv)
     except OSError as e:
         print("rustc-peak: cannot run %s: %s" % (argv[0], e), file=sys.stderr)
         return 127
+    th = threading.Thread(target=sample, args=(proc.pid,), daemon=True)
+    th.start()
+    rc = proc.wait()
+    stop.set()
+    th.join(1)
     peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * 1024  # Linux: kB
     lim = limit_bytes()
     gib = 2**30
-    msg = "RUSTC-PEAK %s (%s): %.2f GB = %.2f GiB" % (name, kind, peak / 1e9, peak / gib)
+    anon = max(peaks["tree"], peaks["job"])
+    msg = "RUSTC-PEAK %s (%s): anon %.2f GiB (rustc %.2f, job %.2f), rss %.2f GiB = %.2f GB" % (
+        name, kind, anon / gib, peaks["tree"] / gib, peaks["job"] / gib, peak / gib, peak / 1e9)
     if lim:
-        msg += " of the job limit %.2f GiB, %.2f GiB free" % (lim / gib, (lim - peak) / gib)
+        msg += "; job limit %.2f GiB, %.2f GiB free" % (lim / gib, (lim - anon) / gib)
     if rc in (-9, 137):
         msg += "  (killed by the kernel, exit 137)"
     print(msg, file=sys.stderr)
@@ -64,7 +115,7 @@ def main(argv):
             f.write(msg + "\n")
     except OSError:
         pass
-    if lim and peak > lim - HEADROOM:
+    if lim and anon > lim - HEADROOM:
         print("::warning title=rustc memory::%s. Within 0.5 GiB of the job's memory limit: the next growth of the crate kills this job at random. "
               "Cut the crate (ci/mem-budget.json, ci/rustc-big-lock.sh) before it does." % msg, file=sys.stderr)
     return 128 - rc if rc < 0 else rc

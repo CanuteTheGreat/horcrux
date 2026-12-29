@@ -44,7 +44,7 @@ import sys; b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096]); sys.e
 FAT
 chmod +x "$t/fat"; unset RW_INNER_WRAPPER; export RW_PEAK_LOG="$t/peak.log"
 out="$(RW_PEAK_LIMIT_BYTES=734003200 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
-echo "$out" | grep -q '^RUSTC-PEAK horcrux_api (lib): .* of the job limit 0.68 GiB' || { echo "FAIL: no RUSTC-PEAK line: $out"; exit 1; }
+echo "$out" | grep -q '^RUSTC-PEAK horcrux_api (lib): .* job limit 0.68 GiB' || { echo "FAIL: no RUSTC-PEAK line: $out"; exit 1; }
 echo "$out" | grep -q '^::warning title=rustc memory::' || { echo "FAIL: no warning at 0.4 GiB free: $out"; exit 1; }
 out="$(RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)"
 echo "$out" | grep -q '^RUSTC-PEAK' || { echo "FAIL: no line with 3.7 GiB free"; exit 1; }

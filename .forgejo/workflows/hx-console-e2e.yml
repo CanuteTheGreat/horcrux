@@ -51,7 +51,7 @@ env:
   CARGO_BUILD_JOBS: "3"
   # Debuginfo: ci/install-rust.sh (the "Install Rust toolchain" step of every job below) sets CARGO_PROFILE_DEV_DEBUG=line-tables-only.
   # Run 67031 (2026-12-28): rustc for horcrux-api was killed at this runner's 6 GiB job limit with the default full DWARF (5.85 GB);
-  # with line tables it needs ~4.9 GB, and every build prints a RUSTC-PEAK line (warning within 0.5 GiB of the limit).
+  # with line tables it needs ~5.0 GB of anonymous memory, and every build prints a RUSTC-PEAK line (warning within 0.5 GiB of the limit).
 
 jobs:
   hx-console-e2e:

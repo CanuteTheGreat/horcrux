@@ -23,9 +23,10 @@ if [ -n "${GITHUB_PATH:-}" ]; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
 if [ -n "${GITHUB_ENV:-}" ]; then   # what the dtolnay action did: set only when the workflow has not chosen (never override its env:)
   [ -z "${CARGO_INCREMENTAL+set}" ] && echo CARGO_INCREMENTAL=0 >> "$GITHUB_ENV"
   [ -z "${CARGO_TERM_COLOR+set}" ] && echo CARGO_TERM_COLOR=always >> "$GITHUB_ENV"
-  # Debuginfo level of CI builds (2026-12-29, run 67031): rustc for horcrux-api (lib, all features) needs 5.7-5.85 GB with the default full DWARF
-  # and 4.9-5.0 GB with line tables only (measured 3 + 3 builds of the same tree, arm64, 2 CPUs); the kvm runner's job container holds 6 GiB, so a
-  # workflow without this setting (every one except ci.yml, which sets it in its env block) lost the crate to the OOM killer at random.
+  # Debuginfo level of CI builds (2026-12-29, run 67031): rustc for horcrux-api (lib, all features) holds 5.0 GiB of anonymous memory with the
+  # default full DWARF and 4.3 GiB with line tables only (arm64, 2 CPUs, 3 builds each of the same tree; x86 is ~9 % more: the kvm runner's
+  # job container was killed at anon-rss 5.85 GB). That container holds 6 GiB, so a workflow without this setting (every one except ci.yml,
+  # which sets it in its env block) lost the crate to the OOM killer at random.
   # Backtraces keep file:line; only variable-level debugger info is gone. A workflow that sets the variable itself keeps its own value.
   [ -z "${CARGO_PROFILE_DEV_DEBUG+set}" ] && echo CARGO_PROFILE_DEV_DEBUG=line-tables-only >> "$GITHUB_ENV"
   # horcrux-api and horcrux-ui never compile at the same time (6 GiB job container on arm64; see ci/rustc-big-lock.sh)
