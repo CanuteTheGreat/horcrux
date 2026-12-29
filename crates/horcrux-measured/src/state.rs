@@ -22,6 +22,16 @@ pub struct Golden {
     pub pcrs: BTreeMap<String, String>,
 }
 
+/// A short-lived second sealed copy of the vault key, sealed to the PCR 7 value PREDICTED for the next boot (boot files changed on disk, not yet booted).
+/// It is used only if the normal copy does not unseal, and everything here is removed after the first good unlock (src/predict.rs).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NextBoot {
+    pub label: String,
+    pub pcr7: String,
+    /// directory under `blobs/`
+    pub dir: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct State {
     pub schema_version: u32,
@@ -44,6 +54,12 @@ pub struct State {
     #[serde(default)]
     pub pending: bool,
     pub golden: Option<Golden>,
+    /// prepared copies for the next boot (empty almost always)
+    #[serde(default)]
+    pub next_boot: Vec<NextBoot>,
+    /// fingerprint of the boot files the copies were prepared for
+    #[serde(default)]
+    pub next_boot_for: String,
 }
 
 fn one() -> u32 {
