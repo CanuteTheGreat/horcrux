@@ -58,9 +58,31 @@ def define(args):
         env = f"HX_API=https://127.0.0.1:{P['port']} HX_USER={P['web_user']} HX_PASS='{PW}' "
         cli = "horcrux"
 
-        def bg(name, cmd, timeout):
+        def bg(name, cmd, timeout, patient=0):
             n.succeed(f"mkdir -p {LOGDIR}; rm -f {LOGDIR}/{name}.rc; (setsid sh -c '{cmd} > {LOGDIR}/{name}.log 2>&1; echo $? > {LOGDIR}/{name}.rc' </dev/null >/dev/null 2>&1 &)")
-            n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
+            done = lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0
+            try:
+                n.wait_until(done, timeout, 10, name)
+            except Timeout:
+                # keep the guest's log of a step that ran out of time (run 68136: restore-dev hit 3600 s and nothing was kept to say why)
+                n.execute(f"tail -c 200000 {LOGDIR}/{name}.log > /tmp/{name}.tail", 30)
+                try:
+                    n.get_file(f"/tmp/{name}.tail", os.path.join(out, f"migrate-{name}.timeout.log"))
+                except Exception:
+                    pass
+                # a merge that is still alive and still writing is slow, not stuck (restore-dev merges hundreds of binaries and source-builds the ones
+                # with no binary; upgrade_path.py waits the same way, nightly 16022); only a quiet, idle log is a stall
+                if not patient:
+                    raise
+                for _ in range(patient):
+                    sz = n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip()
+                    time.sleep(300)
+                    if done():
+                        break
+                    if n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz and n.execute("pgrep -f '[e]build\\.sh|[e]merge --|[h]orcrux-restore-dev' >/dev/null", 30)[0] != 0:
+                        raise
+                else:
+                    raise
             rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
             # the .rc is the result; the log is evidence. Something in the update (run 19118: etc-update after the world update) can remove it:
             # a missing log must not turn a finished step into a harness error, so say so in its place.
@@ -217,7 +239,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("bridge-installs", brc == 0, blog[-800:])
             m.note("bridge-changed-packages", True, "packages merged by the bridge: " + str(len(re.findall(r">>> Installing", blog))))
             if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
-                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
+                rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
             if rc == 0:
