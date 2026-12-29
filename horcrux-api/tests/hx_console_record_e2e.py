@@ -114,6 +114,30 @@ make_vm("hxc-plain", False)
 make_vm("hxc-rec", True)
 
 from playwright.sync_api import sync_playwright  # noqa: E402
+# --- hx_goto begin (identical in every test that starts a VM before its first page; source and check: hx_goto.py) ---
+def _hx_goto_retry():
+    """Chromium aborts a load with net::ERR_NETWORK_CHANGED when the host's network moves (a VM just started adds a tap):
+    ask again, 4 tries 1.5 s apart, for exactly that error (run 66984). Any other error is raised at once."""
+    from playwright.sync_api import Page
+    if getattr(Page.goto, "_hx_retry", False):
+        return
+    orig = Page.goto
+
+    def goto(self, *a, **kw):
+        for i in range(4):
+            try:
+                return orig(self, *a, **kw)
+            except Exception as e:
+                if "net::ERR_NETWORK_CHANGED" not in str(e) or i == 3:
+                    raise
+                print(f"[goto] net::ERR_NETWORK_CHANGED, again ({i + 1}/3)", flush=True)
+                time.sleep(1.5)
+    goto._hx_retry = True
+    Page.goto = goto
+
+
+_hx_goto_retry()
+# --- hx_goto end ---
 
 
 def open_console(ctx, vm_id):
