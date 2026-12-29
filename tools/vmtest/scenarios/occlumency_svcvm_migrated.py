@@ -215,9 +215,9 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
         boot_again()
         # what to look at when this fails: the service unit's own state (enabled? active?) and WHICH fingerprint line or guest value moved
         if init == "systemd":
-            unit_state = n.execute("systemctl is-enabled horcrux-svcvm; systemctl is-active horcrux-svcvm; systemctl list-units --all --no-legend 'horcrux-svcvm*' 2>&1; ls /etc/systemd/system/*.wants/ 2>/dev/null | grep -i svcvm", 60)[1]
+            unit_state = n.execute("systemctl is-enabled horcrux-svcvm; systemctl is-active horcrux-svcvm; systemctl list-units --all --no-legend 'horcrux-svcvm*' 2>&1; ls /etc/systemd/system/*.wants/ 2>/dev/null | grep -i svcvm", 60)[1]  # vmtest:init-ok (the unit state is branch-specific here)
         else:
-            unit_state = n.execute("rc-service horcrux-svcvm status 2>&1; rc-update show -v 2>&1 | grep svcvm", 60)[1]
+            unit_state = n.execute("rc-service horcrux-svcvm status 2>&1; rc-update show -v 2>&1 | grep svcvm", 60)[1]  # vmtest:init-ok (the unit state is branch-specific here)
         fp2 = n.succeed(FINGERPRINT).strip()
         sig2 = guest_sig()
         moved = [f"{a!r} -> {b!r}" for a, b in zip(fp0.splitlines(), fp2.splitlines()) if a != b]
