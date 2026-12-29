@@ -7,11 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       iso_run:
-        description: 'run id of a live-iso-nightly run (dry or daily) whose server-<init>-x86_64 handoff holds the ISO to test, instead of the published daily ISO (needs init)'
+        description: 'run id of a live-iso-nightly run (dry or daily) whose server-<init>-x86_64 handoff holds the ISO to test, instead of the published daily ISO (with init empty, an init the run did not build uses the published ISO)'
         required: false
         default: ''
       init:
-        description: 'with iso_run: the one init system to test (openrc or systemd); empty = both'
+        description: 'with iso_run: the one init system to test (openrc or systemd); empty = both (an init the run did not build tests the published daily ISO)'
         required: false
         default: ''
   schedule:
@@ -57,17 +57,33 @@ jobs:
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ISO_RUN: ${{ github.event.inputs.iso_run }}
+          INIT_INPUT: ${{ github.event.inputs.init }}
         run: |
+          daily=https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso
+          src=""
           if [ -n "$ISO_RUN" ]; then
-            [ -n "${{ github.event.inputs.init }}" ] || { echo "::error::iso_run needs init"; exit 1; }
             mkdir -p /tmp/handoff
-            python3 -I ci/iso-reuse.py fetch --run "$ISO_RUN" --name server-${{ matrix.init }}-x86_64-handoff --dest /tmp/handoff
-            tar -xf /tmp/handoff/handoff.tar -C /tmp/handoff ./horcrux-server-${{ matrix.init }}-daily-x86_64.iso
-            mv /tmp/handoff/horcrux-server-${{ matrix.init }}-daily-x86_64.iso /tmp/horcrux.iso
+            # init given: that run must hold the ISO, no silent fallback. init empty (both inits): an init the run did not build tests the published ISO, said below.
+            if python3 -I ci/iso-reuse.py fetch --run "$ISO_RUN" --name server-${{ matrix.init }}-x86_64-handoff --dest /tmp/handoff; then
+              tar -xf /tmp/handoff/handoff.tar -C /tmp/handoff ./horcrux-server-${{ matrix.init }}-daily-x86_64.iso
+              mv /tmp/handoff/horcrux-server-${{ matrix.init }}-daily-x86_64.iso /tmp/horcrux.iso
+              src="the server-${{ matrix.init }}-x86_64 image of live-iso-nightly run $ISO_RUN"
+            elif [ -n "$INIT_INPUT" ]; then
+              exit 1
+            else
+              echo "::notice::run $ISO_RUN has no ${{ matrix.init }} image: this job tests the published daily ISO"
+            fi
             rm -rf /tmp/handoff
-          else
-            curl -fsSL --retry 3 -o /tmp/horcrux.iso https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso
           fi
+          if [ -z "$src" ]; then
+            # Last-Modified of the published ISO: a red here can be a fix that the image does not carry yet (images are built weekly, ci/iso-plan.py)
+            lm=$(curl -fsSIL --retry 3 "$daily" | tr -d '\r' | sed -n 's/^[Ll]ast-[Mm]odified: *//p' | tail -n 1)
+            curl -fsSL --retry 3 -o /tmp/horcrux.iso "$daily"
+            src="the published daily ISO (last modified ${lm:-unknown})"
+            age_d=$(( ( $(date +%s) - $(date -d "${lm:-now}" +%s 2>/dev/null || date +%s) ) / 86400 ))
+            [ "$age_d" -lt 3 ] || echo "::warning::the published daily ISO is $age_d days old: a fix on main is in it only after the next image build. To test main now, dispatch live-iso-nightly (mode=dry, only=server-${{ matrix.init }}-x86_64) and then this workflow with iso_run=<that run>."
+          fi
+          echo "== image under test: $src"; ls -l /tmp/horcrux.iso; sha256sum /tmp/horcrux.iso
           cd tools/vmtest && python3 -u -m vmtest run scenarios/mgmt_redundancy.py --arg iso=/tmp/horcrux.iso --out $OUT/mgmt-redundancy
       - name: Evidence (always)
         if: always()

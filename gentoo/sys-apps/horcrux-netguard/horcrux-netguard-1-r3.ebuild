@@ -30,11 +30,15 @@ src_install() {
 	dosbin "${FILESDIR}"/horcrux-netguard
 	newinitd "${FILESDIR}"/horcrux-netguard.initd horcrux-netguard
 	systemd_dounit "${FILESDIR}"/horcrux-netguard.service
+	# -r3: the enable link is part of the package (/usr/lib/systemd/system/multi-user.target.wants/). systemd_enable_service only works in
+	# src_install (it is dosym into ${ED}); in pkg_postinst, where -1 to -1-r2 called it, it linked nothing, so no systemd host ever had the guard
+	# enabled unless the installer's service list named it (mgmt-redundancy: unit file present, no link, "not active after 180s").
+	# The link is in the package, so an `emerge` of -r3 over an installed host enables it too.
+	systemd_enable_service multi-user.target horcrux-netguard.service
 	keepdir /var/lib/horcrux/netguard
 }
 
 pkg_postinst() {
-	systemd_enable_service multi-user.target horcrux-netguard.service
 	# once for fresh and existing OpenRC hosts; later runlevel edits are kept (same pattern as horcrux-watchdog)
 	local rl=${EROOT%/}/etc/runlevels/default
 	if [[ -d ${rl} && ! -e ${EROOT%/}/var/lib/horcrux/netguard/openrc-enabled ]]; then

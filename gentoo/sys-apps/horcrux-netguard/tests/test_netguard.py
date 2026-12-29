@@ -658,13 +658,48 @@ class GpuLine(Base):
 class Packaging(unittest.TestCase):
     D = os.path.join(HERE, "..")
 
-    def test_units_for_both_inits_and_postinst_enables_them(self):
-        e = open(os.path.join(self.D, "horcrux-netguard-1-r2.ebuild")).read()
-        for needle in ("newinitd", "systemd_dounit", "systemd_enable_service multi-user.target horcrux-netguard.service",
-                       "etc/runlevels/default", "horcrux-netguard boot --once"):
+    @staticmethod
+    def phase(text, name):
+        """Body of one ebuild phase function (from `name() {` to the closing brace in column 0)."""
+        m = re.search(r"^%s\(\) \{\n(.*?)^\}" % name, text, re.S | re.M)
+        return m.group(1) if m else ""
+
+    def ebuild(self):
+        eb = sorted(f for f in os.listdir(self.D) if f.endswith(".ebuild"))
+        self.assertEqual(len(eb), 1, "one ebuild revision at a time: %s" % eb)
+        return eb[0], open(os.path.join(self.D, eb[0])).read()
+
+    def test_units_for_both_inits_and_the_package_enables_them(self):
+        name, e = self.ebuild()
+        for needle in ("newinitd", "systemd_dounit", "etc/runlevels/default", "horcrux-netguard boot --once"):
             self.assertIn(needle, e)
+        # systemd: the enable link must come from src_install. systemd_enable_service is a dosym into ${ED}; called from pkg_postinst (-1 to -1-r2)
+        # it links nothing, and a systemd host had a unit that never started (mgmt-redundancy red since 2026-12-22).
+        self.assertIn("systemd_enable_service multi-user.target horcrux-netguard.service", self.phase(e, "src_install"), name)
+        for ph in ("pkg_postinst", "pkg_preinst", "pkg_setup"):
+            self.assertNotIn("systemd_enable_service", self.phase(e, ph), "%s: %s cannot create the link" % (name, ph))
         self.assertIn("run", open(os.path.join(self.D, "files", "horcrux-netguard.initd")).read())
         self.assertIn("ExecStart=/usr/sbin/horcrux-netguard run", open(os.path.join(self.D, "files", "horcrux-netguard.service")).read())
+        self.assertIn("WantedBy=multi-user.target", open(os.path.join(self.D, "files", "horcrux-netguard.service")).read())
+
+    # Same defect in three other ebuilds, found while fixing this one and NOT fixed here (each needs its own revision, image rebuild and test):
+    # horcrux-watchdog (horcrux-core), horcrux-autoupdate.timer, horcrux-be-good. Listed so that no FOURTH one is added, and so the list only shrinks.
+    KNOWN_POSTINST_ENABLE = {"horcrux-core", "horcrux-autoupdate", "horcrux-be"}
+
+    def test_no_new_ebuild_enables_a_systemd_unit_from_a_pkg_phase(self):
+        root = os.path.join(HERE, "..", "..")  # gentoo/sys-apps
+        found = set()
+        for pkg in sorted(os.listdir(root)):
+            d = os.path.join(root, pkg)
+            if not os.path.isdir(d):
+                continue
+            for f in sorted(os.listdir(d)):
+                if f.endswith(".ebuild"):
+                    t = open(os.path.join(d, f)).read()
+                    if any("systemd_enable_service" in self.phase(t, ph) for ph in ("pkg_postinst", "pkg_preinst", "pkg_setup")):
+                        found.add(pkg)
+        self.assertEqual(found - self.KNOWN_POSTINST_ENABLE, set(), "systemd_enable_service only works in src_install")
+        self.assertEqual(self.KNOWN_POSTINST_ENABLE - found, set(), "fixed? then remove it from KNOWN_POSTINST_ENABLE")
 
     def test_core_depends_on_it_so_a_normal_emerge_installs_it(self):
         core = os.path.join(HERE, "..", "..", "horcrux-core")

@@ -127,15 +127,26 @@ def define(args):
         m.note("management-nic", True, nic)
         ip = node_ip()
         m.check("dhcp-address", bool(ip), ip)
-        try:
-            n.wait_for_unit("horcrux-netguard", 180)
-        except Exception:
+        def netguard_diag():
             # the unit's own state, so a red names the cause (not enabled / not installed / condition / crashed) instead of "not active after 180s"
-            diag = n.execute(
+            return n.execute(
                 "(ls -l /etc/systemd/system/multi-user.target.wants /usr/lib/systemd/system/multi-user.target.wants /etc/runlevels/default 2>/dev/null | grep -i horcrux; "
                 "ls -l /usr/sbin/horcrux-netguard /usr/lib/systemd/system/horcrux-netguard.service /etc/systemd/system/horcrux-netguard.service /etc/init.d/horcrux-netguard; "
                 "tail -20 /var/log/horcrux-netguard.log; cat /proc/cmdline; ls /var/db/pkg/sys-apps | grep -i -E 'netguard|firstboot'; "
                 + n.init.status_all() + " | grep -i -E 'netguard|firstboot'; " + n.init.log("horcrux-netguard", 30) + ") 2>&1", 90)[1]
+
+        # A unit that is installed but not ENABLED never starts, however long the wait: name that at once (a 180 s timeout said nothing, and the
+        # red stayed unexplained for a week). The installed package must enable itself on both inits (the image's installer list is a second way, not the only one).
+        enabled = n.execute(n.init.is_enabled(n._unit("horcrux-netguard")), 30)[0] == 0
+        if not enabled and not n.unit_active("horcrux-netguard"):
+            diag = netguard_diag()
+            print("== horcrux-netguard diagnostics\n" + diag, flush=True)
+        m.check("netguard-enabled-on-the-installed-system", enabled or n.unit_active("horcrux-netguard"),
+                "horcrux-netguard is installed but neither enabled nor running (" + n.init.name + ")" if not enabled else n.init.name)
+        try:
+            n.wait_for_unit("horcrux-netguard", 180)
+        except Exception:
+            diag = netguard_diag()
             print("== horcrux-netguard diagnostics\n" + diag, flush=True)
             m.note("netguard-diagnostics", False, diag[-1500:])
             raise
