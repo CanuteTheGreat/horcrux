@@ -1889,50 +1889,29 @@ jobs:
           bash "$GITHUB_WORKSPACE/ci/install-cargo-audit.sh"
 
       - name: Run security audit
-        # RUSTSEC-2023-0071 (rsa crate, Marvin Attack timing side-channel):
-        # no fixed version exists upstream as of 2026-09-25. Re-evaluate and
-        # drop this --ignore once RustCrypto/RSA ships a patched release.
+        # Every --ignore below was re-checked on 2026-12-29 against the newest resolvable Cargo.lock
+        # (`cargo audit` with no ignore list reports exactly these two and nothing else that fails);
+        # re-check by 2027-03-31. An advisory that is no longer reported is removed, not renewed
+        # (2026-12-29: RUSTSEC-2026-0459 fixed by sqlx 0.9 / libsqlite3-sys 0.40; RUSTSEC-2026-0387 fixed
+        # by p256 0.14, which drops crypto-bigint 0.5; RUSTSEC-2026-0381 no longer matches, the advisory
+        # lists webpki-roots 0.26.11 - the empty shim over 1.x - as unaffected; the RUSTSEC-2026-0372
+        # ignore matched nothing: the yanked yoke-derive it was written for is 0.8.4 now).
         #
-        # RUSTSEC-2024-0449 (unsafe-libyaml, unmaintained -- repo archived,
-        # advisory assigned 2026-10-12): unsafe-libyaml is a transitive dep
-        # of the (already-deprecated) serde_yaml crate we still depend on.
-        # No vulnerability, just an unmaintained-crate warning; serde_yaml
-        # itself needs to be replaced (e.g. with serde_yaml_ng or similar)
-        # as a separate migration. Re-evaluate and drop this --ignore once
-        # that migration lands.
+        # RUSTSEC-2023-0071 (rsa crate, Marvin Attack timing side-channel): a fix exists since
+        # rsa 0.10.0 (2026-11-08); the earlier text "no fixed version exists" is no longer true. Used for
+        # WebAuthn RS256 signature VERIFICATION (public key only, nothing secret to leak) and in the SPICE
+        # console relay (horcrux-vm spice_relay.rs: OAEP decryption of the SPICE ticket with an ephemeral
+        # 1024-bit key the SPICE protocol requires). 0.10 needs rand_core 0.10 (horcrux is on rand 0.8) and a
+        # new Oaep API, and the relay must keep working against QEMU's 1024-bit key: to be done with a
+        # real SPICE console test, not blind. Re-check by 2027-03-31.
         #
-        # RUSTSEC-2026-0381 (webpki-roots < 1.0.10 bundles the distrusted
-        # emSign root): Cargo.lock pins the fixed webpki-roots 1.0.10. The
-        # advisory still matches webpki-roots 0.26.11, which bundles no
-        # certificates - it is a `pub use webpki_roots::*` shim over 1.x
-        # (its only dependency), so here it re-exports the fixed 1.0.10.
-        # It comes from tokio-tungstenite 0.24 (LXD/Incus consoles); there
-        # is no fixed 0.26.x. The grep below fails the job if webpki-roots
-        # 1.x in Cargo.lock is ever older than 1.0.10 again. Drop this
-        # --ignore once tokio-tungstenite no longer pulls the 0.26 shim.
-        #
-        # RUSTSEC-2026-0387 (crypto-bigint < 0.7.6, timing variability in
-        # constant-time operations, advisory 2026-10-24): crypto-bigint 0.5.5
-        # is only reached through elliptic-curve 0.13 / p256 / ecdsa
-        # (RustCrypto 0.13-era stack). The fix exists only in the 0.7 line,
-        # which needs a coordinated RustCrypto major upgrade (elliptic-curve
-        # 0.14, p256 0.14, ecdsa 0.17) that cargo can't resolve today.
-        # Re-evaluate and drop this --ignore when that stack moves.
-        #
-        # RUSTSEC-2026-0459 (libsqlite3-sys < 0.39.0 vendors a C SQLite with
-        # CVE-2026-119375, advisory 2026-10-30; first failed main 2026-11-09):
-        # libsqlite3-sys 0.30.1 is pinned by sqlx 0.8's sqlx-sqlite, and the
-        # fix needs the sqlx 0.9 line, which is not released/resolvable here.
-        # Not yet checked whether our builds use the vendored C SQLite or the
-        # system one (the ebuild has no sqlite dependency) - follow up. Drop
-        # this --ignore when sqlx moves to libsqlite3-sys >= 0.39.
+        # RUSTSEC-2024-0449 (unsafe-libyaml, unmaintained -- repo archived): transitive dep of the
+        # deprecated serde_yaml 0.9, used in horcrux-api, horcrux-cli, horcrux-container and horcrux-k8s
+        # (83 call sites). No vulnerability, an unmaintained-crate warning; replacing the YAML crate (a fork
+        # or another crate) is a migration of its own. Re-checked 2026-12-29; re-check by 2027-03-31.
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run security audit"
-          grep -A1 '^name = "webpki-roots"$' Cargo.lock | grep -q '^version = "1\.0\.\([1-9][0-9]\)"' \
-            || { echo "webpki-roots 1.x in Cargo.lock is older than 1.0.10 (RUSTSEC-2026-0381)"; exit 1; }
-          # RUSTSEC-2026-0372: yoke-derive 0.8.3 yanked, no fixed upgrade exists (transitive);
-          # warning only. Drop this --ignore once a non-yanked yoke-derive is released.
-          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449 --ignore RUSTSEC-2026-0381 --ignore RUSTSEC-2026-0387 --ignore RUSTSEC-2026-0459 --ignore RUSTSEC-2026-0372
+          cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2024-0449
 
       - name: Memory probe report
         if: always()

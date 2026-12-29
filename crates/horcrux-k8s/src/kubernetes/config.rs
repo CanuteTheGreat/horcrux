@@ -326,7 +326,9 @@ pub mod db {
         }
         query.push_str(" WHERE id = ?");
 
-        let mut q = sqlx::query(&query).bind(status.to_string()).bind(now);
+        let mut q = sqlx::query(sqlx::AssertSqlSafe(query.to_string()))
+            .bind(status.to_string())
+            .bind(now);
 
         if let Some(v) = version {
             q = q.bind(v);

@@ -136,9 +136,12 @@ impl DatabaseAuditLogger {
             sql.push_str(&format!(" LIMIT {}", l));
         }
 
-        let rows = sqlx::query(&sql).fetch_all(&self.db).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to query audit events: {}", e))
-        })?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql.to_string()))
+            .fetch_all(&self.db)
+            .await
+            .map_err(|e| {
+                horcrux_common::Error::System(format!("Failed to query audit events: {}", e))
+            })?;
 
         let mut events = Vec::new();
         for row in rows {

@@ -388,7 +388,15 @@ pub mod soft {
             let mut id = vec![0u8; 16];
             rand::thread_rng().fill_bytes(&mut id);
             Self {
-                key: SigningKey::random(&mut rand::thread_rng()),
+                key: loop {
+                    // p256 0.14 takes rand_core 0.10, this crate rand 0.8: draw the scalar ourselves
+                    // (a draw outside 1..n-1 has probability 2^-32 and is simply drawn again).
+                    let mut seed = [0u8; 32];
+                    rand::thread_rng().fill_bytes(&mut seed);
+                    if let Ok(k) = SigningKey::from_slice(&seed) {
+                        break k;
+                    }
+                },
                 cred_id: id,
                 counter: 0,
             }
@@ -407,7 +415,7 @@ pub mod soft {
         ) -> CredentialResponse {
             let challenge = options["challenge"].as_str().unwrap();
             let rp_id = options["rp"]["id"].as_str().unwrap();
-            let point = self.key.verifying_key().to_encoded_point(false);
+            let point = self.key.verifying_key().to_sec1_point(false);
             let cose = Cbor::Map(vec![
                 (Cbor::Integer(1.into()), Cbor::Integer(2.into())),
                 (Cbor::Integer(3.into()), Cbor::Integer((-7).into())),

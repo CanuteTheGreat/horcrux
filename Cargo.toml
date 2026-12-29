@@ -84,7 +84,7 @@ libloading = "0.8"
 lettre = { version = "0.11", default-features = false, features = ["tokio1", "tokio1-rustls-tls", "smtp-transport", "pool", "builder"] }
 regex = "1.10"
 url = "2.5"
-sqlx = { version = "0.8", features = ["runtime-tokio", "sqlite", "chrono", "uuid"] }
+sqlx = { version = "0.9", features = ["runtime-tokio", "sqlite", "chrono", "uuid"] }
 subtle = "2.5"
 aes-gcm = "0.10"
 hex = "0.4"
@@ -102,7 +102,7 @@ x509-parser = "0.18"
 instant-acme = { version = "0.8", default-features = false, features = ["hyper-rustls", "ring", "rcgen"] }
 ldap3 = { version = "0.12", default-features = false, features = ["tls-rustls-ring"] }
 sha1 = "0.10"
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
 rsa = { version = "0.9", features = ["sha2"] }
 ciborium = "0.2"
 bollard = "0.17"
