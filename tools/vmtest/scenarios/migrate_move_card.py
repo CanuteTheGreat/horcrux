@@ -312,7 +312,10 @@ def define(args):
         if case == "wrong_vlan":
             L.wait_until_succeeds("tail -4 /tmp/probe.log | grep -c ' 1$' | grep -q 4", 1500, 5)
         else:
-            # the outage must have been SEEN and be over: four good rows at the end of the log are not enough (they may be the ones before it began)
+            # the outage must have been SEEN and be over: four good rows at the end of the log are not enough (they may be the ones before it began).
+            # The probe logs a failed login only after its own timeout, and a give-back that restarts nothing synchronously (systemd: --no-block)
+            # reports "reverted" before the first failed row exists: look again only after the probe had time to log it.
+            time.sleep(20)
             end = time.time() + 1500
             while True:
                 lg = L.execute("cat /tmp/probe.log", 60)[1]
