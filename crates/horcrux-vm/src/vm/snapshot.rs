@@ -1142,6 +1142,39 @@ mod tests {
         assert!(snapshot.memory_snapshot.is_none());
     }
 
+    /// Mutation run 66620 (2026-12-29): `replace != with ==` in the qcow2 guard of
+    /// `create_live_snapshot` was MISSED. A non-qcow2 disk must be refused with
+    /// a Conflict before anything is sent to the VM; a qcow2 disk must pass the
+    /// guard (it then fails later, here because no QMP socket exists, never as
+    /// a Conflict about the disk type).
+    #[tokio::test]
+    async fn live_snapshot_refuses_a_non_qcow2_disk_and_accepts_a_qcow2_one() {
+        let manager = VmSnapshotManager::new("/tmp/test-snapshots".to_string());
+        let mut vm = create_test_vm_config();
+        vm.disks = vec![horcrux_common::VmDisk {
+            path: "/dev/zvol/tank/vm-100-disk-0".to_string(),
+            ..Default::default()
+        }];
+        let err = manager
+            .create_live_snapshot(&vm, "s", true)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, horcrux_common::Error::Conflict(m) if m.contains("live snapshots need qcow2")),
+            "a zvol disk must be refused as a Conflict, got {err:?}"
+        );
+
+        vm.disks[0].path = "/tmp/horcrux-no-such-dir/vm-100.qcow2".to_string();
+        let err = manager
+            .create_live_snapshot(&vm, "s", true)
+            .await
+            .unwrap_err();
+        assert!(
+            !matches!(&err, horcrux_common::Error::Conflict(m) if m.contains("live snapshots need qcow2")),
+            "a qcow2 disk must pass the storage-type guard, got {err:?}"
+        );
+    }
+
     #[tokio::test]
     async fn status_running_without_a_qemu_process_is_snapshotted_offline() {
         // The stored status said running, but no QEMU process exists for
