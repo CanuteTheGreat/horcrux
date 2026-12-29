@@ -1,0 +1,1 @@
+gentoo/app-emulation/horcrux-bin/files/horcrux-helper.initd | justified | packaged copy of deploy/openrc/horcrux-helper: root because only root can start QEMU as another account and configure taps, bridges and nftables | same limits as deploy/openrc/horcrux-helper (typed operations, root-owned policy file, no shell)
