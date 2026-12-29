@@ -72,10 +72,7 @@ pub async fn run_with_stdin(
     }
     let mut child = cmd.spawn().map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
-            K8sError::HelmError(format!(
-                "the helm binary was not found ({}); install app-admin/helm (USE=kubernetes pulls it in)",
-                helm_bin()
-            ))
+            K8sError::HelmMissing(helm_bin())
         } else {
             K8sError::HelmError(format!("failed to run helm {}: {}", what, e))
         }

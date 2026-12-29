@@ -66,6 +66,10 @@ pub use state::AppState;
 #[cfg(test)]
 mod sql_schema_check;
 
+/// Every route's handler takes the path parameters its route gives.
+#[cfg(test)]
+mod route_param_check;
+
 // The API server (startup, router, HTTP handlers) and route modules
 pub mod api;
 pub mod app;

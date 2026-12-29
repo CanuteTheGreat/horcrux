@@ -309,10 +309,11 @@ impl ConsoleManager {
         let tickets = self.active_tickets.read().await;
         let ticket = tickets
             .get(ticket_id)
-            .ok_or_else(|| horcrux_common::Error::System("Invalid console ticket".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("This console ticket is not valid (it expired or was already used). Open the console again to get a new one.".to_string()))?;
         if chrono::Utc::now().timestamp() > ticket.expires_at {
-            return Err(horcrux_common::Error::System(
-                "Console ticket expired".to_string(),
+            return Err(horcrux_common::Error::NotFound(
+                "This console ticket has expired. Open the console again to get a new one."
+                    .to_string(),
             ));
         }
         Ok(ticket.clone())
@@ -327,10 +328,11 @@ impl ConsoleManager {
             .write()
             .await
             .remove(ticket_id)
-            .ok_or_else(|| horcrux_common::Error::System("Invalid console ticket".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("This console ticket is not valid (it expired or was already used). Open the console again to get a new one.".to_string()))?;
         if chrono::Utc::now().timestamp() > ticket.expires_at {
-            return Err(horcrux_common::Error::System(
-                "Console ticket expired".to_string(),
+            return Err(horcrux_common::Error::NotFound(
+                "This console ticket has expired. Open the console again to get a new one."
+                    .to_string(),
             ));
         }
         Ok(ticket)

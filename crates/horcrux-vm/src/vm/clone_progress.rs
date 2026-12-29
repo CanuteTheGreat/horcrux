@@ -259,10 +259,7 @@ impl CloneJobManager {
             info!("Started clone job: {}", job_id);
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -283,10 +280,7 @@ impl CloneJobManager {
             job.update_progress(stage, progress);
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -307,10 +301,7 @@ impl CloneJobManager {
             );
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -327,10 +318,7 @@ impl CloneJobManager {
 
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -347,10 +335,7 @@ impl CloneJobManager {
 
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -364,16 +349,13 @@ impl CloneJobManager {
                 info!("Requested cancellation of clone job: {}", job_id);
                 Ok(())
             } else {
-                Err(horcrux_common::Error::System(format!(
-                    "Cannot cancel job {} in state {:?}",
+                Err(horcrux_common::Error::Conflict(format!(
+                    "Clone job {} is already {:?}, so it can't be cancelled.",
                     job_id, job.state
                 )))
             }
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -390,10 +372,7 @@ impl CloneJobManager {
 
             Ok(())
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 
@@ -425,10 +404,7 @@ impl CloneJobManager {
                 )))
             }
         } else {
-            Err(horcrux_common::Error::System(format!(
-                "Clone job {} not found",
-                job_id
-            )))
+            Err(horcrux_common::Error::NotFound(format!("There is no clone job {}. It may have finished and been cleaned up; check the list of clone jobs.", job_id)))
         }
     }
 

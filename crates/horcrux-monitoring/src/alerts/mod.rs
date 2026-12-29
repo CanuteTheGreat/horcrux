@@ -500,7 +500,7 @@ impl AlertManager {
 
         let alert = active_alerts
             .get_mut(&alert_key)
-            .ok_or_else(|| horcrux_common::Error::System("Alert not found".to_string()))?;
+            .ok_or_else(|| horcrux_common::Error::NotFound("There is no active alert for this rule and target. It may have cleared already; reload the alert list.".to_string()))?;
 
         alert.status = AlertStatus::Acknowledged;
         alert.acknowledged_at = Some(chrono::Utc::now().timestamp());
