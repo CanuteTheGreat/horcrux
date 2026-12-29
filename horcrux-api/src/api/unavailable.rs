@@ -124,6 +124,16 @@ pub fn missing_tool(
     }
 }
 
+/// `bin` (from Gentoo package `package`) is not installed on this node: 424 with what to install.
+pub fn tool(bin: &str, package: &str) -> Result<(), ApiError> {
+    missing_tool(
+        bin,
+        "tool-missing",
+        &format!("The {bin} command isn't installed on this node, so this can't be done here."),
+        &format!("Install {package}, then try again."),
+    )
+}
+
 pub fn zfs() -> Result<(), ApiError> {
     missing_tool(
         "zpool",

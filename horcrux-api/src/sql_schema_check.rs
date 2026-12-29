@@ -90,6 +90,14 @@ pub(crate) static DYNAMIC: &[DynEntry] = &[
     },
     DynEntry {
         file: "crates/horcrux-core/src/db/migrations.rs",
+        func: "seed_retired_table",
+        sinks: 1,
+        reason: "test: fills tables that migration 034 drops (nas_scheduled_jobs, nas_job_history), which the final schema no longer has",
+        covered_by: "old_scheduler_jobs_move_to_snapshot_policies_and_replication reads the result back",
+        variants: &[],
+    },
+    DynEntry {
+        file: "crates/horcrux-core/src/db/migrations.rs",
         func: "run_migration",
         sinks: 1,
         reason: "executes the migration scripts themselves (the MIGRATION_* consts)",
@@ -1280,11 +1288,17 @@ mod tests {
             .expect("idempotent");
         // Nothing dropped, rows intact.
         let new_tables = table_names(&pool).await;
-        assert!(
-            old_tables.is_subset(&new_tables),
-            "tables lost: {:?}",
-            old_tables.difference(&new_tables)
-        );
+        // Tables a migration retires on purpose (034: the old NAS job scheduler).
+        const RETIRED: [&str; 3] = [
+            "nas_scheduled_jobs",
+            "nas_job_history",
+            "nas_job_dependencies",
+        ];
+        let lost: Vec<&String> = old_tables
+            .difference(&new_tables)
+            .filter(|t| !RETIRED.contains(&t.as_str()))
+            .collect();
+        assert!(lost.is_empty(), "tables lost: {lost:?}");
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = 'alice'")
             .fetch_one(&pool)
             .await

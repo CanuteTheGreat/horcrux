@@ -53,6 +53,10 @@ pub enum K8sError {
     #[error("Helm error: {0}")]
     HelmError(String),
 
+    /// The helm binary is not installed (the name is what was looked up)
+    #[error("The helm command ({0}) is not installed")]
+    HelmMissing(String),
+
     /// Helm release/repository/chart that does not exist
     #[error("{0}")]
     HelmNotFound(String),
@@ -121,6 +125,11 @@ impl From<K8sError> for ApiError {
             K8sError::ProvisioningError(msg) => {
                 ApiError::Internal(format!("Provisioning error: {}", msg))
             }
+            K8sError::HelmMissing(bin) => ApiError::NotAvailable {
+                reason: "helm-missing",
+                message: format!("The helm command ({bin}) isn't installed on this node, so charts and chart repositories can't be used."),
+                hint: "Install app-admin/helm (USE=kubernetes pulls it in), then reload.".into(),
+            },
             K8sError::HelmError(msg) => ApiError::Internal(format!("Helm error: {}", msg)),
             K8sError::HelmNotFound(msg) => ApiError::NotFound(msg),
             K8sError::InvalidRequest(msg) => ApiError::BadRequest(msg),

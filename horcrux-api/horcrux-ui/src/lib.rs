@@ -8,8 +8,7 @@ use features::{provide_features, Gated, IfFeature};
 use pages::nas::{
     DirectoryPage as NasDirectoryPage, GroupsPage as NasGroupsPage, IscsiPage as NasIscsiPage,
     NasDashboard, NasUsersPage, PoolsPage as NasPoolsPage, ProtectionPage as NasProtectionPage,
-    S3Page as NasS3Page, SchedulerPage as NasSchedulerPage, ServicesPage as NasServicesPage,
-    SharesPage as NasSharesPage,
+    S3Page as NasS3Page, ServicesPage as NasServicesPage, SharesPage as NasSharesPage,
 };
 
 pub mod api;
@@ -190,7 +189,6 @@ pub fn App() -> impl IntoView {
                                 <A href="/nas/pools" class="dropdown-item">"Pools"</A>
                                 <A href="/nas/services" class="dropdown-item">"Services"</A>
                                 <A href="/nas/protection" class="dropdown-item">"Snapshots & Replication"</A>
-                                <A href="/nas/scheduler" class="dropdown-item">"Scheduler"</A>
                                 <IfFeature feature="ldap|ldap-server|kerberos|ad">
                                     <A href="/nas/directory" class="dropdown-item">"Directory Services"</A>
                                 </IfFeature>
@@ -391,7 +389,7 @@ pub fn App() -> impl IntoView {
                     <Route path="/nas/pools" view=|| view! { <Gated feature="nas"><NasPoolsPage/></Gated> }/>
                     <Route path="/nas/services" view=|| view! { <Gated feature="nas"><NasServicesPage/></Gated> }/>
                     <Route path="/nas/protection" view=|| view! { <Gated feature="nas"><NasProtectionPage/></Gated> }/>
-                    <Route path="/nas/scheduler" view=|| view! { <Gated feature="nas"><NasSchedulerPage/></Gated> }/>
+                    <Route path="/nas/scheduler" view=|| view! { <Redirect path="/nas/protection"/> }/>
                     <Route path="/nas/directory" view=|| view! { <Gated feature="ldap|ldap-server|kerberos|ad"><NasDirectoryPage/></Gated> }/>
                     <Route path="/nas/iscsi" view=|| view! { <Gated feature="iscsi-target"><NasIscsiPage/></Gated> }/>
                     <Route path="/nas/s3" view=|| view! { <Gated feature="s3-gateway"><NasS3Page/></Gated> }/>
