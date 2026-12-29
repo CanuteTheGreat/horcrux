@@ -112,23 +112,17 @@ impl Nft for RealNft {
         Ok(stamp_in(text))
     }
     fn listing(&self) -> Result<Option<String>, String> {
-        let t = crate::compile::TABLE;
-        let out = Command::new("nft")
-            .args(["list", "table", "bridge", t])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|e| format!("cannot run nft: {e}"))?;
-        if !out.status.success() {
-            let err = String::from_utf8_lossy(&out.stderr);
-            return if err.contains("No such file") {
-                Ok(None)
-            } else {
-                Err(err.trim().chars().take(500).collect())
-            };
+        use horcrux_helper::proto::{NftCmd, NftFamily, NftTable, Op};
+        let cmd = NftCmd::ListTable {
+            family: NftFamily::Bridge,
+            table: NftTable::new(crate::compile::TABLE).map_err(|e| e.to_string())?,
+        };
+        match helper(Op::Nft { cmd }) {
+            Ok(d) => Ok(Some(normalise_listing(d["text"].as_str().unwrap_or("")))),
+            // "No such file or directory" = no such table
+            Err(e) if e.contains("No such file") => Ok(None),
+            Err(e) => Err(e.chars().take(500).collect()),
         }
-        Ok(Some(normalise_listing(&String::from_utf8_lossy(
-            &out.stdout,
-        ))))
     }
     fn remove(&self) -> Result<(), String> {
         let t = crate::compile::TABLE;
