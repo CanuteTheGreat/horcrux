@@ -96,7 +96,6 @@
       "<option value=\"\"",
       "<option value=\"\"",
       "create_rw_signal(false)",
-      "create_rw_signal(false)",
       "create_signal(false)",
       "create_signal(false)"
     ],
@@ -111,8 +110,6 @@
       "<option value=\"dir\"",
       "<option value=\"ssh\"",
       "<option value=\"vzdump\"",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
       "create_signal(false)"
     ],
     "ui2/pages/console/create_ct.rs#get_vm_host_options": [

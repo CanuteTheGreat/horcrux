@@ -25,7 +25,7 @@
         "port": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "ESXi HTTPS port",
           "values": []
         },
         "username": {

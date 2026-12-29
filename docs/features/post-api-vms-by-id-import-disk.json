@@ -5,7 +5,7 @@
         "id": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "VM ID",
           "values": []
         },
         "replace-disk": {
@@ -31,7 +31,7 @@
         "id": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "VM ID",
           "values": []
         },
         "replace-disk": {

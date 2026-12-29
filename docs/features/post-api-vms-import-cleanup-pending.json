@@ -93,7 +93,6 @@
       "<option value=\"\"",
       "<option value=\"\"",
       "create_rw_signal(false)",
-      "create_rw_signal(false)",
       "create_signal(false)",
       "create_signal(false)"
     ],

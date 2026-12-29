@@ -5,13 +5,13 @@
         "datastore": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "Datastore",
           "values": []
         },
         "folder": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "VM folder",
           "values": []
         },
         "host": {
@@ -37,7 +37,7 @@
         "port": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "ESXi HTTPS port",
           "values": []
         },
         "username": {
