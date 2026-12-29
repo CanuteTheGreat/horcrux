@@ -13,8 +13,7 @@ repo=${GH_REPO:-CanuteTheGreat/horcrux}; tag=${RELEASE_TAG:-daily}; keep=${KEEP:
 api=https://api.github.com/repos/$repo; upl=https://uploads.github.com/repos/$repo
 H=(-H "Authorization: Bearer $GH_RELEASE_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
 for f in initrd.img manifest.json manifest.json.asc; do [ -s "$dir/$f" ] || { echo "$dir/$f is missing: nothing published" >&2; exit 66; }; done
-cargo_ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)
-IMAGE_VERSION=${IMAGE_VERSION:-${cargo_ver}_p$(date -u +%Y%m%d%H%M)}
+IMAGE_VERSION=${IMAGE_VERSION:-$(python3 -I ci/relkit.py format image-pv "$(python3 -I ci/relkit.py cargo-version)" "$(date -u +%Y%m%d%H%M)")}   # _pre<stamp> for a -dev version
 name=horcrux-netvm-image-$IMAGE_VERSION.tar
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 tar -C "$dir" --owner=0 --group=0 --numeric-owner --sort=name -cf "$tmp/$name" initrd.img manifest.json manifest.json.asc
