@@ -1,0 +1,1 @@
+gentoo/app-emulation/horcrux-bin/files/horcrux-helper.service | justified | packaged copy of deploy/systemd/horcrux-helper.service: the helper starts QEMU as a VM's own account, makes taps, bridges and nftables | same limits as deploy/systemd/horcrux-helper.service (peer-credential check, typed operations, root-owned policy, bounded capabilities, NoNewPrivileges)

@@ -1,0 +1,1 @@
+gentoo/app-emulation/horcrux/files/horcrux-api.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222

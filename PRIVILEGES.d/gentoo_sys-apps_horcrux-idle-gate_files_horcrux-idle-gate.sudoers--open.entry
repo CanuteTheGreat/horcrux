@@ -1,0 +1,1 @@
+gentoo/sys-apps/horcrux-idle-gate/files/horcrux-idle-gate.sudoers | open | sudo rule: passwordless command(s) (existing, not yet narrowed) | lane: least-privilege-20261222

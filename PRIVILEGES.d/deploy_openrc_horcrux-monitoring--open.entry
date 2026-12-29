@@ -1,0 +1,1 @@
+deploy/openrc/horcrux-monitoring | open | OpenRC service runs as root (command_user=root) (existing, not yet narrowed) | lane: least-privilege-20261222
