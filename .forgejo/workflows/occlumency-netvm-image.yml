@@ -44,7 +44,7 @@ jobs:
       - name: Build the image from the published Patronus packages (stage3 container, binary packages only)
         run: |
           set -eu
-          ver="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1)_p$(date -u +%Y%m%d%H%M)"
+          ver="$(python3 -I ci/relkit.py format image-pv "$(python3 -I ci/relkit.py cargo-version)" "$(date -u +%Y%m%d%H%M)")"
           echo "$ver" > /tmp/image-version
           name=hx-netvm-image-$$
           docker rm -f "$name" >/dev/null 2>&1 || true
