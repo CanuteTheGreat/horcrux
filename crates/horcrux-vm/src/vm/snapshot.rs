@@ -1175,6 +1175,24 @@ mod tests {
         );
     }
 
+    /// cargo-mutants run 66620 (vm-snapshot shard 1): `get_disk_size` replaced by
+    /// `Ok(0)` / `Ok(1)` was not noticed. The size must be the real file length.
+    #[tokio::test]
+    async fn get_disk_size_is_the_real_file_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let disk = dir.path().join("vm-100.qcow2");
+        std::fs::write(&disk, vec![0u8; 3000]).unwrap();
+        let manager = VmSnapshotManager::new(dir.path().to_str().unwrap().to_string());
+        assert_eq!(
+            manager.get_disk_size(disk.to_str().unwrap()).await.unwrap(),
+            3000
+        );
+        assert!(manager
+            .get_disk_size(dir.path().join("missing").to_str().unwrap())
+            .await
+            .is_err());
+    }
+
     #[tokio::test]
     async fn status_running_without_a_qemu_process_is_snapshotted_offline() {
         // The stored status said running, but no QEMU process exists for
