@@ -9,7 +9,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 ver=""; file=""; dir="$here/../gentoo/sys-apps/horcrux-netvm-image"; keep=3
 while [ $# -gt 0 ]; do case "$1" in
   --version) ver=$2; shift 2;; --file) file=$2; shift 2;; --dir) dir=$2; shift 2;; --keep) keep=$2; shift 2;; *) echo "bad argument: $1" >&2; exit 64;; esac; done
-case "$ver" in [0-9]*.[0-9]*.[0-9]*_p[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]|[0-9]*.[0-9]*.[0-9]*_pre[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "--version must be X.Y.Z_pYYYYMMDDHHMM (or _pre for a -dev line): '$ver'" >&2; exit 64;; esac
+case "$ver" in [0-9]*.[0-9]*.[0-9]*_p[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]|[0-9]*.[0-9]*.[0-9]*_pre[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]) ;; *) echo "--version must be X.Y.Z_p[re]YYYYMMDDHHMM (or _pre for a -dev line): '$ver'" >&2; exit 64;; esac
 pn=horcrux-netvm-image; p="$pn-$ver"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 if [ -z "$file" ]; then
