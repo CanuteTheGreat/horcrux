@@ -82,7 +82,7 @@ def define(args):
 
         # ------------------------------------------------------------ install and boot
         m.phase("install from the published image")
-        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)))
+        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=args.get("update_cmd") != "autoupdate")
         n.start()
         m.check("image-boots", n.q.expect(r"login:", n.T(420)), "")
         n.wait_for_ssh(120)
