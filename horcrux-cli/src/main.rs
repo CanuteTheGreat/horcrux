@@ -169,6 +169,60 @@ mod cli_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The registry (build.rs over commands/*.rs) lists every top-level command, in the
+    /// order `horcrux --help` shows them. A new area appears at the end unless its file
+    /// carries a `//! registry-order: N` line.
+    #[test]
+    fn registered_top_level_commands() {
+        use clap::CommandFactory;
+        let names: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        let expected = [
+            "datastore",
+            "api",
+            "ceph",
+            "kernel",
+            "versions",
+            "version",
+            "doctor",
+            "role",
+            "policy",
+            "netvm",
+            "measured",
+            "power",
+            "domain",
+            "sandbox",
+            "vm",
+            "storage",
+            "backup",
+            "node",
+            "cluster",
+            "user",
+            "ha",
+            "migrate",
+            "console",
+            "monitor",
+            "audit",
+            "auth",
+            "import",
+            "container",
+            "snapshot",
+            "clone",
+            "replication",
+            "nas",
+            "plan",
+            "apply",
+            "export",
+            "config",
+            "update",
+            "updates",
+            "completions",
+        ];
+        assert_eq!(names, expected);
+    }
+
     #[test]
     fn vm_exec_and_reset_parse() {
         let c = Cli::try_parse_from([
