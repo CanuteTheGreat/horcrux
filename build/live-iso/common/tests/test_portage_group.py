@@ -316,5 +316,18 @@ class SafetyNetPackage(unittest.TestCase):
             shutil.rmtree(r)
 
 
+class EixIndexAfterSync(unittest.TestCase):
+    """the installer leaves a postsync hook that rebuilds the eix index: an index built from the empty image tree must not stay empty after the first
+    and every later `emerge --sync` (Patronus fresh-install runs 65283 / 67236: eix 'No matches found' with the tree synced)"""
+    def test_hook_written_by_the_finish_stage(self):
+        src = open(os.path.join(COMMON, "overlay", "usr", "lib", "live-installer", "liveinst", "system.py")).read()
+        self.assertIn('self.write("/etc/portage/postsync.d/50-eix-update", EIX_POSTSYNC, 0o755)', src)
+        m = re.search(r'EIX_POSTSYNC = """(.*?)"""', src, re.S)
+        self.assertTrue(m)
+        self.assertTrue(m.group(1).startswith("#!/bin/sh"))
+        self.assertIn("eix-update -q", m.group(1))
+        self.assertEqual(subprocess.run(["sh", "-n"], input=m.group(1), text=True).returncode, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

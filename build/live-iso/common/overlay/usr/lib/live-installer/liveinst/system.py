@@ -1160,6 +1160,13 @@ fi
 """
 
 
+EIX_POSTSYNC = """#!/bin/sh
+# written by the installer: rebuild eix's package search index after every tree sync (emerge --sync / emerge-webrsync)
+command -v eix-update >/dev/null 2>&1 || exit 0
+eix-update -q >/dev/null 2>&1 || true
+exit 0
+"""
+
 class InstallError(Exception):
     pass
 
@@ -1612,6 +1619,9 @@ class Installer:
         # eix answers only from its cache: build it now so `eix` works for the administrator from the first login (the post-sync
         # hooks of eix and horcrux-firstboot refresh it once the tree is synced)
         self.eix_update()
+        # every later `emerge --sync` (the update fetches the tree) refreshes it too: without the hook the index built from the empty tree
+        # stays empty and `eix portage` says "No matches found" for the administrator (Patronus fresh-install runs 65283 / 67236)
+        self.write("/etc/portage/postsync.d/50-eix-update", EIX_POSTSYNC, 0o755)
         # legacy first-boot web password file (products whose web UI keeps its own accounts, e.g. Patronus)
         pf = p.get("admin_password_file")
         if c["web_password"] and pf:

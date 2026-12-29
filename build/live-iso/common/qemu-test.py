@@ -3060,7 +3060,7 @@ sync
             # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
             un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q \"^obj /usr/lib/os-release \" /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i \"\\\\#^obj /usr/lib/os-release #d\" $c; done; "   # no single quote: it is sent inside sh -c '...'
             cfg = un + "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
-            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge --sync -q gentoo || emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; echo $? > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
+            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge --sync -q gentoo || emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; rc=$?; (eix-update -q >/dev/null 2>&1 || true); echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
             out = ""; rc = 255
             for _ in range(int(T(3600)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
                 time.sleep(20)
