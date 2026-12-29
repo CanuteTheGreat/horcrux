@@ -34,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Network, Nic, NodeSpec, Test  # noqa: E402
@@ -76,9 +77,12 @@ def define(args):
                 unattended_install(m, n, install_timeout=4000)
             for n in ns:
                 n.start()
-            for n in ns:
+            def up(n):      # the three nodes bring themselves up to the newest packages at the same time (45 min each, one after the other = 2 h)
                 n.wait_for_ssh(600)
                 n.wait_for_unit("horcrux-api", 300)
+            with ThreadPoolExecutor(max_workers=3) as ex:
+                for f in [ex.submit(up, n) for n in ns]:
+                    f.result()
             m.check("three-nodes-up", True, ", ".join(f"{n.name}:{n.init.name}" for n in ns))
 
             m.phase("Ceph network + the manager under test")
