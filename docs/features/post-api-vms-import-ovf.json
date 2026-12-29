@@ -5,19 +5,19 @@
         "bridge": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Bridge",
           "values": []
         },
         "id": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "VM ID",
           "values": []
         },
         "name": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Name",
           "values": []
         },
         "source": {
@@ -29,7 +29,7 @@
         "storage": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Storage pool",
           "values": []
         }
       },

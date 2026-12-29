@@ -7,31 +7,31 @@
             "false"
           ],
           "required": false,
-          "text": "Accept losing keys in the original TPM",
+          "text": "Import with a new, empty TPM and lose BitLocker keys, Windows Hello and Entra/Intune identity",
           "values": []
         },
         "bridge": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Bridge",
           "values": []
         },
         "domain": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "libvirt domain",
           "values": []
         },
         "id": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "VM ID",
           "values": []
         },
         "name": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Name",
           "values": []
         },
         "no-wait": {
@@ -45,7 +45,7 @@
         "storage": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Storage pool",
           "values": []
         }
       },
@@ -60,7 +60,6 @@
     "pages/vm_import_libvirt.rs#import": [
       "<option value=\"\"",
       "<option value=\"\"",
-      "create_rw_signal(false)",
       "create_rw_signal(false)",
       "create_signal(false)",
       "create_signal(false)"

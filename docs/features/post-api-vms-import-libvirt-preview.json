@@ -5,7 +5,7 @@
         "domain": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "libvirt domain",
           "values": []
         }
       },
@@ -20,7 +20,6 @@
     "pages/vm_import_libvirt.rs#preview": [
       "<option value=\"\"",
       "<option value=\"\"",
-      "create_rw_signal(false)",
       "create_rw_signal(false)",
       "create_signal(false)",
       "create_signal(false)"

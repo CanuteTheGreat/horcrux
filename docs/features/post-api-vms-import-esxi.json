@@ -5,19 +5,19 @@
         "bridge": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Bridge",
           "values": []
         },
         "datastore": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "Datastore",
           "values": []
         },
         "folder": {
           "defaults": [],
           "required": true,
-          "text": null,
+          "text": "VM folder",
           "values": []
         },
         "host": {
@@ -29,7 +29,7 @@
         "id": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "VM ID",
           "values": []
         },
         "insecure-esxi": {
@@ -43,7 +43,7 @@
         "name": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Name",
           "values": []
         },
         "password-file": {
@@ -55,13 +55,13 @@
         "port": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "ESXi HTTPS port",
           "values": []
         },
         "storage": {
           "defaults": [],
           "required": false,
-          "text": null,
+          "text": "Storage pool",
           "values": []
         },
         "username": {

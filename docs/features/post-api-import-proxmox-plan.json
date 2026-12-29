@@ -13,7 +13,7 @@
             "false"
           ],
           "required": false,
-          "text": "Adopt without a snapshot: rename the Proxmox datasets into place (the guests then write Proxmox's data; booting Proxmox again is no rollback)",
+          "text": "Use the Proxmox datasets without a snapshot or rollback to Proxmox",
           "values": []
         },
         "bridge": {
@@ -105,7 +105,7 @@
             "false"
           ],
           "required": false,
-          "text": "Adopt without a snapshot: rename the Proxmox datasets into place (the guests then write Proxmox's data; booting Proxmox again is no rollback)",
+          "text": "Use the Proxmox datasets without a snapshot or rollback to Proxmox",
           "values": []
         },
         "bridge": {
@@ -209,8 +209,6 @@
       "<option value=\"dir\"",
       "<option value=\"ssh\"",
       "<option value=\"vzdump\"",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
       "create_signal(false)"
     ]
   }
