@@ -9,6 +9,7 @@ import time
 
 from . import answermatch, arch, hwprofile, incomplete, initsys, luksroot, netdiag, netlayout, netvirt, portageperms, portableswap, secretcheck, sshunlock, testmachine, tpmunlock, updchan, updpolicy, zfsswap
 
+PROC_SYS_KERNEL = "/proc/sys/kernel/"   # tests point it at a temp dir
 LOG = "/var/log/live-installer.log"
 
 
@@ -1236,10 +1237,27 @@ class Installer:
             self._ctx = Ctx(self.p, self.c, efi=self.efi)
         return self._ctx
 
+    def live_lockup_policy(self):
+        """A soft lockup on the LIVE medium is reported, never turned into a panic. horcrux-core ships kernel.softlockup_panic=1
+        (a hung installed host must reboot), but here a panic reboots the machine in the middle of partitioning / pool creation /
+        disk encryption. A stalled vCPU (emulated guest on a loaded host, a slow USB stick) looks like a lockup to the guest: run
+        67011 (ARM, TCG, encrypted ZFS install) panicked 87 minutes in on 'softlockup: hung tasks' after a 35 s stall. Only the
+        running live kernel is changed (/proc/sys); the installed system keeps its own sysctl files."""
+        for key, val in (("softlockup_panic", "0"), ("hung_task_panic", "0")):
+            path = PROC_SYS_KERNEL + key
+            try:
+                if os.path.exists(path) and open(path).read().strip() != val:
+                    with open(path, "w") as f:
+                        f.write(val)
+                    self.log(f"live medium: kernel.{key}=0 for the duration of the install (a stall is logged, not a panic)")
+            except OSError as e:
+                self.log(f"warning: could not set kernel.{key}=0 on the live medium: {e}")
+
     def go(self):
         """Run every stage in sequence (stages.APPLY_ORDER); TUI, GUI and the answer file all come through here."""
         from . import stages
         c, p = self.c, self.p
+        self.live_lockup_policy()
         if testmachine.requested(c):
             testmachine.normalize(c)
             self.log("WARNING: " + testmachine.WARNING)
