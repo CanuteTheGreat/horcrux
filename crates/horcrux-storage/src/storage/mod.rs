@@ -409,21 +409,6 @@ fn unsupported(op: &str, t: &StorageType) -> horcrux_common::Error {
     horcrux_common::Error::InvalidConfig(format!("{op} is not supported on {t:?} storage pools"))
 }
 
-async fn run_tool(program: &str, args: &[&str]) -> Result<String> {
-    let out = tokio::process::Command::new(program)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| horcrux_common::Error::System(format!("Failed to run {program}: {e}")))?;
-    if !out.status.success() {
-        return Err(horcrux_common::Error::System(format!(
-            "{program} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
 /// Storage manager
 pub struct StorageManager {
     pools: Arc<RwLock<HashMap<String, StoragePool>>>,
