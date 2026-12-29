@@ -267,14 +267,16 @@ def define(args):
                 t0 = tr
             if case == "bootoff":
                 # the owner, locked out of the network VM, picks the boot menu entry "handover off" (one-shot, as GRUB's next_entry does)
-                H.succeed(f"be=$(readlink -f $(command -v horcrux-be)); curl -sf {url}/be.py -o $be.new && chmod 755 $be.new && mv $be.new $be")   # this change's horcrux-be: the entry is made by it
+                H.succeed(f"curl -sf {url}/be.py -o /tmp/be.new && be=$(find /usr/lib/horcrux-be /usr/lib/python3* /usr/lib64 -name be.py 2>/dev/null); echo be-module=$be; "
+                          "if [ -n \"$be\" ]; then for f in $be; do install -m 755 /tmp/be.new $f; done; else b=$(command -v horcrux-be); head -1 $b | grep -q python || { echo not-python: $b; head -3 $b; exit 1; }; (head -1 $b; cat /tmp/be.new) > $b.new && chmod 755 $b.new && mv $b.new $b; fi")   # this change's horcrux-be: the entry is made by it
                 H.succeed("horcrux-be grubcfg")
-                m.check("boot-menu-has-the-entry", H.execute("grep -c 'hx-handover-off' /boot/grub/grub.cfg")[1].strip() not in ("", "0"), H.execute("grep -n 'handover' /boot/grub/grub.cfg | head -3")[1])
+                m.check("boot-menu-has-the-entry", H.execute("grep -c 'hx-handover-off' /boot/grub/grub.cfg")[1].strip() not in ("", "0"), H.execute("find /usr /boot /grub /opt \\( -name grub.cfg -o -name be.py \\) 2>/dev/null; ls -la /usr/libexec/horcrux-occlumency/horcrux-handover; grep -c menuentry /boot/grub/grub.cfg; grep -n 'menuentry' /boot/grub/grub.cfg | cut -c1-150 | head -8; horcrux-be grubcfg 2>&1 | tail -5; findmnt /boot", 300)[1])
                 H.succeed("grub-editenv $(find /boot -name grubenv | head -1) set next_entry=hx-handover-off")
                 tr = up()
                 H.execute("reboot", 10)
                 time.sleep(5)
-                H.wait_for_ssh(900)
+                time.sleep(20)
+                H.wait_until(lambda: "horcrux.handover=off" in H.execute("cat /proc/cmdline")[1], 900, 10, "the machine is back on the menu entry handover off")
                 m.check("booted-with-handover-off", "horcrux.handover=off" in H.succeed("cat /proc/cmdline"), H.execute("cat /proc/cmdline")[1])
                 t0 = tr
         elif case in ("netvm_down", "wrong_vlan", "unconfirmed"):

@@ -54,13 +54,34 @@ counts and every guest's data rows are identical to before.
 
 **Guests keep running. The host does not reboot. The tool never reboots anything.**
 
-### What this version does not do yet
+### Moving the network card (only when you ask for it)
 
-The strict host (hardened kernel, your network card handed to the network VM, sshd off) is not part of this version; it comes with
-the network VM. This version adopts and labels your guests and leaves the host exactly as it is, so you cannot lose access. The check
-shows what the hardening step would break (under its own heading) so that you can prepare, and the final line says it again. When the
-network VM is in, the hand-over will be tested first and will go back by itself if you do not confirm in time; that part is **not**
-built yet.
+`start` alone never touches your network card. To hand the card to the network VM as well, say which one and how long you give
+yourself to confirm:
+
+```
+horcrux role migrate start --move-card 0000:00:1f.6 --confirm-within 300 [--vlan 20]
+```
+
+(The command is `horcrux role migrate`; the plain `horcrux migrate` already means "move a VM to another node".) What happens, in order:
+
+1. **Checks first, nothing moves if one fails:** the tools and devices the network VM needs (`setpriv`, `/dev/kvm`, `/dev/vhost-vsock`, `/dev/net/tun`,
+   nft, qemu), the network VM image, a working IOMMU for the card (`intel_iommu=on` or `amd_iommu=on` on the kernel line; a changed kernel
+   line needs a reboot of yours, the tool never reboots), and a network device on the card.
+2. **Rehearsal** (`horcrux-handover-test`): a second address with its own MAC, in a throw-away network namespace on the same VLAN as the card,
+   asks for DHCP, pings the gateway and asks the DHCP-named resolver one DNS question. The host's own address and routes are not touched.
+   Any "no" refuses the move, in plain words, and changes nothing.
+3. **The move.** The card goes to the network VM. The host keeps an address of its own on a small "admin" network (10.99.1.2) behind the
+   network VM, and the network VM forwards ssh (22) and the web page (8006) of the **same address you use today** to it. The host's
+   firewall lets only ping, ssh and 8006 in from that side.
+4. **Your confirmation.** You have `--confirm-within` seconds (at least 60) to run `horcrux-handover confirm` **from the new path** (ssh to
+   the same address as before). Only then is the move kept (and enabled for the next boot). If you do not, **everything comes back by itself**:
+   the network VM is stopped first, then the card is rebound to its normal driver, then the host's network clients are restarted.
+
+The way back also happens by itself when: the network VM does not start (it gives up early when it crashes three times), the path through
+it does not answer, the machine loses power or is reset in the middle of the move (the next boot gives the card back before the network
+starts), or you pick the boot menu entry **"handover off"** (`horcrux.handover=off`: the card is never claimed on that boot).
+`horcrux-handover status` says what the state is; `horcrux role migrate back` also gives the card back.
 
 ## 4. Power cut or stopped half-way
 
@@ -99,9 +120,27 @@ across a real multi-node cluster is **not tested yet**; only the single-node pat
 
 ## The way back for the network card (safety net)
 
-Handing the card to the network VM is the one step that can cut you off, so it is armed with a deadline (`horcrux-handover arm SECONDS`,
-at least 60). If nobody runs `horcrux-handover confirm` from the NEW path before the deadline, the card goes back to the host by itself,
-also after a power cut (the state is one file on the migration dataset, checked at every boot before the network starts). The boot menu
-entry "no network VM" adds `horcrux.handover=off`: the card is never claimed on that boot. **Tested so far** (fake-root script
-`tools/netvm/handover-test.sh`, no hardware): deadline, late confirm, power cut while arming, boot before and after the deadline, boot
-menu entry, sysfs rebind. The rehearsal before the move (`horcrux-handover-test NIC [VLAN]`: a second interface with its own MAC on the same VLAN asks for DHCP and the gateway; the host's own address and routes are not touched) was tested in a network-namespace lab (`tools/netvm/handover-probe-test.sh`, run by hand in a privileged container, not yet in a workflow): works, wrong VLAN, untagged vs tagged, no DHCP, silent gateway, no link, no such card, static address. It does not rehearse DNS. **Not tested yet:** the same on a real VM with a real card, "the network VM does not start", and the migration command that arms it. The migration still does NOT move the card.
+Measured in nested VMs on an installed Horcrux (Gentoo, ZFS root, UEFI) with an emulated Intel e1000e card under an emulated IOMMU.
+"Seconds without access" is read from a log made by a second VM that logs in over the LAN to the machine's address every half second
+(`tools/vmtest/scenarios/migrate_move_card.py`, workflow `occlumency-move-card.yml`; the probe log decides, not the tool's own report).
+Nobody touches the machine after the move starts, except the owner's own confirm in the "good" case.
+
+| case | OpenRC | systemd | what happened |
+|---|---|---|---|
+| good (owner confirms through the network VM) | 29.9 s | not run | the move stays; the brief gap is the card changing hands |
+| network VM does not start | 26.0 s | not run | the card is back at once, nothing left behind |
+| wrong VLAN | 0.0 s | not run | the rehearsal refuses, nothing moved |
+| DHCP dies in the middle of the move | 201.8 s | not run | back by itself once the network VM cannot get an address |
+| power cut (QEMU killed) in the middle of the real move | 45.2 s | 30.1 s | the next boot gives the card back |
+| owner does not confirm (60 s window) | 40.4 s | 117.6 s | back at the deadline |
+
+Things the lab found and that are fixed in this version: giving the card back while the network VM still held it hung (the network VM is
+stopped first now); a state change right before a power cut was lost on ZFS (the state file and its directory are synced now); the check
+at boot was only enabled after the owner confirmed (it is enabled before the move starts now); on systemd, restarting the network clients from
+inside the boot job hung the boot (they are restarted without waiting now); the installed image has no `setpriv` (the check refuses the move
+with that reason; the package now needs `util-linux[caps]`); a bare `: >` does not clear a sysfs `driver_override` (the card stayed driverless).
+
+**Not tested:** a real card (an emulated one resets cleanly; real cards may not), real switches and VLAN trunks, AMD IOMMU, DNS through
+the new path after the move (it is rehearsed before, the path check afterwards pings the gateway), systemd cases other than the two above,
+and the boot menu entry on a machine with another boot loader than the packaged GRUB set-up. `horcrux-be` has to be updated (new revision)
+for the menu entry to exist on an installed machine.
