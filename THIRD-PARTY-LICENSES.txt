@@ -2442,13 +2442,13 @@ yoke 0.8.4
 yoke-derive 0.8.4
     license: Unicode-3.0
     source:  https://github.com/unicode-org/icu4x
-zbus 6.9.0
+zbus 6.10.0
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
-zbus_macros 6.9.0
+zbus_macros 6.10.0
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
-zbus_utils 6.2.0
+zbus_utils 6.2.1
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
 zcheapstr 1.4.0
@@ -2487,7 +2487,7 @@ zmij 1.0.23
 zocket 0.2.2
     license: MIT
     source:  https://github.com/z-galaxy/zocket
-zruntime 0.2.5
+zruntime 0.3.1
     license: MIT
     source:  https://github.com/z-galaxy/zruntime
 
@@ -24514,7 +24514,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[386] used by: zbus 6.9.0, zbus_macros 6.9.0, zbus_utils 6.2.0
+[386] used by: zbus 6.10.0, zbus_macros 6.10.0, zbus_utils 6.2.1
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -24923,7 +24923,7 @@ DEALINGS IN THE SOFTWARE.
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[394] used by: zruntime 0.2.5
+[394] used by: zruntime 0.3.1
 
 Copyright (c) 2026 Zeeshan Ali Khan & zruntime contributors
 
@@ -24951,9 +24951,10 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
-The broadcast channel (`src/broadcast.rs`), its tests (`src/tests/broadcast.rs`) and its
-benchmark (`benches/broadcast.rs`) come from the async-broadcast crate
-(https://github.com/smol-rs/async-broadcast), under the license above and this notice:
+The broadcast channel (`src/broadcast/` and `src/sync/broadcast.rs`), its tests
+(`src/tests/broadcast.rs`) and its benchmark (`benches/broadcast.rs`) come from the
+async-broadcast crate (https://github.com/smol-rs/async-broadcast), under the license above and
+this notice:
 
 Copyright (c) 2020 Yoshua Wuyts, Stjepan Glavina & Zeeshan Ali Khan
 
