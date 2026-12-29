@@ -226,7 +226,7 @@ fn change(
 
 pub async fn run(action: Action, api: &ApiClient, output: &str) -> Result<()> {
     ensure!(
-        api.base_url() == "https://localhost",
+        api.public_url() == "https://localhost",
         "datastore commands run on the local node only"
     );
     ensure!(crate::api::running_as_root(), "run on the node as root");

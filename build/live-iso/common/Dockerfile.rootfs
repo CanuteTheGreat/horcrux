@@ -26,7 +26,7 @@ ARG PROJECT_TITLE=Horcrux
 ARG TREE_DATE=unset
 RUN echo "package tree of ${TREE_DATE}"
 RUN --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
-    emerge-webrsync -q && getuto >/dev/null 2>&1; true
+    (emerge --sync -q gentoo || emerge-webrsync -q) && getuto >/dev/null 2>&1; true   # rsync: the daily snapshot is behind the binhost (run 66471: kernel 6.18.71_p1 binary, 6.18.68 best in the snapshot)
 
 # Per-arch binhost + make.conf fragment. The cache mounts below are keyed by ARCH too, so a host that
 # builds several architectures never mixes their binpkgs.
@@ -128,6 +128,25 @@ RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked 
     elif [ "${ARCH}" = riscv64 ] || [ "${ARCH}" = aarch64 ]; then \
       echo "NOTE: the graphical installer stack could not be built for ${ARCH}: this image has the text installer only"; : > /etc/live-installer/live-only-packages; \
     else exit 1; fi
+
+# The package set above was merged AFTER the base update at the top: what it pulled in (python deps, a virtual/dist-kernel of the previous kernel, zfs built
+# for it) can still differ from what the binhost and the tree offer today (run 66218: 14 merges pending on a fresh image: gettext openmp, eight dev-python
+# packages with PYTHON_TARGETS python3_13, virtual/dist-kernel 6.18.68 -> 6.18.71_p1 and the zfs module rebuilt for it). One more update of the world, same
+# plan as the installer's, so the image ends exactly where the installer would take it.
+RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
+    --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
+    --mount=type=cache,id=ccache-${ARCH},target=/var/cache/ccache,sharing=locked \
+    set -e; \
+    ( echo "== before the last update: kernels $(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* virtual/dist-kernel-* sys-fs/zfs-* 2>&1 | tr '\n' ' ') | modules: $(ls /lib/modules | tr '\n' ' ') | /usr/src: $(ls /usr/src | tr '\n' ' ')"; \
+    emerge -pv --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world 2>&1 | grep -E '^\[(binary|ebuild)|virtual/dist-kernel|gentoo-kernel|conflict|masked' | cut -c1-200 | head -40; \
+      echo '== why the virtual goes back'; for o in '--usepkg' '--usepkg=n'; do echo "-- $o"; emerge -pv --update --deep --with-bdeps=n $o virtual/dist-kernel 2>&1 | cut -c1-220 | head -12; done; echo '-- vdb dist-kernel RDEPEND'; cat /var/db/pkg/virtual/dist-kernel-*/RDEPEND; echo '-- visible'; portageq best_visible / virtual/dist-kernel; portageq best_visible / sys-kernel/gentoo-kernel-bin; portageq envvar ACCEPT_KEYWORDS; emerge -pvv --update --deep --newuse --with-bdeps=n =virtual/dist-kernel-6.18.71_p1 2>&1 | cut -c1-260 | tail -14 ) > /tmp/diag.txt 2>&1 || true; \
+    for t in 1 2 3; do \
+      emerge --update --newuse --changed-use --deep --with-bdeps=n --rebuilt-binaries=n @world && break; rc=$?; \
+      [ "$t" = 3 ] && exit "$rc"; sleep 30; \
+    done; \
+    echo "== after: kernels $(cd /var/db/pkg && ls -d sys-kernel/gentoo-kernel-bin-* virtual/dist-kernel-* sys-fs/zfs-* 2>&1 | tr '\n' ' ') | modules: $(ls /lib/modules | tr '\n' ' ')"; \
+    kv=$(ls /lib/modules | sort -V | tail -n 1); echo "kernel modules after the final update: $(ls /lib/modules | tr '\n' ' ') (newest $kv)"; \
+    [ "$(ls /lib/modules | wc -l)" = 1 ] || { echo "more than one kernel in /lib/modules after the update"; cat /tmp/diag.txt | tail -70; exit 1; }
 
 # Gate: the finished package set is current. The count is what the installer's update would merge right now (common/check-image-current.sh).
 COPY common/check-image-current.sh /usr/local/sbin/check-image-current

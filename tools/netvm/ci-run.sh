@@ -11,8 +11,8 @@ if [ ! -s "$W/art/guest.bzImage" ]; then
   PROFILE=guest JOBS=${JOBS:-4} bash "$T/kernel/build-kernel.sh" "$W/gout"
   cp "$W/gout/bzImage" "$W/art/guest.bzImage"
 fi
+python3 -I "$HERE/make-bundles.py" "$W/art"   # first: it also makes the feed certificate the net VM image trusts
 for r in netvm netvm-hostile domain; do bash "$HERE/build-initramfs.sh" "$r" "$W/art/initrd-$r.gz"; done
-python3 -I "$HERE/make-bundles.py" "$W/art"
 bash "$HERE/make-l1.sh" "$W/l1.img" "$W/art"
 rm -rf "$W/result"
 rc=0; python3 -I "$HERE/l1-run.py" "$HK" "$W/l1.img" "$W/art" "$W/result" "$STEPS" v || rc=$?

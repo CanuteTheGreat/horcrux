@@ -16,6 +16,7 @@
 
 pub mod bundle;
 pub mod config;
+pub mod image;
 pub mod nft;
 pub mod pgp;
 pub mod qemu;

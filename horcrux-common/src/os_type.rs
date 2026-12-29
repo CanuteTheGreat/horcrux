@@ -182,6 +182,7 @@ mod tests {
     fn cfg(mem: u64, disk: u64) -> VmConfig {
         serde_json::from_value(serde_json::json!({
             "id": "vm-1", "name": "t", "hypervisor": "qemu", "memory": mem, "cpus": 2,
+            "architecture": "x86_64",
             "disk_size": disk, "status": "stopped",
             "disks": [{"path": "/x.qcow2", "size_gb": disk, "disk_type": "virtio", "cache": ""}],
             "hardware": {"nets": [{"model": "virtio", "bridge": "br0"}]}

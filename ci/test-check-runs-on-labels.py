@@ -20,6 +20,12 @@ class T(unittest.TestCase):
         bad, _ = self.wf("jobs:\n  a:\n    runs-on: ubuntu-latest\n")
         self.assertEqual(len(bad), 1); self.assertIn("ubuntu-latest", bad[0])
 
+    def test_condition_literal_is_not_a_label(self):
+        bad, n = self.wf("jobs:\n  a:\n    runs-on: ${{ github.event_name == 'schedule' && 'kvm-x86_64' || 'linux-any' }}\n")
+        self.assertEqual((bad, n), ([], 2))
+        bad, _ = self.wf("jobs:\n  a:\n    runs-on: ${{ github.event_name == 'schedule' && 'nope' || 'linux-any' }}\n")
+        self.assertEqual(len(bad), 1); self.assertIn("nope", bad[0])
+
     def test_known_with_comment_and_list(self):
         bad, n = self.wf("jobs:\n  a:\n    runs-on: linux-any   # x\n  b:\n    runs-on: [linux-any, kvm-x86_64]\n  c:\n    runs-on:\n      - linux-any\n")
         self.assertEqual((bad, n), ([], 4))

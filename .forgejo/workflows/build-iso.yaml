@@ -34,7 +34,7 @@ permissions:
 jobs:
   build-iso:
     name: Build x86_64 ISO
-    runs-on: linux-cross-x86_64
+    runs-on: [linux-cross-x86_64, image-build-x86_64]   # image/release build: the short test jobs of this repo may run on opportunistic guests, this one stays on rw-man (a label is claimed per repo)
     container: catthehacker/ubuntu:act-26.04
 
     steps:

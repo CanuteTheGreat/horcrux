@@ -77,6 +77,11 @@ pub async fn rbac_middleware<S: super::AuthState>(
     if user.method == AuthMethod::ClusterNode {
         return Ok(next.run(request).await);
     }
+    // Root on the host over the local admin socket: Administrator on `/`.
+    if user.method == AuthMethod::LocalRoot {
+        request.extensions_mut().insert(Principal::local_root());
+        return Ok(next.run(request).await);
+    }
     let path = request.uri().path().to_string();
     if user.scope.as_deref() == Some(SCOPE_TFA_SETUP) && !allowed_in_tfa_setup(&path) {
         return Err(RbacError {

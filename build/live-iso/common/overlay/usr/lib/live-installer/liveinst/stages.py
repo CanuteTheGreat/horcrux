@@ -828,7 +828,7 @@ class RoleStage(Stage):
                   hint="Opt-in. A reversible change: a boot environment is taken before the role is applied on the first boot"),
             Field("occ_net", "Also claim the network cards (the host will have NO network of its own)", "check", c.get("role_accept_network_loss", False),
                   visible=lambda v: v.get("role") == "occlumency", advanced=True,
-                  hint="Until the network service VM exists (a later release) a claimed NIC leaves the host without network. OFF = NICs stay with the host"),
+                  hint="A claimed NIC leaves the host itself without network (the network service VM serves the domains only). OFF = NICs stay with the host"),
             Field("occ_warn", "Occlumency isolation statement: KVM, the host kernel stays in the trusted base; it has had no independent review.",
                   "label", "", hint="warn", visible=lambda v: v.get("role") == "occlumency"),
         ]

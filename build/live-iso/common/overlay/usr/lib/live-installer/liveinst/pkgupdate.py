@@ -253,7 +253,12 @@ def run(inst, probe=None, root="/"):
         inst.prog(88, "Package update: fetching the package tree")
         # plain emerge-webrsync: Portage's own default is sync-webrsync-verify-signature = yes, verified by gemato against /usr/share/openpgp-keys/gentoo-release.asc
         # (the deprecated FEATURES=webrsync-gpg needs a hand-made PORTAGE_GPG_DIR keyring and failed on Patronus)
-        rc = _chroot(inst, ["emerge-webrsync", "-q"])
+        # rsync first: the daily webrsync snapshot is up to two days behind the binhost, and a tree older than the binary packages makes Portage "downgrade"
+        # to the newest version it still sees (run 66471: gentoo-kernel-bin 6.18.71_p1 installed from the binhost, 6.18.68 the best version in the snapshot).
+        # rsync is verified by gemato against the same release key; where rsync is blocked, the snapshot is the fallback.
+        rc = _chroot(inst, ["emerge", "--sync", "-q", "gentoo"])
+        if rc != 0:
+            rc = _chroot(inst, ["emerge-webrsync", "-q"])
         if rc != 0 and not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
             return finish("failed", "the signed package tree could not be fetched")
     # 2. the chosen track (Horcrux: a Portage mask written from the track; Patronus has none)

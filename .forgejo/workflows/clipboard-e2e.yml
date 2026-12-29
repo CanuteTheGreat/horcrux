@@ -1,0 +1,94 @@
+name: Clipboard end to end (real guest agent, live WebRTC, web and native)
+
+# Clipboard only through the policy ask (docs/OCCLUMENCY-FRAMES.md), proven with a REAL guest agent in real domains (Debian guests
+# with Xvfb + xclip) and a live WebRTC console session: Chromium (the web page) and the real native client (horcrux-console,
+# headless). Copy out of a domain asks; NO gives nothing; YES gives exactly that text once; a second copy asks again; paste into a
+# domain asks; a console-only grant, a user of the screen and the owner of another domain get 403 against a live ask; and the
+# domain-to-domain vsock copy. horcrux-api/tests/clipboard_e2e.sh. Nested KVM is not real hardware.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'horcrux-api/src/api/hx_console*.rs'
+      - 'crates/horcrux-vm/src/console/**'
+      - 'crates/horcrux-policy/**'
+      - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-guest-tools/**'
+      - 'horcrux-desktop/**'
+      - 'horcrux-api/tests/clipboard_e2e.*'
+      - 'ci/linux-test-image.py'
+      - '.forgejo/workflows/clipboard-e2e.yml'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  clipboard:
+    name: "Real guest agent - ask, no, yes once, 403 (web and native, KVM)"
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 170
+    env:
+      CARGO_BUILD_JOBS: "4"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh x86_64-unknown-linux-musl
+      - name: Ubuntu mirror failover (build-cache hub)
+        run: |
+          f=$(mktemp); if [ -n '${{ vars.RW_CACHE_PIN }}' ] && [ -n '${{ vars.RW_CACHE_HUB_HTTPS }}' ] && curl -fsS -m 10 -k --pinnedpubkey '${{ vars.RW_CACHE_PIN }}' -o "$f" 'https://${{ vars.RW_CACHE_HUB_HTTPS }}/ci/apt-mirror.sh'; then sh "$f" || true; else echo "rw-apt-mirror: hub script not fetched (unverified), skipped"; fi; rm -f "$f"
+      - name: Install build tools
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update -qq || true
+            apt-cache policy musl-tools | grep -q 'Candidate: [0-9]' && break
+            sleep 15
+          done
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+            build-essential clang musl-tools libvirt-dev libpam0g-dev qemu-utils python3 curl ca-certificates \
+            libxkbcommon-dev libavcodec-dev libx264-dev ffmpeg cmake libasound2-dev pkg-config
+          ls -l /dev/kvm /dev/vhost-vsock || true
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-clipboard-e2e-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-clipboard-e2e-
+      - name: Build node, the native client and the Linux guest agent
+        run: |
+          cargo build -p horcrux-api --all-features
+          cargo build -p horcrux-desktop
+          cargo build -p horcrux-guest-tools --release --target x86_64-unknown-linux-musl
+      - name: Real guest agent, web and native (ask, no, yes once, 403, vsock)
+        run: |
+          set -o pipefail
+          HX_REQUIRE_VSOCK=1 OCC_OUT=/tmp/clipboard-e2e-out bash horcrux-api/tests/clipboard_e2e.sh \
+            target/debug/horcrux-api target/x86_64-unknown-linux-musl/release/horcrux-guest-agent target/debug/horcrux-console 2>&1 | tee /tmp/clipboard-e2e.log
+          for k in clipboard_e2e_web clipboard_e2e_native forbidden_user_403; do grep -q "^PROOF $k true" /tmp/clipboard-e2e.log || { echo "FAIL missing PROOF $k"; exit 1; }; done
+      - name: Evidence
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: clipboard-e2e
+          retention-days: 7
+          path: |
+            /tmp/clipboard-e2e-out/*
+            /tmp/clipboard-e2e.log
+          if-no-files-found: warn
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

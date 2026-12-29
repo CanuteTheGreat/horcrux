@@ -90,7 +90,8 @@ async fn ceph_do(args: &[&str]) -> Result<String, ApiError> {
     }
     let mut a: Vec<&str> = args.to_vec();
     a.extend(["--connect-timeout", "8"]);
-    run_secs("ceph", &a, 60).await.map_err(ApiError::Conflict)
+    // a mon that is busy electing or peering a fresh cluster answers a pool create after a minute or more
+    run_secs("ceph", &a, 180).await.map_err(ApiError::Conflict)
 }
 
 fn n(v: &Value) -> u64 {
@@ -542,6 +543,10 @@ async fn remove_osd(
         )));
     }
     let who = super::system_admin::user_of(&u);
+    let systemd = std::path::Path::new("/run/systemd/system").exists();
+    // the LVM volume behind the OSD, read before the OSD directory goes away
+    let lv = std::fs::read_link(format!("/var/lib/ceph/osd/ceph-{osd}/block")).ok();
+    let lv = lv.map(|p| p.to_string_lossy().to_string());
     let r = async {
         ceph_do(&["osd", "ok-to-stop", &osd.to_string()]).await?;
         ceph_do(&["osd", "out", &osd.to_string()]).await?;
@@ -558,13 +563,23 @@ async fn remove_osd(
             .await
             .map_err(ApiError::Conflict)?;
         ceph_do(&["osd", "purge", &osd.to_string(), "--yes-i-really-mean-it"]).await?;
-        run_secs(
-            "ceph-volume",
-            &["lvm", "zap", "--osd-id", &osd.to_string(), "--destroy"],
-            300,
-        )
-        .await
-        .map_err(ApiError::Conflict)
+        if systemd {
+            run_secs(
+                "ceph-volume",
+                &["lvm", "zap", "--osd-id", &osd.to_string(), "--destroy"],
+                300,
+            )
+            .await
+            .map_err(ApiError::Conflict)
+        } else {
+            // `ceph-volume lvm zap` crashes on OpenRC nodes (NameError: systemctl): take the LVM volume apart and wipe the disk here
+            let lv = lv.ok_or_else(|| {
+                ApiError::Conflict(format!("{name}: its block device link is missing, the disk cannot be found"))
+            })?;
+            run_secs("sh", &["-c", &osd_wipe_command(osd, &lv)], 300)
+                .await
+                .map_err(ApiError::Conflict)
+        }
     }
     .await;
     tasks::record_done(
@@ -587,6 +602,55 @@ struct NewOsd {
     device: String,
     /// Must repeat `device`: the disk becomes an OSD.
     confirm: Option<String>,
+}
+
+/// Boot script of an OpenRC node: the OSD data directories are tmpfs that `ceph-volume lvm activate` fills, and without systemd
+/// nothing does that after a reboot (the OSD service then fails and the OSD stays down). OpenRC's `local` service runs it after the
+/// default runlevel started; it activates every OSD volume of the node and starts the OSD services again.
+pub const OPENRC_OSD_BOOT_SCRIPT: &str = "#!/bin/sh\n\
+# Written by Horcrux (Storage > Ceph): bring the OSDs of this node back after a boot.\n\
+ceph-volume lvm activate --all --no-systemd >/dev/null 2>&1\n\
+for d in /var/lib/ceph/osd/ceph-*; do\n\
+  [ -d \"$d\" ] || continue\n\
+  id=${d##*/ceph-}\n\
+  [ -e /etc/init.d/ceph-osd.$id ] || ln -s ceph /etc/init.d/ceph-osd.$id\n\
+  rc-service ceph-osd.$id status >/dev/null 2>&1 || rc-service ceph-osd.$id start\n\
+done\n\
+exit 0\n";
+
+const OPENRC_OSD_BOOT_PATH: &str = "/etc/local.d/50-horcrux-ceph-osd.start";
+
+/// Shell that takes the LVM volume of a removed OSD apart (logical volume, volume group, physical volume) and wipes the disk.
+pub fn osd_wipe_command(osd: u64, lv: &str) -> String {
+    format!(
+        "set -e; lv='{lv}'; vg=$(lvs --noheadings -o vg_name \"$lv\" | tr -d ' '); \
+         pv=$(pvs --noheadings -o pv_name -S \"vg_name=$vg\" | tr -d ' ' | head -1); \
+         umount /var/lib/ceph/osd/ceph-{osd} 2>/dev/null || true; \
+         lvremove -f \"$lv\"; vgremove -f \"$vg\"; pvremove -f \"$pv\"; wipefs -a \"$pv\"; \
+         rm -rf /var/lib/ceph/osd/ceph-{osd}; rm -f /etc/init.d/ceph-osd.{osd}; rc-update del ceph-osd.{osd} default >/dev/null 2>&1 || true"
+    )
+}
+
+/// Shell that enables and starts one `ceph-osd.N` OpenRC service for every OSD directory of this node.
+pub fn openrc_osd_start_command() -> String {
+    "for d in /var/lib/ceph/osd/ceph-*; do [ -d \"$d\" ] || continue; id=${d##*/ceph-}; \
+     [ -e /etc/init.d/ceph-osd.$id ] || ln -s ceph /etc/init.d/ceph-osd.$id; \
+     rc-update add ceph-osd.$id default >/dev/null 2>&1; rc-service ceph-osd.$id start || \
+     rc-service ceph-osd.$id status >/dev/null 2>&1 || exit 1; done"
+        .to_string()
+}
+
+async fn start_openrc_osds() -> Result<String, String> {
+    if let Err(e) = std::fs::create_dir_all("/etc/local.d")
+        .and_then(|_| std::fs::write(OPENRC_OSD_BOOT_PATH, OPENRC_OSD_BOOT_SCRIPT))
+        .and_then(|_| {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(OPENRC_OSD_BOOT_PATH, std::fs::Permissions::from_mode(0o755))
+        })
+    {
+        return Err(format!("{OPENRC_OSD_BOOT_PATH}: {e}"));
+    }
+    run_secs("sh", &["-c", &openrc_osd_start_command()], 120).await
 }
 
 /// A device path we are willing to hand to ceph-volume: /dev/<name>, plain
@@ -701,7 +765,17 @@ async fn create_osd(
     let j: Value = serde_json::from_str(&out)
         .map_err(|e| ApiError::Internal(format!("lsblk: unreadable JSON: {e}")))?;
     check_osd_disk(&b.device, &j).map_err(ApiError::Conflict)?;
-    let r = run_secs("ceph-volume", &["lvm", "create", "--data", &b.device], 600).await;
+    // ceph-volume's systemd hooks crash on OpenRC nodes (NameError: systemctl): there it only prepares the
+    // OSD and Horcrux enables and starts the OpenRC service itself.
+    let systemd = std::path::Path::new("/run/systemd/system").exists();
+    let mut cv: Vec<&str> = vec!["lvm", "create", "--data", &b.device];
+    if !systemd {
+        cv.push("--no-systemd");
+    }
+    let mut r = run_secs("ceph-volume", &cv, 600).await;
+    if r.is_ok() && !systemd {
+        r = start_openrc_osds().await;
+    }
     tasks::record_done(
         "ceph-osd",
         &format!("create:{}", b.device),
@@ -1157,6 +1231,28 @@ async fn set_flag(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn openrc_osds_are_started_by_horcrux() {
+        let c = openrc_osd_start_command();
+        assert!(c.contains("ln -s ceph /etc/init.d/ceph-osd.$id"), "{c}");
+        assert!(c.contains("rc-service ceph-osd.$id start"), "{c}");
+        // after a reboot the volumes are activated again before the services start
+        assert!(OPENRC_OSD_BOOT_SCRIPT.starts_with("#!/bin/sh\n"));
+        assert!(OPENRC_OSD_BOOT_SCRIPT.contains("ceph-volume lvm activate --all --no-systemd"));
+        assert!(OPENRC_OSD_BOOT_SCRIPT.contains("rc-service ceph-osd.$id start"));
+    }
+
+    #[test]
+    fn osd_wipe_takes_the_volume_apart() {
+        let c = osd_wipe_command(7, "/dev/ceph-aa/osd-block-bb");
+        assert!(c.contains("lvremove -f \"$lv\""), "{c}");
+        assert!(
+            c.contains("vgremove -f") && c.contains("pvremove -f") && c.contains("wipefs -a"),
+            "{c}"
+        );
+        assert!(c.contains("rm -f /etc/init.d/ceph-osd.7"), "{c}");
+    }
 
     #[test]
     fn osd_stop_covers_both_inits() {

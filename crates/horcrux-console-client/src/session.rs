@@ -70,6 +70,8 @@ pub struct Started {
     pub node: String,
     /// How the relay is reached (`udp`, `tcp`, `tls`), when it is used.
     pub relay_transport: Option<&'static str>,
+    /// The frame and label the node says this VM has (see [`crate::frame`]): the viewer draws it around the picture.
+    pub frame: crate::frame::Frame,
 }
 
 /// Connect to the relay over one transport and allocate.
@@ -234,6 +236,9 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
             .unwrap_or("console not available for this VM")
             .to_string());
     }
+    // the frame and label first: asking also tells the node's gate about this domain before the first copy
+    let frame =
+        crate::frame::Frame::from_answer(api.get_status(&format!("/console/{vm}/hxc/frame")).await);
     let mut sig = api.signalling().await?;
     let mut body = json!({"conn_id": sig.conn_id});
     if !s.profile.is_empty() {
@@ -281,6 +286,7 @@ pub async fn start(s: &Options, api: &Api) -> Result<Started, String> {
         path,
         node,
         relay_transport,
+        frame,
     })
 }
 

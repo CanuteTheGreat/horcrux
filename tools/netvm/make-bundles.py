@@ -33,4 +33,8 @@ with tempfile.TemporaryDirectory() as t:
     open(os.path.join(out, "tampered.hxub"), "wb").write(bundle(a, now + 10, files, flip=True))
     open(os.path.join(out, "replay.hxub"), "wb").write(bundle(a, now - 1000, files))
     open(os.path.join(out, "a.sha256"), "w").write(hashlib.sha256(pkg).hexdigest() + "\n")
+# The lab's update feed is https. The certificate is made here, the net VM image gets the certificate (public) as its only trusted root, the
+# key stays with the L0 server (l1-run.py). curl in the net VM VERIFIES it: the feed is not trusted blindly even in the lab.
+subprocess.run(["openssl", "req", "-x509", "-newkey", "ed25519", "-nodes", "-keyout", os.path.join(out, "lab-feed-key.pem"), "-out", os.path.join(out, "lab-feed-cert.pem"),
+                "-days", "2", "-subj", "/CN=lab-feed", "-addext", "subjectAltName=IP:10.0.2.2"], check=True, capture_output=True)
 print("bundles ->", out)

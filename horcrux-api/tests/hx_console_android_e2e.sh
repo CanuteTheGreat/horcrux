@@ -12,6 +12,8 @@
 #        qemu-guest-agent and CUPS) run the file/drive transfer and guest
 #        printer checks against a Debian guest with the Horcrux guest tools
 #        (debug pass only); without them that step is skipped.
+# Frames: HXA_FRAMES=1 runs the Occlumency frame/label/ask checks instead (hx_console_android_frames_e2e.py): a real domain's frame and
+#        label drawn by the app, the grey NO DOMAIN LABEL bar, the picture hidden for a wrong record, the node's questions.
 # Env:   ANDROID_HOME (SDK with cmdline-tools; emulator + system image are
 #        installed here), HXA_API (emulator API level, default 34),
 #        HXC_CACHE (ISO cache), HXA_OUT (logs, screenshots, results)
@@ -58,6 +60,7 @@ IMG="system-images;android-$API_LEVEL;google_apis;x86_64"
   "$SM" --sdk_root="$SDK" "emulator" "platform-tools" "$IMG" >/dev/null
 export ANDROID_SDK_ROOT="$SDK" ANDROID_AVD_HOME="$DATA/avd"
 ADB="$SDK/platform-tools/adb"
+mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxa -k "$IMG" -d pixel_6 --force >/dev/null
 # landscape-sized screen like a phone turned sideways is not needed: portrait phone defaults
 EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
@@ -121,6 +124,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
+if [ "${HXA_FRAMES:-0}" != 1 ]; then
 # The node listens on every address: the emulator reaches the host as
 # 10.0.2.2 (its user-mode network), TCP and UDP.
 env HORCRUX_HOST=0.0.0.0 HORCRUX_PORT=8006 HORCRUX_DATA_DIR="$DATA" \
@@ -133,6 +137,7 @@ echo $! > "$DATA/api.pid"
 for i in $(seq 1 90); do curl -skf https://127.0.0.1:8006/api/health >/dev/null && break; sleep 1; done
 curl -skf https://127.0.0.1:8006/api/health >/dev/null || { echo "FAIL API did not start"; tail -50 "$DATA/api.log"; exit 1; }
 echo "ok - node up"
+fi
 
 "$ADB" wait-for-device
 for i in $(seq 1 180); do
@@ -181,6 +186,14 @@ echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product
 echo "ok - app installed"
 
 rc=0
+if [ "${HXA_FRAMES:-0}" = 1 ]; then
+  # Occlumency frames: the node, a real domain and a plain VM live in a privileged sibling (hx_console_android_frames_run.sh)
+  bash "$HERE/hx_console_android_frames_run.sh" "$BIN" "$ADB" "$OUT" "$DATA/images/alpine-virt.iso" || rc=$?
+  timeout 60 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
+  kill "$LOADPID" "$CGPID" 2>/dev/null || true
+  [ $rc -eq 0 ] || { echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"; }
+  exit $rc
+fi
 HXA_ADB="$ADB" HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT" HXA_TOOLS_ISO="$TOOLS_ISO" HXA_LINUX_IMAGE="$LIN_IMG" python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
   "$ADB" uninstall solutions.errant.horcrux >/dev/null 2>&1 || true
@@ -189,7 +202,7 @@ if [ -n "$REL_APK" ] && [ $rc -eq 0 ]; then
   HXA_ADB="$ADB" HXA_RELEASE=1 HXC_ALPINE_ISO="$DATA/images/alpine-virt.iso" HXA_OUT="$OUT/release" \
     python3 -u "$HERE/hx_console_android_e2e.py" || rc=$?
 fi
-"$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
+timeout 60 "$ADB" logcat -d -s HorcruxConsole HorcruxVideo HorcruxAudio AndroidRuntime > "$OUT/logcat.txt" 2>/dev/null || true
 kill "$LOADPID" "$CGPID" 2>/dev/null || true
 if [ $rc -ne 0 ]; then
   echo "---- logcat (tail)"; tail -60 "$OUT/logcat.txt"

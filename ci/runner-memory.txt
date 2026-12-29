@@ -1,0 +1,19 @@
+# Smallest job-container memory limit (GiB) of any runner that carries the label (container.options --memory in the runner config).
+# GENERATED from redweek-devops packaging/redweek-infra/rw-host-ops/etc/rw-ci/runners-expected.json (hosts.*.runners[], state != disabled): per label the MINIMUM "memory".
+# Labels not listed have no known limit. ci/check-job-memory.py fails a job whose --memory is above the minimum of any label it may run on:
+# the runner refuses it in 1 second ("the --memory 7516192768 option found in the workflow cannot be greater than the --memory 6442450944 option
+# from the runner configuration file", run 66498, 2026-12-28). Raise the limit in runners-expected.json first, roll the runners, then edit this file.
+arm64 6
+binhost-x86_64 2
+ci-critical 7
+colo-light-x86_64 1
+colo-x86_64 6
+embedded-mips-arm64 6
+hwsim-x86_64 3
+image-build-x86_64 7
+linux-any 6
+linux-cross-x86_64 7
+mutation-any 6
+mutation-x86_64 6
+nightly-arm64 6
+nightly-x86_64 6

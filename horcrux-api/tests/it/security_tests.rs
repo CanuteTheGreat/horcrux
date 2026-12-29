@@ -21,6 +21,35 @@ fn write(path: &std::path::Path, text: &str, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
+/// Memory numbers for the server under test (HORCRUX_HELPER_TEST_MEMDIR): the scan must not depend on the load of
+/// the machine that runs the test. `starved` is azkaban at 1:24 AM on 2026-12-28 (1.8 GB of 31.5 GB available, zram
+/// swap full, memory pressure high).
+fn memdir(dir: &std::path::Path, starved: bool) -> std::path::PathBuf {
+    let m = dir.join(if starved {
+        "mem-starved"
+    } else {
+        "mem-healthy"
+    });
+    let (avail, swap_free, psi) = if starved {
+        (1_938_432, 0, "38.40")
+    } else {
+        (24_000_000, 8_066_048, "0.00")
+    };
+    write(
+        &m.join("meminfo"),
+        &format!(
+            "MemTotal:       32266240 kB\nMemFree:         900000 kB\nMemAvailable:   {avail} kB\nSwapTotal:       8066048 kB\nSwapFree:        {swap_free} kB\n"
+        ),
+        0o644,
+    );
+    write(
+        &m.join("pressure_memory"),
+        &format!("some avg10={psi} avg60={psi} avg300={psi} total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"),
+        0o644,
+    );
+    m
+}
+
 #[tokio::test]
 async fn scans_and_hardening_work_end_to_end() {
     let dir = scratch("security-suite");
@@ -51,7 +80,10 @@ async fn scans_and_hardening_work_end_to_end() {
     let lxc = dir.join("lxc");
     std::fs::create_dir_all(lxc.join("web1/rootfs/etc")).unwrap();
 
-    let mut srv = Server::new(&dir).env("HORCRUX_SYSROOT", root.to_str().unwrap());
+    let healthy = memdir(&dir, false);
+    let mut srv = Server::new(&dir)
+        .env("HORCRUX_SYSROOT", root.to_str().unwrap())
+        .env("HORCRUX_HELPER_TEST_MEMDIR", healthy.to_str().unwrap());
     srv.start();
     srv.wait_healthy().await;
     let a = srv.api().await;
@@ -111,13 +143,13 @@ async fn scans_and_hardening_work_end_to_end() {
     let mut scan = json!({});
     for _ in 0..100 {
         let (_, x) = a.get(&format!("/security/scans/{id}")).await;
-        if x["status"] == "done" || x["status"] == "failed" {
-            scan = x;
+        scan = x.clone();
+        if x["status"] == "done" || x["status"] == "failed" || x["status"] == "skipped" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
-    assert_eq!(scan["status"], "done", "{scan}");
+    assert_eq!(scan["status"], "done", "last status of the scan: {scan}");
     assert_eq!(scan["scanner_version"], "9.9.9", "{scan}");
     assert_eq!(scan["counts"]["critical"], 1, "{scan}");
     assert_eq!(scan["counts"]["low"], 1, "{scan}");
@@ -530,4 +562,50 @@ async fn ids_and_integrity_work_end_to_end() {
     bad["integrity"]["paths"] = json!(["relative"]);
     let (s, _) = a.put("/security/settings", bad).await;
     assert_eq!(s, 400);
+}
+
+/// The opposite: on the numbers of azkaban at 1:24 AM the scan is not started and says why.
+#[tokio::test]
+async fn a_scan_on_a_starved_host_is_skipped_with_the_reason() {
+    let dir = scratch("security-starved");
+    let lxc = dir.join("lxc");
+    std::fs::create_dir_all(lxc.join("web1/rootfs/etc")).unwrap();
+    let scanner = dir.join("fake-grype");
+    write(
+        &scanner,
+        "#!/bin/sh\nif [ \"$1\" = version ]; then echo 'Version: 9.9.9'; exit 0; fi\necho '{}'\n",
+        0o755,
+    );
+    let starved = memdir(&dir, true);
+    let mut srv = Server::new(&dir).env("HORCRUX_HELPER_TEST_MEMDIR", starved.to_str().unwrap());
+    srv.start();
+    srv.wait_healthy().await;
+    let a = srv.api().await;
+    let (s, mut set) = a.get("/security/settings").await;
+    assert_eq!(s, 200, "{set}");
+    set["vuln_scan"]["scanner_path"] = json!(scanner.to_str().unwrap());
+    set["vuln_scan"]["lxc_path"] = json!(lxc.to_str().unwrap());
+    set["vuln_scan"]["schedule_hours"] = json!(0);
+    let (s, v) = a.put("/security/settings", set).await;
+    assert_eq!(s, 200, "{v}");
+    let (s, v) = a
+        .post("/security/scans", json!({"kind": "lxc", "target": "web1"}))
+        .await;
+    assert_eq!(s, 202, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let mut scan = json!({});
+    for _ in 0..100 {
+        let (_, x) = a.get(&format!("/security/scans/{id}")).await;
+        scan = x.clone();
+        if x["status"] == "done" || x["status"] == "failed" || x["status"] == "skipped" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert_eq!(scan["status"], "skipped", "last status of the scan: {scan}");
+    let text = scan.to_string();
+    assert!(
+        text.contains("not scanned") && text.contains("too little memory"),
+        "{scan}"
+    );
 }

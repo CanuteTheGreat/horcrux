@@ -158,6 +158,10 @@ fn command(prog: &str) -> Command {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::process::CommandExt;
+        // Memory: tar, the compressors and qemu-img run in the archive cgroup with a hard limit, no swap and a low
+        // priority, so a big backup or restore can fail on its own limit but never push the host into a global OOM.
+        horcrux_common::helper_guard::limit_only(horcrux_common::helper_guard::Class::Archive)
+            .apply(&mut c);
         // SAFETY: prctl is async-signal-safe; nothing else runs in the hook.
         unsafe {
             c.pre_exec(|| {

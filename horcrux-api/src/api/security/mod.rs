@@ -379,12 +379,44 @@ async fn scanner_version(bin: &std::path::Path) -> String {
 async fn execute(state: Arc<AppState>, mut rec: ScanResult) {
     let s = load_settings(&state).await;
     let vs = s.vuln_scan.clone();
-    acquire(vs.max_concurrent).await;
+    // One scan at a time, whatever `max_concurrent` says: each is memory, CPU and IO heavy.
+    acquire(1).await;
     rec.summary.status = ScanStatus::Running;
     let st = store();
     let _ = st.save(&rec);
     let kind = rec.summary.kind.unwrap_or(ScanTargetKind::Docker);
     let target = rec.summary.target.clone();
+    // Admission: the host decides right before the start (the scan may have queued for an hour). A refusal is a result of
+    // its own ("not scanned"), never a silent skip that leaves an older good result on the page.
+    let grant = tokio::task::spawn_blocking({
+        let cap = vs.max_memory_mb as u64;
+        move || {
+            horcrux_common::helper_guard::admit(horcrux_common::helper_guard::Class::Scanner, cap)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+    .and_then(|r| r.map_err(|e| e.to_string()));
+    let grant = match grant {
+        Ok(g) => g,
+        Err(why) => {
+            rec.summary.status = ScanStatus::Skipped;
+            rec.summary.error = Some(format!("not scanned: {why}"));
+            rec.summary.finished = Some(chrono::Utc::now().timestamp());
+            if let Err(e) = st.save(&rec) {
+                tracing::warn!("security scan {}: {e}", rec.summary.id);
+            }
+            tracing::warn!(
+                "security scan of {} {}: {}",
+                kind.label(),
+                target,
+                rec.summary.error.as_deref().unwrap_or_default()
+            );
+            release();
+            st.prune(vs.keep_scans as usize);
+            return;
+        }
+    };
     let outcome: Result<(String, Vec<horcrux_common::security::VulnFinding>), String> = async {
         let bin = scanner_bin(&s).ok_or("the scanner is not installed")?;
         let version = scanner_version(&bin).await;
@@ -398,7 +430,8 @@ async fn execute(state: Arc<AppState>, mut rec: ScanResult) {
             let vm = vmscan::find_vm(&vms, &target)
                 .ok_or_else(|| format!("VM '{target}' not found on this node"))?;
             let prepared = vmscan::prepare(&vs, vm).await?;
-            let findings = run_scanner(&bin, &vs, kind, &target, prepared.input(), &db).await?;
+            let findings =
+                run_scanner(&bin, &vs, &grant, kind, &target, prepared.input(), &db).await?;
             Ok((version, findings))
         } else {
             let rootfs = if kind.is_image() {
@@ -413,7 +446,7 @@ async fn execute(state: Arc<AppState>, mut rec: ScanResult) {
                 Some(p) => vulnscan::ScanInput::Dir(p),
                 None => vulnscan::ScanInput::Image,
             };
-            let findings = run_scanner(&bin, &vs, kind, &target, input, &db).await?;
+            let findings = run_scanner(&bin, &vs, &grant, kind, &target, input, &db).await?;
             Ok((version, findings))
         }
     }
@@ -500,13 +533,14 @@ async fn execute(state: Arc<AppState>, mut rec: ScanResult) {
 async fn run_scanner(
     bin: &std::path::Path,
     vs: &horcrux_common::security::VulnScanSettings,
+    grant: &horcrux_common::helper_guard::Grant,
     kind: ScanTargetKind,
     target: &str,
     input: vulnscan::ScanInput<'_>,
     db: &std::path::Path,
 ) -> Result<Vec<horcrux_common::security::VulnFinding>, String> {
     let (args, mut env) = vulnscan::command(vs, kind, target, input, db);
-    let cap_mb = scanner_memory_cap_mb(vs);
+    let cap_mb = grant.limit_mb;
     // Go runtimes (grype, trivy) collect harder as they near this soft limit.
     env.push(("GOMEMLIMIT".into(), format!("{}MiB", cap_mb * 3 / 4)));
     let mut cmd = tokio::process::Command::new(bin);
@@ -514,29 +548,9 @@ async fn run_scanner(
         .envs(env)
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true);
-    // Low priority: CPU niceness and the idle IO class, set in the child
-    // before exec (best effort: a refusal leaves the default priority).
-    let nice = vs.nice as i32;
-    // SAFETY: only async-signal-safe libc calls between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, nice);
-            // The kernel OOM killer takes the scanner before any guest.
-            let fd = nix::libc::open(c"/proc/self/oom_score_adj".as_ptr(), nix::libc::O_WRONLY);
-            if fd >= 0 {
-                nix::libc::write(fd, b"1000".as_ptr().cast(), 4);
-                nix::libc::close(fd);
-            }
-            // ioprio_set(IOPRIO_WHO_PROCESS, self, IOPRIO_CLASS_IDLE << 13)
-            nix::libc::syscall(
-                nix::libc::SYS_ioprio_set,
-                1 as nix::libc::c_long,
-                0 as nix::libc::c_long,
-                (3 << 13) as nix::libc::c_long,
-            );
-            Ok(())
-        });
-    }
+    // Own cgroup with a hard memory limit and no swap, low CPU and IO weight, niceness, idle IO class and oom_score_adj
+    // 1000 (the kernel takes the scanner before any guest). Without a cgroup the watchdog below is the limit.
+    grant.apply(cmd.as_std_mut());
     cmd.stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let child = cmd.spawn().map_err(|e| format!("{}: {e}", bin.display()))?;
@@ -568,9 +582,9 @@ async fn run_scanner(
     if let Some(w) = watcher {
         w.abort();
     }
-    if capped.load(std::sync::atomic::Ordering::SeqCst) {
+    if capped.load(std::sync::atomic::Ordering::SeqCst) || grant.hit_limit() {
         return Err(format!(
-            "memory cap: the scanner passed {cap_mb} MiB and was stopped (vuln_scan.max_memory_mb)"
+            "memory limit reached: the scanner needed more than {cap_mb} MB and was stopped; the host keeps the rest for its guests (limit = what the host can spare, see vuln_scan.max_memory_mb)"
         ));
     }
     let out = res
@@ -592,22 +606,6 @@ async fn run_scanner(
         ));
     }
     vulnscan::parse_output(&vs.scanner, &stdout)
-}
-
-/// Scanner memory cap in MiB: the setting, or 25% of MemTotal when 0.
-fn scanner_memory_cap_mb(vs: &horcrux_common::security::VulnScanSettings) -> u64 {
-    if vs.max_memory_mb > 0 {
-        return vs.max_memory_mb as u64;
-    }
-    let total_kb = std::fs::read_to_string("/proc/meminfo")
-        .ok()
-        .and_then(|m| {
-            m.lines()
-                .find_map(|l| l.strip_prefix("MemTotal:"))
-                .and_then(|v| v.split_whitespace().next()?.parse::<u64>().ok())
-        })
-        .unwrap_or(8 * 1024 * 1024);
-    (total_kb / 1024 / 4).max(512)
 }
 
 /// Resident set size of a process in MiB (None once it is gone).
@@ -1027,6 +1025,11 @@ async fn overview(State(state): State<Arc<AppState>>) -> Json<SecurityOverview> 
 pub fn spawn_scheduler(state: Arc<AppState>) {
     runtime::spawn_supervisor(state.clone());
     ids_api::spawn(state.clone());
+    // Scans that a restart cut off are not running any more: say so before anything is queued.
+    let cut = store().fail_interrupted();
+    if cut > 0 {
+        tracing::info!("security scans: {cut} scan(s) cut off by the last restart marked failed");
+    }
     tokio::spawn(async move {
         // Let the node finish starting before the first look.
         tokio::time::sleep(Duration::from_secs(120)).await;
@@ -1043,10 +1046,15 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
                     if !vs.schedule_kinds.contains(&t.kind) {
                         continue;
                     }
-                    let due = t
-                        .last_scan
-                        .as_ref()
-                        .is_none_or(|l| now - l.created >= period);
+                    // A scan that was not started for lack of memory is tried again within the hour, not a day later.
+                    let due = t.last_scan.as_ref().is_none_or(|l| {
+                        let wait = if l.status == ScanStatus::Skipped {
+                            period.min(3600)
+                        } else {
+                            period
+                        };
+                        now - l.created >= wait
+                    });
                     let busy = store().list().iter().any(|x| {
                         x.target == t.name
                             && x.kind == Some(t.kind)
@@ -1175,4 +1183,75 @@ pub fn spawn_scheduler(state: Arc<AppState>) {
             tokio::time::sleep(Duration::from_secs(300)).await;
         }
     });
+}
+
+#[cfg(test)]
+mod memory_limit_tests {
+    use super::*;
+    use horcrux_common::helper_guard::{admit_with, Class, HostMem};
+    use std::os::unix::fs::PermissionsExt;
+
+    /// Real effect, needs a cgroup v2 root this process may write to (`ci/cgroup-limit-e2e.sh` provides one in a capped
+    /// container): a scanner that eats memory without end is stopped at its limit, the scan fails with a clear message, and a
+    /// stand-in guest process next to it lives. Run with `--ignored`.
+    #[tokio::test]
+    #[ignore = "needs a writable cgroup v2 root: run by ci/cgroup-limit-e2e.sh"]
+    async fn scanner_bigger_than_its_limit_fails_cleanly_and_the_guest_lives() {
+        let root = std::path::PathBuf::from(
+            std::env::var("HX_CGROUP_ROOT").unwrap_or_else(|_| "/sys/fs/cgroup".into()),
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let fake = dir.path().join("grype");
+        // `tail /dev/zero` grows without end (no newline in /dev/zero): the worst scanner.
+        std::fs::write(&fake, "#!/bin/sh\nexec tail /dev/zero\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let host = HostMem {
+            total_mb: 31510,
+            available_mb: 20_000,
+            swap_total_mb: 0,
+            swap_free_mb: 0,
+            psi_some_avg10: None,
+        };
+        let grant = admit_with(&root, &host, Class::Scanner, 768).unwrap();
+        assert_eq!(grant.limit_mb, 768);
+        assert!(
+            grant.cgroup().is_some(),
+            "no cgroup: the test harness gives no writable cgroup v2 root"
+        );
+        // The guest stand-in: lives outside the helper cgroup.
+        let mut guest = std::process::Command::new("sleep")
+            .arg("300")
+            .spawn()
+            .unwrap();
+        let vs = horcrux_common::security::VulnScanSettings::default();
+        let started = std::time::Instant::now();
+        let res = run_scanner(
+            &fake,
+            &vs,
+            &grant,
+            ScanTargetKind::Lxc,
+            "big",
+            vulnscan::ScanInput::Dir(dir.path()),
+            dir.path(),
+        )
+        .await;
+        let err = res.expect_err("the runaway scanner must fail");
+        assert!(err.starts_with("memory limit reached"), "{err}");
+        assert!(err.contains("768 MB"), "{err}");
+        assert!(
+            started.elapsed() < Duration::from_secs(60),
+            "stopped quickly, not after the 30 min timeout"
+        );
+        assert!(
+            guest.try_wait().unwrap().is_none(),
+            "the guest stand-in must still run"
+        );
+        // The kernel never let the class cgroup pass its limit (+ a little for the page cache of the binary).
+        let peak: u64 = std::fs::read_to_string(grant.cgroup().unwrap().join("memory.peak"))
+            .map(|t| t.trim().parse().unwrap_or(0))
+            .unwrap_or(0);
+        assert!(peak <= 830 * 1024 * 1024, "peak {peak}");
+        let _ = guest.kill();
+        let _ = guest.wait();
+    }
 }

@@ -268,6 +268,35 @@ impl Api {
         Ok(v)
     }
 
+    /// `GET /api<path>` with the HTTP status kept: `(status, body)` for any answer, an error only when none came.
+    pub async fn get_status(&self, path: &str) -> Result<(u16, Value), String> {
+        let r = self
+            .http
+            .get(format!("{}/api{path}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let st = r.status().as_u16();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        Ok((st, v))
+    }
+
+    /// `POST /api<path>` with the HTTP status kept (see [`Api::get_status`]).
+    pub async fn post_status(&self, path: &str, body: Value) -> Result<(u16, Value), String> {
+        let r = self
+            .http
+            .post(format!("{}/api{path}", self.base))
+            .bearer_auth(&self.token)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        let st = r.status().as_u16();
+        let v: Value = r.json().await.unwrap_or(Value::Null);
+        Ok((st, v))
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> Result<Value, String> {
         let r = self
             .http

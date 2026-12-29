@@ -492,7 +492,12 @@ mod tests {
         assert!(e.contains("libdoes-not-exist-hx.so"), "{e}");
         assert!(Library::load(&[]).is_err());
         // a real library that is not x264
-        let e = Library::load(&["libc.so.6".into()]).err().unwrap();
+        let libc = if cfg!(target_os = "macos") {
+            "/usr/lib/libSystem.B.dylib"
+        } else {
+            "libc.so.6"
+        };
+        let e = Library::load(&[libc.into()]).err().unwrap();
         assert!(e.contains("not libx264"), "{e}");
     }
 

@@ -399,15 +399,53 @@ else:
     zroot, zhome = disks(zid)
     ds = f"{PD}/domains/{zid}"
     check(zroot == f"/dev/zvol/{ds}/root" and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip() == f"{PD}/templates/zdeb@v1", "root is a zfs clone of the template snapshot")
-    call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
-    sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\252' | dd of={zroot} bs=4k conv=notrunc 2>/dev/null")
-    sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\273' | dd of={zhome} bs=4k conv=notrunc 2>/dev/null")
+    check(sh(f"/lib/udev/zvol_id $(readlink -f {zroot})").stdout.strip() == f"{ds}/root", "the device behind the root path is the root volume itself (not a recycled minor of another one)")
     pat = lambda dev, b: sh(f"head -c 4096 {dev} | tr -d '\\{b:03o}' | wc -c").stdout.strip() == "0"
-    check(pat(zroot, 0xaa) and pat(zhome, 0xbb), "zfs: guest data written to root and home")
-    call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
-    first = sh(f"head -c 4096 {zroot} | od -An -tx1 | head -1").stdout.split()[:4]
-    check(not pat(zroot, 0xaa) and first == ["11"] * 4, f"zfs: root is the template again after a restart ({first})")
-    check(pat(zhome, 0xbb), "zfs: home kept")
+
+    def zdiag(why):
+        """What every layer says about the root volume: the symlink and the node it points to, the volume by its real name (zvol_id on
+        every host-side device node), and ZFS itself. Printed when the root is not what it should be, so a red run says WHICH layer lied."""
+        lines = [f"---- zdiag: {why}", f"symlink {zroot} -> {os.path.realpath(zroot)}"]
+        for n in sorted(glob.glob("/hostdev/zd[0-9]*")):
+            if re.search(r"zd\d+p\d+$", n):
+                continue
+            name = sh(f"/lib/udev/zvol_id {n} 2>&1").stdout.strip()
+            lines.append(f"{n} {os.stat(n).st_rdev:#x} {name} first4={sh(f'head -c 4 {n} | od -An -tx1').stdout.strip()}")
+        lines.append(sh(f"zfs list -H -t all -o name,origin,volsize,written -r {ds}").stdout.strip())
+        print("\n".join(lines), flush=True)
+
+    SOAK_BAD = []
+
+    def soft(cond, what, n):
+        """In a soak every round is counted and the run goes on; a single run stops at the first failure like every other check."""
+        if cond or REPEAT == 1:
+            return check(cond, what)
+        SOAK_BAD.append(n)
+        print("BAD  -", what, f"(round {n})", flush=True)
+
+    def cycle(n):
+        call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
+        sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\252' | dd of={zroot} bs=4k conv=notrunc 2>/dev/null")
+        sh(f"dd if=/dev/zero bs=4k count=1 2>/dev/null | tr '\\0' '\\273' | dd of={zhome} bs=4k conv=notrunc 2>/dev/null")
+        wrote = pat(zroot, 0xaa) and pat(zhome, 0xbb)
+        if not wrote:
+            zdiag(f"round {n}: the test's own write is not readable")
+        soft(wrote, "zfs: guest data written to root and home", n)
+        call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
+        first = sh(f"head -c 4096 {zroot} | od -An -tx1 | head -1").stdout.split()[:4]
+        ok = not pat(zroot, 0xaa) and first == ["11"] * 4
+        if not ok:
+            zdiag(f"round {n}: root after restart reads {first}")
+        soft(ok, f"zfs: root is the template again after a restart ({first})", n)
+        soft(pat(zhome, 0xbb), "zfs: home kept", n)
+
+    REPEAT = int(os.environ.get("HX_ZFS_REPEAT", "1"))     # a soak: HX_ZFS_REPEAT=30 repeats the cycle (under load, see HX_ZFS_LOAD)
+    for i in range(REPEAT):
+        cycle(i + 1)
+    if REPEAT > 1:
+        print(f"SOAK zfs restart: {REPEAT} rounds, {len(SOAK_BAD)} bad {SOAK_BAD}", flush=True)
+        if SOAK_BAD:
+            raise SystemExit(f"FAIL zfs restart soak: bad rounds {SOAK_BAD}")
     _, t = call("POST", "/domains/templates/zdeb/update", {"source_path": "/tmp/t2.qcow2"})
     call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
     check(sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip().endswith("@v2"), "zfs: after a template update the clone's origin is @v2 at the next start")
@@ -442,7 +480,7 @@ else:
             time.sleep(0.1)
         else:
             raise SystemExit(f"FAIL the API never reached `zfs {sub}` ({when})")
-        sh("kill -9 $(cat /tmp/iso/api.pid) $(cat /tmp/iso/hung); pkill -9 -x qemu-system-x86; true")
+        sh("kill -9 $(cat /tmp/iso/api.pid) $(cat /tmp/iso/hung); pkill -9 -x qemu-system-x86; pkill -9 -x qemu-system-aar; true")
         os.remove("/tmp/iso/hang")
         time.sleep(1)
         sh("bash /tmp/iso/start-api.sh")

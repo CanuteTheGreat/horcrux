@@ -66,6 +66,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         )
         .route("/api/console/:vm_id/hxc", get(qemu::page))
         .route("/api/console/:vm_id/hxc/status", get(qemu::status))
+        .route("/api/console/:vm_id/hxc/frame", get(qemu::frame))
         .route(
             "/api/console/:vm_id/hxc/ticket",
             axum::routing::post(qemu::ticket),
@@ -368,19 +369,7 @@ pub(super) mod qemu {
         }
         // A domain's VM gets the trust bar and frame the node draws from the signed record; a guest that `horcrux role migrate`
         // adopted gets the one its owner chose there (until the domain code has signed a record for it).
-        let adopted = crate::api::hx_console_ask::adopted_label(&vm_id);
-        let any =
-            crate::domain::guard::any() || !crate::api::hx_console_ask::adopted_guests().is_empty();
-        let label = if crate::domain::guard::any() {
-            crate::domain::label_for_viewer(
-                &crate::db::config_store::ConfigStore::new(&state.database),
-                &vm_id,
-            )
-            .await?
-        } else {
-            None
-        }
-        .or(adopted);
+        let (label, any) = viewer_label(&state, &vm_id).await?;
         let csrf = crate::api::hx_console::session_csrf(&user);
         if let Some(g) = crate::api::hx_console_ask::gate() {
             g.refresh(&state).await; // the gate knows this domain before the first copy
@@ -388,6 +377,51 @@ pub(super) mod qemu {
         Ok(axum::response::Html(match (label.as_ref(), any) {
             (None, true) => hxc::page::html_unlabelled(&vm_id, &csrf),
             (l, _) => hxc::page::html_with_label(&vm_id, &csrf, l),
+        }))
+    }
+
+    /// The label the viewer draws for `vm_id` and whether the host has any domain at all: the signed record (checked here), else
+    /// the owner's choice at migration for an adopted guest. Shared by the web page and `frame`, so both draw the same thing.
+    async fn viewer_label(
+        state: &AppState,
+        vm_id: &str,
+    ) -> Result<(Option<horcrux_common::domain::SignedLabel>, bool), ApiError> {
+        let adopted = crate::api::hx_console_ask::adopted_label(vm_id);
+        let any =
+            crate::domain::guard::any() || !crate::api::hx_console_ask::adopted_guests().is_empty();
+        let label = if crate::domain::guard::any() {
+            crate::domain::label_for_viewer(
+                &crate::db::config_store::ConfigStore::new(&state.database),
+                vm_id,
+            )
+            .await?
+        } else {
+            None
+        }
+        .or(adopted);
+        Ok((label, any))
+    }
+
+    /// `GET /api/console/:vm_id/hxc/frame`: what a native viewer (desktop, Android, iOS) draws around the picture, from the same
+    /// record the web page uses. Only the trust level (a name from the fixed palette), the label text, the domain name and the
+    /// verified flag; the colour is the client's own palette entry for that name, never a string from here or from the guest.
+    pub async fn frame(
+        State(state): State<Arc<AppState>>,
+        Path(vm_id): Path<String>,
+    ) -> Result<Json<serde_json::Value>, ApiError> {
+        if hx_cluster::locate(&state, &vm_id).await == Located::Unknown {
+            state.vm_manager.get_vm(&vm_id).await?;
+        }
+        let (label, any) = viewer_label(&state, &vm_id).await?;
+        if let Some(g) = crate::api::hx_console_ask::gate() {
+            g.refresh(&state).await; // a native viewer never loads the page: the gate learns the domain here
+        }
+        Ok(Json(match (label, any) {
+            (Some(l), _) => serde_json::json!({
+                "mode": "domain", "trust": l.trust.as_str(), "text": l.text, "name": l.name, "verified": l.verified,
+            }),
+            (None, true) => serde_json::json!({"mode": "nodomain"}),
+            (None, false) => serde_json::json!({"mode": "none"}),
         }))
     }
 

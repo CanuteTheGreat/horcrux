@@ -229,30 +229,14 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
         n.succeed(f"head -c 1048576 /dev/urandom > {MNT}/blob.bin; echo vault-marker-$(date +%s) > {MNT}/marker.txt; sync")
         sig0 = sig_vault()
         m.check("key-not-in-state-file", recovery not in n.succeed("cat /var/lib/horcrux/m7/measured/state.json"), "")
-        m.check("unit-enabled-by-enable", (n.execute("rc-update show default | grep -q horcrux-measured-unlock", 30)[0] == 0) if init == "openrc" else (n.execute("systemctl is-enabled horcrux-measured-unlock", 30)[0] == 0), init)
+        m.check("unit-enabled-by-enable", n.execute(n.init.is_enabled("horcrux-measured-unlock"), 30)[0] == 0, init)
         rc, o = n.execute(f"{cli} attest status", 120)
         m.check("attestation-ok-after-enrolment", rc == 0 and "quote verified" in o, o[-500:])
 
         # ---------------------------------------------------------------- 5. a plain reboot
         m.phase("reboot: opens by itself")
         reboot()
-        up = wait_vault()
-        if not up and init == "systemd":
-            # which sandbox option hides the mount? lock the vault again and run the unlock in transient units with fewer and fewer options
-            diag = n.execute(r"""
-V=rpool/horcrux-vault; M=/var/lib/horcrux/occlumency/vault
-lock() { zfs unmount -f $V 2>/dev/null; zfs unload-key $V 2>/dev/null; }
-try() { lock; echo "== $1"; shift; systemd-run --wait --collect -q "$@" /usr/libexec/horcrux-measured/run unlock 2>&1 | tail -n 3; findmnt -n $M >/dev/null && echo MOUNTED-VISIBLE || echo not-visible; }
-try all-unit-options -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectKernelTunables=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p RestrictAddressFamilies=AF_UNIX -p MountFlags=shared
-try caps-only -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes
-try caps+tunables -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelTunables=yes -p MountFlags=shared
-try caps+modules-logs-cgroups-clock -p SupplementaryGroups=tss -p CapabilityBoundingSet=CAP_SYS_ADMIN -p NoNewPrivileges=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes -p ProtectClock=yes -p MountFlags=shared
-try plain
-lock; systemctl show horcrux-measured-unlock -p MountFlags -p ProtectKernelTunables -p ProtectClock
-systemctl cat horcrux-measured-unlock | grep -n -E 'MountFlags|Protect'
-""", 600)[1]
-            open(os.path.join(out, "m7-sysd-diag.txt"), "w").write(diag)
-        m.check("vault-opens-by-itself-after-reboot", up, n.execute("tail -20 /var/log/messages 2>/dev/null | grep -i -E 'horcrux|vault'; journalctl -b -u horcrux-measured-unlock --no-pager 2>&1 | tail -8; systemctl status horcrux-measured-unlock --no-pager 2>&1 | tail -12; findmnt -n /var/lib/horcrux/occlumency/vault; zfs get -H -o value keystatus,mounted rpool/horcrux-vault; cat /proc/self/mountinfo | grep -c vault", 60)[1])
+        m.check("vault-opens-by-itself-after-reboot", wait_vault(), n.execute(n.init.log("horcrux-measured-unlock", 40) + " | tail -n 30", 60)[1])
         m.check("vault-data-intact-after-reboot", sig_vault() == sig0, str(sig_vault()))
         pcr_boot2 = pcrs()
         m.note("pcrs-after-plain-reboot", True, f"moved vs sealing boot: {moved(pcr_seal, pcr_boot2)}")
@@ -278,7 +262,7 @@ systemctl cat horcrux-measured-unlock | grep -n -E 'MountFlags|Protect'
             bg("etc-update", "( etc-update --automode -5 || dispatch-conf || true )", 600)
             hook = n.execute("test -x /etc/kernel/postinst.d/90-horcrux-measured && echo present", 30)[1]
             reboot()
-            m.check("vault-opens-by-itself-after-the-update", wait_vault(), n.execute("journalctl -u horcrux-measured-unlock --no-pager 2>/dev/null | tail -8; tail -5 /var/log/horcrux-measured.log 2>/dev/null", 60)[1])
+            m.check("vault-opens-by-itself-after-the-update", wait_vault(), n.execute(n.init.log("horcrux-measured-unlock", 40) + " | tail -n 30; tail -5 /var/log/horcrux-measured.log 2>/dev/null", 60)[1])
             m.check("vault-data-intact-after-the-update", sig_vault() == sig0, "")
             kern_after = n.succeed("uname -r").strip()
             efi_after = n.succeed("find /boot/efi -iname '*.efi' -exec sha256sum {} + 2>/dev/null | sort; true")

@@ -745,3 +745,31 @@ horcrux -o json vm list 2>&1 | jq
 ---
 
 **Made with ❤️ for the Gentoo community**
+
+
+## Root on the host: the local admin socket
+
+As root on the node that runs `horcrux-api`, the CLI talks to
+`/run/horcrux-incus-admin.sock` instead of HTTPS: no login, no token that can
+expire, so recovery never depends on a cached login. Every command works this
+way except `horcrux auth ...` (it is about the login itself).
+
+- The socket serves the same route table as the HTTPS API (it is built from the
+  same router in `horcrux-api/src/app/mod.rs`), so a command never works on one
+  door and 404s on the other.
+- Access: mode 0600, and the server only accepts a peer with uid 0. The caller
+  is recorded as `root@local-socket` in the audit log, the access log and the
+  task log, and holds the Administrator role. A non-root user, or any command
+  with `--server`, `--api-key` or `HORCRUX_SERVER`, uses HTTPS and a login as
+  before; `HORCRUX_NO_LOCAL_SOCKET=1` turns the socket off.
+- A route this version does not have answers `404 ROUTE_NOT_FOUND` ("this
+  Horcrux version does not offer POST /api/..."); an unknown VM answers 404
+  naming the VM. If the running `horcrux-api` is older than the CLI (a package
+  upgrade does not restart it) the CLI says so and suggests restarting it.
+- `horcrux vm shutdown`, `restart` and `stop` never need the guest agent:
+  shutdown sends the ACPI power button. `horcrux vm exec` needs the agent and
+  says so when it does not answer (`guest-agent-not-answering`).
+- Tests: `horcrux-api/tests/it/local_socket_parity_tests.rs` derives every
+  request from the CLI source and probes it over the socket of a real server;
+  `horcrux-api/tests/local_socket_e2e.sh` runs the CLI as root against a real
+  API and a real VM.

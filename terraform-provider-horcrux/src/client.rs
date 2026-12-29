@@ -474,22 +474,22 @@ impl HorcruxClient {
 
     // Storage operations
     pub async fn list_storage_pools(&self) -> Result<Vec<StoragePool>> {
-        self.get("/api/storage").await
+        self.get("/api/storage/pools").await
     }
 
     pub async fn get_storage_pool(&self, id: &str) -> Result<StoragePool> {
-        self.get(&format!("/api/storage/{}", id)).await
+        self.get(&format!("/api/storage/pools/{}", id)).await
     }
 
     pub async fn create_storage_pool(
         &self,
         request: &CreateStoragePoolRequest,
     ) -> Result<StoragePool> {
-        self.post("/api/storage", request).await
+        self.post("/api/storage/pools", request).await
     }
 
     pub async fn delete_storage_pool(&self, id: &str) -> Result<()> {
-        self.delete(&format!("/api/storage/{}", id)).await
+        self.delete(&format!("/api/storage/pools/{}", id)).await
     }
 
     // Network operations

@@ -2855,6 +2855,15 @@ mod tests {
         }
     }
 
+    // These fixtures describe an x86 guest even when the runner is ARM.
+    fn x86_accel() -> &'static str {
+        if cfg!(target_arch = "x86_64") {
+            "kvm:tcg"
+        } else {
+            "tcg"
+        }
+    }
+
     #[test]
     fn one_command_line_with_consoles_and_pidfile() {
         let d = VmDisplay {
@@ -2872,9 +2881,10 @@ mod tests {
         let a = args.join(" ");
         assert_eq!(bin, "qemu-system-x86_64");
         assert!(
-            a.starts_with(
-                "-machine accel=kvm:tcg -m 256 -smp 2 -drive file=/vms/t1.qcow2,format=qcow2"
-            ),
+            a.starts_with(&format!(
+                "-machine accel={} -m 256 -smp 2 -drive file=/vms/t1.qcow2,format=qcow2",
+                x86_accel()
+            )),
             "{a}"
         );
         assert!(a.contains("-serial chardev:serial0") && a.contains("-qmp unix:/vms/t1.qmp.sock"));
@@ -3712,7 +3722,7 @@ mod tests {
         };
         let a = qemu_command(&v, &rt, true, Some(&ovmf)).1.join(" ");
         for want in [
-            "-machine q35,accel=kvm:tcg -cpu x86-64-v2-AES -m 256 -smp 4,sockets=2,cores=2,threads=1",
+            &format!("-machine q35,accel={} -cpu x86-64-v2-AES -m 256 -smp 4,sockets=2,cores=2,threads=1", x86_accel()),
             "-drive if=pflash,unit=0,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE_4M.fd",
             "-drive if=pflash,unit=1,id=drive-efivars,format=qcow2,file=/vms/t1.efivars.qcow2",
             "-chardev socket,id=chrtpm,path=/vms/t1.tpm.sock -tpmdev emulator,id=tpm0,chardev=chrtpm -device tpm-tis,tpmdev=tpm0",
@@ -3730,7 +3740,7 @@ mod tests {
         let v = vm(VmArchitecture::X86_64, VmDisplay::default());
         let a = qemu_command(&v, &rt, true, Some(&ovmf)).1.join(" ");
         assert!(
-            a.starts_with("-machine accel=kvm:tcg -m 256 -smp 2 "),
+            a.starts_with(&format!("-machine accel={} -m 256 -smp 2 ", x86_accel())),
             "{a}"
         );
         assert!(
@@ -3942,10 +3952,15 @@ mod tests {
 
     #[test]
     fn foreign_arch_uses_tcg_and_its_machine() {
-        let v = vm(VmArchitecture::Aarch64, VmDisplay::default());
+        let (guest, binary) = if cfg!(target_arch = "aarch64") {
+            (VmArchitecture::Riscv64, "qemu-system-riscv64")
+        } else {
+            (VmArchitecture::Aarch64, "qemu-system-aarch64")
+        };
+        let v = vm(guest, VmDisplay::default());
         let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
         let (bin, args) = qemu_command(&v, &rt, true, None);
-        assert_eq!(bin, "qemu-system-aarch64");
+        assert_eq!(bin, binary);
         assert!(args
             .join(" ")
             .starts_with("-machine virt,accel=tcg -cpu max"));

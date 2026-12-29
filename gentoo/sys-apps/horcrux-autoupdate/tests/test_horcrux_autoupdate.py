@@ -169,6 +169,22 @@ class Policy(Base):
         self.assertIn("sys-firmware/intel-microcode updated", r)
         self.assertEqual(self.m.reboot_reasons(["app-editors/vim"], self.conf(), running="6.12.1", newest="6.12.1"), [])
 
+    def test_same_kernel_version_from_the_bin_package_is_not_newer(self):
+        # a real report: "kernel 6.18.68-gentoo-dist is running, 6.18.68-gentoo-dist-bin is installed"
+        c = self.conf()
+        self.assertEqual(self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist", newest="6.18.68-gentoo-dist-bin"), [])
+        self.assertEqual(self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist-bin", newest="6.18.68-gentoo-dist"), [])
+        r = self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist", newest="6.18.69-gentoo-dist-bin")
+        self.assertEqual(r, ["kernel 6.18.68-gentoo-dist is running, 6.18.69-gentoo-dist-bin is installed"])
+        # an older kernel left on disk is not a reason either
+        self.assertEqual(self.m.reboot_reasons([], c, running="6.18.68-gentoo-dist", newest="6.18.67-gentoo-dist"), [])
+        self.assertEqual(self.m.kernel_core("6.18.68-gentoo-dist-bin"), "6.18.68-gentoo-dist")
+
+    def test_a_library_update_is_never_a_reboot_reason(self):
+        r = self.m.reboot_reasons(["sys-libs/glibc", "sys-apps/dbus", "dev-libs/openssl", "sys-apps/systemd"], self.conf(),
+                                  running="6.18.68-gentoo-dist", newest="6.18.68-gentoo-dist")
+        self.assertEqual(r, [])
+
     def test_etc_update_never_defaults_to_overwrite(self):
         self.assertEqual(self.m.DEFAULTS["ETC_UPDATE"], "preen")
         self.assertEqual(self.m.DEFAULTS["SKIP_ON_BATTERY"], "yes")

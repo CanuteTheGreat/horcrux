@@ -192,11 +192,14 @@ pub fn fit_rect(sw: usize, sh: usize, dw: usize, dh: usize) -> Rect {
     if sw == 0 || sh == 0 || dw == 0 || dh == 0 {
         return Rect::default();
     }
+    // 128-bit: a size from a broken stream must not overflow (the products of two 64-bit sizes fit)
+    let (sw, sh, dw, dh) = (sw as u128, sh as u128, dw as u128, dh as u128);
     let (w, h) = if dw * sh <= dh * sw {
         (dw, (sh * dw / sw).max(1))
     } else {
         ((sw * dh / sh).max(1), dh)
     };
+    let (w, h, dw, dh) = (w as usize, h as usize, dw as usize, dh as usize);
     Rect {
         x: (dw - w) / 2,
         y: (dh - h) / 2,
@@ -212,7 +215,61 @@ fn clamp8(v: i32) -> u32 {
 
 /// Planar 4:2:0 (BT.601 limited range) to 0RGB words (`0x00RRGGBB`, what
 /// window surfaces take) scaled into `dst` (`dw` x `dh`, letterboxed in
-/// black; nearest sample). Returns where the picture landed.
+/// black; nearest sample). Returns where the picture landed. `dst` rows are `stride` words apart, so the target may be a
+/// rectangle inside a bigger window buffer: only the `dw` x `dh` words of it are written, never a word outside.
+#[allow(clippy::too_many_arguments)]
+pub fn i420_to_xrgb_stride(
+    y: &[u8],
+    ys: usize,
+    u: &[u8],
+    us: usize,
+    v: &[u8],
+    vs: usize,
+    sw: usize,
+    sh: usize,
+    dst: &mut [u32],
+    dw: usize,
+    dh: usize,
+    stride: usize,
+) -> Rect {
+    let r = fit_rect(sw, sh, dw, dh);
+    // a picture whose planes are shorter than its size says (a wrong size from a broken stream) is not drawn, never indexed
+    let (cw, ch) = (sw.div_ceil(2), sh.div_ceil(2));
+    let planes_ok = sw > 0
+        && sh > 0
+        && ys >= sw
+        && us >= cw
+        && vs >= cw
+        && y.len() >= (sh - 1).saturating_mul(ys).saturating_add(sw)
+        && u.len() >= (ch - 1).saturating_mul(us).saturating_add(cw)
+        && v.len() >= (ch - 1).saturating_mul(vs).saturating_add(cw);
+    if !planes_ok || stride < dw || dh == 0 || dst.len() < stride * (dh - 1) + dw || r.w == 0 {
+        return Rect::default();
+    }
+    for row in 0..dh {
+        dst[row * stride..row * stride + dw].fill(0);
+    }
+    let xs: Vec<usize> = (0..r.w).map(|x| (x * sw / r.w).min(sw - 1)).collect();
+    for oy in 0..r.h {
+        let sy = (oy * sh / r.h).min(sh - 1);
+        let yrow = &y[sy * ys..];
+        let urow = &u[(sy / 2) * us..];
+        let vrow = &v[(sy / 2) * vs..];
+        let out = &mut dst[(r.y + oy) * stride + r.x..(r.y + oy) * stride + r.x + r.w];
+        for (o, &sx) in out.iter_mut().zip(&xs) {
+            let c = 298 * (yrow[sx] as i32 - 16);
+            let d = urow[sx / 2] as i32 - 128;
+            let e = vrow[sx / 2] as i32 - 128;
+            let rr = clamp8((c + 409 * e + 128) >> 8);
+            let gg = clamp8((c - 100 * d - 208 * e + 128) >> 8);
+            let bb = clamp8((c + 516 * d + 128) >> 8);
+            *o = (rr << 16) | (gg << 8) | bb;
+        }
+    }
+    r
+}
+
+/// [`i420_to_xrgb_stride`] into a tightly packed `dw` x `dh` buffer.
 #[allow(clippy::too_many_arguments)]
 pub fn i420_to_xrgb(
     y: &[u8],
@@ -227,29 +284,10 @@ pub fn i420_to_xrgb(
     dw: usize,
     dh: usize,
 ) -> Rect {
-    let r = fit_rect(sw, sh, dw, dh);
-    if dst.len() < dw * dh || r.w == 0 {
+    if dst.len() < dw * dh {
         return Rect::default();
     }
-    dst[..dw * dh].fill(0);
-    let xs: Vec<usize> = (0..r.w).map(|x| (x * sw / r.w).min(sw - 1)).collect();
-    for oy in 0..r.h {
-        let sy = (oy * sh / r.h).min(sh - 1);
-        let yrow = &y[sy * ys..];
-        let urow = &u[(sy / 2) * us..];
-        let vrow = &v[(sy / 2) * vs..];
-        let out = &mut dst[(r.y + oy) * dw + r.x..(r.y + oy) * dw + r.x + r.w];
-        for (o, &sx) in out.iter_mut().zip(&xs) {
-            let c = 298 * (yrow[sx] as i32 - 16);
-            let d = urow[sx / 2] as i32 - 128;
-            let e = vrow[sx / 2] as i32 - 128;
-            let rr = clamp8((c + 409 * e + 128) >> 8);
-            let gg = clamp8((c - 100 * d - 208 * e + 128) >> 8);
-            let bb = clamp8((c + 516 * d + 128) >> 8);
-            *o = (rr << 16) | (gg << 8) | bb;
-        }
-    }
-    r
+    i420_to_xrgb_stride(y, ys, u, us, v, vs, sw, sh, dst, dw, dh, dw)
 }
 
 #[cfg(test)]

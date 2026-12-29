@@ -22,6 +22,10 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 http = { workspace = true }
 tracing = { workspace = true }
+# Bitmap font for the label bar (public domain, MIT): the same crate the desktop client already draws its text with
+font8x8 = { version = "0.3", default-features = false }
 
 [dev-dependencies]
+# the node's own palette, to prove this client's copy of it is equal
+horcrux-common = { path = "../../horcrux-common" }
 rcgen = { workspace = true }

@@ -40,10 +40,10 @@ pub struct RoleConfig {
     /// PCI addresses that stay with the host (stated in the dry-run).
     #[serde(default)]
     pub host_owned: Vec<String>,
-    /// Until the net service VM exists (M2) a claimed NIC leaves the host without network: the owner must say so.
+    /// A claimed NIC leaves the host without network. The net service VM (`horcrux netvm setup`) gives the domains their network again, never the host: the owner must say so.
     #[serde(default)]
     pub accept_network_loss: bool,
-    /// `kernel.modules_disabled=1` after boot. Off in M1: it is only safe once the service VMs are up (M2).
+    /// `kernel.modules_disabled=1` after boot. Off by default: it is only safe once the service VMs the machine needs are up and tested on it.
     #[serde(default)]
     pub lock_modules: bool,
 }
@@ -274,7 +274,7 @@ pub fn preflight_checks(p: &Probe, cfg: &RoleConfig) -> Vec<Check> {
             "role.network_loss",
             Status::Warn,
             "network devices are NOT claimed: accept_network_loss is false",
-            "until the net service VM exists (M2) a claimed NIC leaves the host with no network; set accept_network_loss only on a machine you reach by console",
+            "a claimed NIC leaves the host itself with no network (the net service VM serves the domains only); set accept_network_loss only on a machine you reach by console",
         ));
     }
     v.sort_by(|a, b| a.id.cmp(&b.id));

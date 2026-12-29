@@ -29,7 +29,7 @@ def req(method, path, body=None, token=None):
     if token:
         r.add_header("Authorization", "Bearer " + token)
     try:
-        with urllib.request.urlopen(r, context=CTX, timeout=120) as resp:
+        with urllib.request.urlopen(r, context=CTX, timeout=int(os.environ.get("HX_TIMEOUT", "1200"))) as resp:
             return resp.status, resp.read().decode()
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode()

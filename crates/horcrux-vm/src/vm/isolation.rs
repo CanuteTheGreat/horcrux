@@ -550,6 +550,11 @@ fn netdev(n: &mut Needs, v: &str) {
         "tap" => {
             if let Some(t) = opt(&o, "ifname") {
                 n.taps.push(t.to_string());
+                // QEMU attaches to the pre-made tap by opening /dev/net/tun itself (TUNSETIFF): the VM's own account gets an ACL on that
+                // one node, so the node does not have to be world-writable (mode 0666 is only a distro default, not a requirement).
+                if opt(&o, "fd").is_none() && opt(&o, "fds").is_none() {
+                    n.devices.push((PathBuf::from("/dev/net/tun"), Access::Rw));
+                }
             }
             if opt(&o, "script").is_some_and(|s| s != "no") {
                 n.blockers.push("a tap network with a script".into());
@@ -1316,6 +1321,18 @@ mod tests {
         assert!(n
             .chains
             .contains(&PathBuf::from("/var/lib/horcrux/vms/a.qcow2")));
+    }
+
+    #[test]
+    fn a_named_tap_needs_the_tun_node_for_its_own_account_only() {
+        let n = scan(&a(&[
+            "-netdev",
+            "tap,id=n0,ifname=hxn-work,script=no,downscript=no",
+        ]));
+        assert!(n.blockers.is_empty());
+        assert_eq!(n.devices, vec![(PathBuf::from("/dev/net/tun"), Access::Rw)]);
+        let n = scan(&a(&["-netdev", "tap,id=n0,fd=30"]));
+        assert!(n.devices.is_empty());
     }
 
     #[test]

@@ -74,10 +74,36 @@ Why not `gpgv`: the net VM is hostile, and the attacker-controlled OpenPGP
 packet parser is the part to keep small. The verifier accepts exactly one
 signature kind (v4, EdDSA, binary document) and refuses everything else, including SHA-1.
 
-**What is not done here:** the binhost does not publish signed manifests yet,
-and the release bot packages the supervisor into the release tarball. Until
-then the proxy is proven only against bundles signed by test keys and the
-pinned release key's format, not against a live update feed.
+## The net VM image is a package
+
+The image the net VM boots is built from Patronus' published packages (`net-firewall/patronus`, `nftables`, `dnsmasq`, `iproute2`, `curl`,
+`busybox`: binary packages from the ctg binhost, nothing compiled) by `tools/netvm/patronus-image/build.sh`. Patronus renders and loads the router's
+firewall and NAT in the VM (`patronus-cli apply --phase firewall`, one WAN, one LAN per zone); the glue that starts it is
+`tools/netvm/patronus-image/init.sh`, plus a zone guard table of the VM's own (zones never talk to each other).
+
+It reaches a host like everything else: workflow `occlumency-netvm-image.yml` builds it, signs its manifest where it is built with the release
+key's process (`build/live-iso/common/sign-artifacts.sh`; the key is a Forgejo secret read only by a main push), publishes the archive
+`horcrux-netvm-image-<ver>.tar` and cuts `sys-apps/horcrux-netvm-image-<ver>` (`ci/bump-netvm-image.sh`), which the binhost builds, and a host
+installs with a plain `emerge`. The package installs `initrd.img`, `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`.
+
+**The host checks it again** (`crates/horcrux-netvm/src/image.rs`), with the key pinned on the host (`update_proxy.trust_key`, which may hold two keys
+during a key change; remove the old one afterwards): signature present and valid over the manifest bytes, then the manifest, then every file's
+size and SHA-256, then its age (`created` may not be older than the newest image this host accepted). Only a verified image is copied (and checked
+again after the copy) into the host's own store `/var/lib/horcrux/occlumency/netvm/images/<created>/`, and the supervisor verifies the active one
+again at every start. With `image_source = "package"` in `netvm.toml` that is what boots; `horcrux netvm image status|adopt|rollback` shows it,
+adopts a newly installed one, and goes back to the previous one (kept; the image rolled back from is not taken again until a newer one exists).
+
+A refusal says why: `missing signature`, `signature: ...`, `older: ... replay or downgrade`, `changed: file initrd.img: sha256 ... is not the signed ...`.
+`ci/netvm-image-refusals.sh` runs these on the real signed image of every build, and then accepts the good image again.
+
+**Key change.** The trust file holds the old and the new public key for a while (the package that carries it is replaced by an update signed with
+the old key), images are signed with the new key, then the old key is removed. Tested in `image.rs` (`a_key_change_is_a_pinned_set`).
+
+**Not done / needs someone with access:** the repo variable `NETVM_IMAGE_CUT` is not set, because the main-guard of the git server only lets the
+release bot push paths it lists (`BOT_PATHS_RE` in ctg-infrastructure `ollivanders/forgejo/main-guard`): `gentoo/sys-apps/horcrux-netvm-image/` has to be
+added there first. Until then a main run builds, signs with the real key and checks, but publishes nothing. The binhost needs
+`sys-apps/horcrux-netvm-image` in its `config/horcrux-overlay-packages.txt` after the first cut. The nested lab still boots the test initramfs;
+booting this image there is the next step. Nothing here has run on real hardware.
 
 ## Privileges (read by `ci/privgate.py`)
 

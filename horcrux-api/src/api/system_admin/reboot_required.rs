@@ -15,8 +15,15 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/system/reboot-required", get(status))
 }
 
+/// The kernel version without the package variant: `gentoo-kernel` and `gentoo-kernel-bin` of one
+/// version install `6.18.68-gentoo-dist` and `6.18.68-gentoo-dist-bin`, the same kernel.
+fn kernel_core(v: &str) -> &str {
+    v.strip_suffix("-bin").unwrap_or(v)
+}
+
 fn version_key(v: &str) -> Vec<(u8, u64, String)> {
-    v.split(['.', '-', '+', '_'])
+    kernel_core(v)
+        .split(['.', '-', '+', '_'])
         .map(|p| match p.parse::<u64>() {
             Ok(n) => (0, n, String::new()),
             Err(_) => (1, 0, p.to_string()),
@@ -36,7 +43,10 @@ pub fn newest_kernel(names: &[String]) -> Option<String> {
 pub fn reasons(running: &str, installed: &[String], marker: &[String]) -> Vec<String> {
     let mut out = vec![];
     if let Some(newest) = newest_kernel(installed) {
-        if !running.is_empty() && newest != running && version_key(&newest) > version_key(running) {
+        if !running.is_empty()
+            && kernel_core(&newest) != kernel_core(running)
+            && version_key(&newest) > version_key(running)
+        {
             out.push(format!(
                 "kernel {running} is running, {newest} is installed"
             ));
@@ -121,6 +131,19 @@ mod tests {
         assert_eq!(
             r,
             s(&["kernel 6.18.64-gentoo-dist is running, 6.18.65-gentoo-dist is installed"])
+        );
+    }
+
+    #[test]
+    fn the_same_version_from_the_bin_package_is_not_a_newer_kernel() {
+        // a real report
+        let both = s(&["6.18.68-gentoo-dist", "6.18.68-gentoo-dist-bin"]);
+        assert!(reasons("6.18.68-gentoo-dist", &both, &[]).is_empty());
+        assert!(reasons("6.18.68-gentoo-dist-bin", &both, &[]).is_empty());
+        let newer = s(&["6.18.68-gentoo-dist", "6.18.69-gentoo-dist-bin"]);
+        assert_eq!(
+            reasons("6.18.68-gentoo-dist", &newer, &[]),
+            s(&["kernel 6.18.68-gentoo-dist is running, 6.18.69-gentoo-dist-bin is installed"])
         );
     }
 

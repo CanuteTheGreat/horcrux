@@ -50,6 +50,10 @@ W
         if [ -n "$helper" ] && docker cp "$helper" "$c:/tmp/rw-apt-mirror.sh" 2>/dev/null; then
             docker exec -e RW_CACHE_HUB="${RW_CACHE_HUB:-10.1.10.103:8088}" "$c" sh /tmp/rw-apt-mirror.sh || true
         fi
+        # /dev of a privileged container is a snapshot: loop nodes the kernel creates later (losetup -f) have no node here. The arm64
+        # runner hosts mount 11 snaps on loop0-10, so a sibling saw only loop11/12 and the parallel shards took them ("FAIL loop device",
+        # run 66552, s2 and s3). Pre-create the nodes (harmless where /dev is not writable or the container is not privileged).
+        docker exec "$c" sh -c 'for i in $(seq 0 63); do [ -e /dev/loop$i ] || mknod -m 660 /dev/loop$i b 7 $i; done' >/dev/null 2>&1 || true
     done
     [ -z "$helper" ] || rm -f "$helper"
 }

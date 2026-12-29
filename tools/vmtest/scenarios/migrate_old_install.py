@@ -205,8 +205,24 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
                 time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
+            # An image installed before horcrux-restore-dev (baseline 20261218, horcrux-core-1-r14) has no post-sync hook, so the slimmed image still lacks
+            # /usr/include: the world update source-builds zfs for the new kernel and stops at "header libudev.h for library udev is not usable" (run 19473,
+            # baseline ext4 + zfs legs). That is the documented bridge for a system installed before the fixes (upgrade_path.py does the same): the
+            # configuration/update packages first, then the development files; the plain world update follows. Recorded as a note, never hidden.
+            if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] != 0:
+                brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+                m.check("bridge-installs", brc == 0, blog[-800:])
+                if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
+                    rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600)
+                    m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
+                m.note("old-image-needed-the-bridge", True, "image predates horcrux-restore-dev: bridge + restore-dev ran before the world update")
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
-            m.check("normal-update-applied", rc == 0, log[-600:])
+            if rc == 0:
+                m.check("normal-update-applied", True, log[-300:])
+            else:
+                from vmtest.packages import explain_update
+                # the package and why first: the last 600 chars of an emerge log hide it (run 65590: fwupd failed in configure, 15 min earlier)
+                m.check("normal-update-applied", False, (explain_update(log) or "no recognised cause") + " | " + log[-150:].replace("\n", " | "))
             rc, log = bg("etc-update", "etc-update --automode -5 || dispatch-conf || true", 600)
             n.execute("reboot", 10)
             time.sleep(20)
@@ -229,6 +245,11 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             r = hx("GET", f"/console/{vm}/hxc", ok=False)
             body = r["body"] if isinstance(r["body"], str) else json.dumps(r["body"])
             return r["status"], body
+
+        def frame_of(vm):
+            """what a NATIVE viewer (desktop, Android, iOS) draws for this VM: the node's answer of GET /console/<vm>/hxc/frame"""
+            r = hx("GET", f"/console/{vm}/hxc/frame", ok=False)
+            return r["status"], (r["body"] if isinstance(r["body"], dict) else {})
 
         def bar_of(html):
             """(text, colour) of the host's trust bar in a served console page, or None when the page has no bar"""
@@ -253,10 +274,12 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("changed-api-links-on-the-old-install", rc != 0, o[:300])
             n.succeed("cp -p /usr/bin/horcrux-api /root/horcrux-api.packaged")
             svc = P["svc"]
-            stop, start = (f"rc-service {svc} stop", f"rc-service {svc} start") if init == "openrc" else (f"systemctl stop {svc}", f"systemctl start {svc}")
+            stop, start = n.init.stop(svc), n.init.start(svc)
             n.succeed(f"{stop}; install -m 755 /root/horcrux-api.new /usr/bin/horcrux-api; {start}", timeout=300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health with the changed package")
             st0, html0 = console_page("web")
+            stf, fr0 = frame_of("web")
+            m.check("native-update-alone-no-frame-on-a-host-without-domains", stf == 200 and fr0.get("mode") == "none", f"status {stf}; {fr0}")
             m.check("update-alone-no-frame-on-a-host-without-domains", st0 == 200 and 'id="trust"' not in html0 and "NO DOMAIN LABEL" not in html0, f"status {st0}; bar={bar_of(html0)}")
             after = collect()
             # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
@@ -322,11 +345,19 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 bar = bar_of(htmlg)
                 m.check(f"adopted-guest-console-has-owner-label-{g}", stg == 200 and bar[0] and all(t in bar[0] for t in txt) and bar[1] == col and 'id="trust-frame"' in htmlg,
                         f"status {stg}; bar={bar}")
+            # the same through the route the native viewers use: trust NAME (the client has the palette), text, name, verified
+            want_native = {"web": ("red", "UNTRUSTED"), "db": ("blue", "WORK"), "tv": ("green", "PERSONAL")}
+            for g, (trust, txt) in want_native.items():
+                stn, fr = frame_of(g)
+                m.check(f"native-adopted-guest-frame-{g}", stn == 200 and fr.get("mode") == "domain" and fr.get("trust") == trust and fr.get("text") == txt and fr.get("verified") is True,
+                        f"status {stn}; {fr}")
             # a guest nobody adopted on a migrated machine is told apart, not silently plain
             hx("POST", "/vms", {"id": "plain", "name": "plain", "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 128, "disk_size": 1, "status": "stopped",
                                "display": {"protocol": "none"}, "hardware": {"nets": []}}, ok=False)
             stp, htmlp = console_page("plain")
             m.check("not-adopted-guest-says-no-domain-label", stp == 200 and "NO DOMAIN LABEL" in htmlp, f"status {stp}")
+            stn, frn = frame_of("plain")
+            m.check("native-not-adopted-guest-says-no-domain-label", stn == 200 and frn.get("mode") == "nodomain", f"status {stn}; {frn}")
             hx("DELETE", "/vms/plain", ok=False)
             stk, _ = (lambda r: (r["status"], r["body"]))(hx("POST", "/console/web/hxc/asks/00", {"answer": "allow"}, ok=False))
             m.check("ask-route-answers-no-to-a-question-nobody-asked", stk in (400, 404), f"status {stk}")
@@ -341,6 +372,8 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         m.check("way-back-data-identical", same(orig["data"], back["data"]), diff_note(orig["data"], back["data"]))
         if apipath:
             stb, htmlb = console_page("db")
+            stn, frn = frame_of("db")
+            m.check("native-way-back-frame-is-plain-again", stn == 200 and frn.get("mode") == "none", f"status {stn}; {frn}")
             m.check("way-back-console-is-plain-again", stb == 200 and 'id="trust"' not in htmlb and "NO DOMAIN LABEL" not in htmlb, f"status {stb}; bar={bar_of(htmlb)}")
         hx("PUT", "/vms/db/config", {"memory": 256})
         base = collect()

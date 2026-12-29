@@ -53,6 +53,19 @@ def call(method, path, body=None, ok=(200, 201, 202, 204)):
         return st, text
 
 
+def wait_answers(page, asks, want, secs=15):
+    """The page answers a question with a POST AFTER it has closed the box. Playwright's sync API runs the route handler that records
+    the POST only while the script is inside one of its calls, never inside time.sleep, so a fixed time.sleep read an empty list
+    (IndexError, run 66306) or the previous answer (run 66263) on a loaded host. Wait with page.wait_for_timeout, then give a little
+    more time and return how many answers there are, so a second, unwanted answer is counted too."""
+    for _ in range(secs * 10):
+        if len(asks) >= want:
+            break
+        page.wait_for_timeout(100)
+    page.wait_for_timeout(300)
+    return len(asks) - (want - 1)
+
+
 def check(cond, what):
     if not cond:
         raise SystemExit("FAIL " + what)
@@ -295,7 +308,7 @@ with sync_playwright() as p:
     # ------------------------------------------------------------------------------------------------------------------
     # 5. the host's question: drawn outside the picture, answered only by a real click on the host's own buttons
     page.evaluate("window.hxc.ctlMsg({t:'ask', id:'0123456789abcdef', dir:'out', kind:'clipboard', summary:'text, 3 characters', preview:'<img src=x onerror=alert(1)>'})")
-    time.sleep(0.3)
+    page.wait_for_timeout(300)
     box_ask = page.evaluate("(() => { const r = document.getElementById('ask').getBoundingClientRect(); return [r.top, r.bottom, r.height]; })()")
     wrap_top = page.evaluate("document.getElementById('wrap').getBoundingClientRect().top")
     check(box_ask[2] > 20 and box_ask[1] <= wrap_top + 1, f"ask: the question is above the guest's picture, in the host's area ({box_ask}, picture starts at {wrap_top})")
@@ -307,21 +320,33 @@ with sync_playwright() as p:
     # a fake question drawn by the guest in its picture is only pixels: clicking it sends the click to the guest, never an answer
     page.evaluate("clearInterval(window.__guest)")
     page.evaluate(GUEST_JS, {"w": VW, "h": VH, "draw": "x.fillStyle='#222'; x.fillRect(0,0,w,h); x.fillStyle='#4caf50'; x.fillRect(100,100,200,60); x.fillStyle='#fff'; x.font='30px sans-serif'; x.fillText('Allow', 150, 140);"})
-    time.sleep(0.6)
+    page.wait_for_timeout(600)
     n0 = len(asks)
     page.mouse.click(200, int(wrap_top) + 100 + 30)
-    time.sleep(0.4)
+    page.wait_for_timeout(400)
     check(len(asks) == n0 and page.locator("#ask").is_visible(), "ask: clicking an 'Allow' the guest drew changes nothing")
     page.locator("#ask button.allow").click()
-    time.sleep(0.5)
-    a = asks[-1]
-    check(a["url"].endswith("/hxc/asks/0123456789abcdef") and json.loads(a["body"]) == {"answer": "allow"} and a["csrf"], f"ask: Allow sends the answer with the session's CSRF token ({a['url'][-40:]}, {a['body']})")
+    got = wait_answers(page, asks, n0 + 1)
+    a = asks[-1] if asks else {"url": "", "body": "null", "csrf": ""}
+    check(got == 1 and a["url"].endswith("/hxc/asks/0123456789abcdef") and json.loads(a["body"]) == {"answer": "allow"} and a["csrf"], f"ask: Allow sends the answer with the session's CSRF token ({a['url'][-40:]}, {a['body']})")
     check(page.locator("#ask").is_hidden(), "ask: the box closes after the answer")
     page.evaluate("window.hxc.ctlMsg({t:'ask', id:'aaaaaaaaaaaaaaaa', dir:'in', kind:'file', summary:'upload a file into this domain, 10 bytes', preview:'a.txt'})")
-    time.sleep(0.2)
+    page.wait_for_timeout(200)
+    # the focus is NOT on the box: the page moves it to the picture when the media connects (a late connect under load did this to
+    # run 66263), and a click on the picture does too. Escape must still be a no, and must not reach the guest.
+    page.evaluate("document.querySelector('video').focus()")
+    n_before = len(asks)
+    pre = page.evaluate("({open: window.hxc.asks.length, hidden: document.getElementById('ask').hidden, active: document.activeElement.tagName, focus: document.hasFocus(), vis: document.visibilityState})")
     page.keyboard.press("Escape")
-    time.sleep(0.4)
-    check(json.loads(asks[-1]["body"]) == {"answer": "deny"} and asks[-1]["url"].endswith("aaaaaaaaaaaaaaaa"), "ask: Escape is a no")
+    got = wait_answers(page, asks, n_before + 1)
+    last = asks[-1] if asks else {"url": "", "body": "null"}
+    check(got == 1 and json.loads(last["body"]) == {"answer": "deny"} and last["url"].endswith("aaaaaaaaaaaaaaaa"),
+          f"ask: Escape is a no ({got} answers, last {last['url'][-20:]} {last['body']}, before: {pre}, after: {page.evaluate('window.hxc.asks.length')})")
+    check(page.locator("#ask").is_hidden(), "ask: Escape with the focus on the picture closes the question")
+    n_ans = len(asks)
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(300)
+    check(len(asks) == n_ans, "ask: Escape with no question open answers nothing")
     # a flood of questions: at most four wait, the rest is dropped
     page.evaluate("for (let i = 0; i < 5000; i++) window.hxc.ctlMsg({t:'ask', id:(0x10000000+i).toString(16)+'0000000000000000', dir:'out', kind:'clipboard', summary:'x'.repeat(100000), preview:'y'.repeat(100000)})")
     n = page.evaluate("window.hxc.asks.length")

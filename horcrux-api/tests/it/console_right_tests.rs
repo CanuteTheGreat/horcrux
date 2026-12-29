@@ -77,6 +77,8 @@ const ALLOWED: &[&str] = &[
     // Horcrux Console (hxc) of this guest
     "/api/console/:vm_id/hxc",
     "/api/console/:vm_id/hxc/status",
+    // the frame and label a native viewer draws (the web page has them in the page itself)
+    "/api/console/:vm_id/hxc/frame",
     "/api/console/:vm_id/hxc/ticket",
     "/api/console/:vm_id/hxc/local-ticket",
     "/api/console/:vm_id/hxc/sessions",
@@ -329,4 +331,66 @@ async fn the_ask_route_refuses_everybody_but_the_owner_of_the_domain() {
             assert_eq!(*st, 403, "{name} may not answer: {got:?}");
         }
     }
+}
+
+/// The frame and label of a VM (what a native viewer draws around the picture) needs the console right on that VM, no more and no less.
+#[tokio::test]
+async fn the_frame_route_needs_the_console_right_on_that_vm() {
+    use crate::support::{scratch, Server};
+    use serde_json::json;
+    let dir = scratch("frame-route");
+    let mut srv = Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+    let (s, v) = api
+        .post(
+            "/roles",
+            json!({"name": "role-conly", "privileges": ["VM.Console"]}),
+        )
+        .await;
+    assert_eq!(s, 201, "{v}");
+    let mut keys = vec![];
+    for (name, path) in [("here", "/vms/doma"), ("there", "/vms/domb")] {
+        let (s, v) = api
+            .post("/users", json!({"username": name, "realm": "pam"}))
+            .await;
+        assert_eq!(s, 201, "{v}");
+        let (s, v) = api
+            .post("/acl", json!({"path": path, "subject_type": "user", "subject": format!("{name}@pam"), "role": "role-conly"}))
+            .await;
+        assert_eq!(s, 201, "{v}");
+        let (s, v) = api
+            .post(&format!("/users/{name}@pam/api-keys"), json!({"name": "k"}))
+            .await;
+        assert_eq!(s, 200, "{v}");
+        keys.push((name, v["key"].as_str().unwrap().to_string()));
+    }
+    let c = srv.client();
+    for (name, key) in &keys {
+        let r = c
+            .get(format!("{}/console/doma/hxc/frame", srv.base()))
+            .header("X-API-Key", key)
+            .send()
+            .await
+            .unwrap();
+        let st = r.status().as_u16();
+        println!("frame of doma for {name}: {st}");
+        if *name == "here" {
+            // allowed in: the VM does not exist on this scratch node (404), which is not a refusal
+            assert!(st != 401 && st != 403, "the console user was refused: {st}");
+        } else {
+            assert_eq!(st, 403, "a console right on another VM is not enough");
+        }
+    }
+    let r = c
+        .get(format!("{}/console/doma/hxc/frame", srv.base()))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        matches!(r.status().as_u16(), 401 | 403),
+        "no credentials: {}",
+        r.status()
+    );
 }

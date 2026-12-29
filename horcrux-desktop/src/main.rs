@@ -14,8 +14,10 @@
 // A window application on Windows (no console window of its own); command
 // line use attaches to the parent's console (see `attach_console`).
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod askui;
 mod audio;
 mod clipboard;
+mod compose;
 mod config;
 mod cursor;
 mod filesrun;
@@ -25,8 +27,10 @@ mod gamepad;
 mod macos_link;
 use filesui::key_label;
 use horcrux_console_client::{
+    ask::{self, AskQueue},
     files::FileEvent,
     follow::{ClipSync, ResizeFollow},
+    frame::Frame,
     keys::text_keys,
     net, session, sessions,
 };
@@ -144,6 +148,9 @@ struct Counters {
     /// the guest's clipboard texts, for the scripted checks
     layouts: Vec<Value>,
     clips: Vec<String>,
+    /// the node's questions seen (`--ask-answer`) and what became of each
+    asks: Vec<Value>,
+    ask_results: Vec<String>,
 }
 
 /// No window: connect, decode, measure, report JSON (CI e2e).
@@ -155,128 +162,148 @@ fn headless(
     st: session::Started,
 ) -> Result<Value, String> {
     let mut dec = Decoder::open(&decoder_config(s))?;
-    let keep = args.snapshot.is_some();
+    let keep = args.snapshot.is_some() || args.window_snapshot.is_some();
     let t0 = Instant::now();
     let mut c = Counters::default();
     if args.play_audio {
         let volume = if s.audio_muted { 0 } else { s.audio_volume };
         c.playback = Some(audio::Playback::open(volume)?);
     }
-    let step =
-        |c: &mut Counters, dec: &mut Decoder, wait: Duration| -> Result<Option<Instant>, String> {
-            match st.from.recv_timeout(wait) {
-                Ok(FromSession::Frame(au, at)) => {
-                    match dec.decode(&au, |p| {
-                        c.size = (p.width, p.height);
-                        if keep {
-                            let (w, h, cw) = (p.width, p.height, p.width.div_ceil(2));
-                            let ch = h.div_ceil(2);
-                            let copy = |src: &[u8], stride: usize, w: usize, h: usize| {
-                                let mut d = vec![0u8; w * h];
-                                for r in 0..h {
-                                    d[r * w..(r + 1) * w]
-                                        .copy_from_slice(&src[r * stride..r * stride + w]);
-                                }
-                                d
-                            };
-                            c.last = Some((
-                                copy(p.y, p.y_stride, w, h),
-                                copy(p.u, p.u_stride, cw, ch),
-                                copy(p.v, p.v_stride, cw, ch),
-                                w,
-                                h,
-                            ));
-                        }
-                    }) {
-                        Ok(true) => {
-                            c.decoded += 1;
-                            c.since_resume += 1;
-                            Ok(Some(at))
-                        }
-                        Ok(false) => Ok(None),
-                        Err(e) => {
-                            c.errors += 1;
-                            c.last_err = Some(e);
-                            let _ = st.to.send(ToSession::Keyframe);
-                            Ok(None)
-                        }
+    let step = |c: &mut Counters,
+                dec: &mut Decoder,
+                wait: Duration|
+     -> Result<Option<Instant>, String> {
+        match st.from.recv_timeout(wait) {
+            Ok(FromSession::Frame(au, at)) => {
+                match dec.decode(&au, |p| {
+                    c.size = (p.width, p.height);
+                    if keep {
+                        let (w, h, cw) = (p.width, p.height, p.width.div_ceil(2));
+                        let ch = h.div_ceil(2);
+                        let copy = |src: &[u8], stride: usize, w: usize, h: usize| {
+                            let mut d = vec![0u8; w * h];
+                            for r in 0..h {
+                                d[r * w..(r + 1) * w]
+                                    .copy_from_slice(&src[r * stride..r * stride + w]);
+                            }
+                            d
+                        };
+                        c.last = Some((
+                            copy(p.y, p.y_stride, w, h),
+                            copy(p.u, p.u_stride, cw, ch),
+                            copy(p.v, p.v_stride, cw, ch),
+                            w,
+                            h,
+                        ));
                     }
-                }
-                Ok(FromSession::Connected) => {
-                    c.connected_ms
-                        .get_or_insert(t0.elapsed().as_millis() as u64);
-                    Ok(None)
-                }
-                Ok(FromSession::Closed(r)) => Err(r),
-                Ok(FromSession::Ctl(v)) if v["t"] == "reconnecting" || v["t"] == "resumed" => {
-                    let ms = t0.elapsed().as_millis() as u64;
-                    c.microphone = None;
-                    if v["t"] == "resumed" {
-                        c.resumes += 1;
-                        c.since_resume = 0;
-                        // a new decoder state: start from the next keyframe
+                }) {
+                    Ok(true) => {
+                        c.decoded += 1;
+                        c.since_resume += 1;
+                        Ok(Some(at))
+                    }
+                    Ok(false) => Ok(None),
+                    Err(e) => {
+                        c.errors += 1;
+                        c.last_err = Some(e);
                         let _ = st.to.send(ToSession::Keyframe);
+                        Ok(None)
                     }
-                    eprintln!(
-                        "HXC {} {} at_ms={ms} frames={}",
-                        v["t"].as_str().unwrap_or(""),
-                        v,
-                        c.decoded
-                    );
-                    let mut e = v.clone();
-                    e["at_ms"] = json!(ms);
-                    e["frames_before"] = json!(c.decoded);
-                    c.events.push(e);
-                    Ok(None)
                 }
-                Ok(FromSession::Ctl(v)) if v["t"] == "usb-error" && args.usb_device.is_some() => {
-                    Err(v["message"]
-                        .as_str()
-                        .unwrap_or("USB redirection failed")
-                        .into())
-                }
-                Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
-                    if v["microphone"] == true && args.microphone {
-                        if c.microphone.is_none() {
-                            c.microphone = Some(audio::microphone(st.mic.clone())?);
-                        }
-                    } else {
-                        c.microphone = None;
-                    }
-                    c.hello = Some(v);
-                    Ok(None)
-                }
-                Ok(FromSession::Ctl(v)) if v["t"] == "guest_layout" => {
-                    c.layouts.push(v);
-                    Ok(None)
-                }
-                Ok(FromSession::Clip(v)) => {
-                    if let Some(t) = v["text"].as_str().filter(|_| v["t"] == "text") {
-                        c.clips.push(t.to_string());
-                    }
-                    Ok(None)
-                }
-                Ok(FromSession::Audio(packet, at)) => {
-                    if at.elapsed() < Duration::from_millis(100) {
-                        if let Some(playback) = &mut c.playback {
-                            playback.packet(&packet);
-                        }
-                    }
-                    Ok(None)
-                }
-                Ok(FromSession::File(e @ FileEvent::Print { .. })) => {
-                    c.prints.push(e);
-                    Ok(None)
-                }
-                Ok(FromSession::File(e)) => {
-                    c.file_events.push_back(e);
-                    Ok(None)
-                }
-                Ok(_) => Ok(None),
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
-                Err(_) => Err("session ended".into()),
             }
-        };
+            Ok(FromSession::Connected) => {
+                c.connected_ms
+                    .get_or_insert(t0.elapsed().as_millis() as u64);
+                Ok(None)
+            }
+            Ok(FromSession::Closed(r)) => Err(r),
+            Ok(FromSession::Ctl(v)) if v["t"] == "reconnecting" || v["t"] == "resumed" => {
+                let ms = t0.elapsed().as_millis() as u64;
+                c.microphone = None;
+                if v["t"] == "resumed" {
+                    c.resumes += 1;
+                    c.since_resume = 0;
+                    // a new decoder state: start from the next keyframe
+                    let _ = st.to.send(ToSession::Keyframe);
+                }
+                eprintln!(
+                    "HXC {} {} at_ms={ms} frames={}",
+                    v["t"].as_str().unwrap_or(""),
+                    v,
+                    c.decoded
+                );
+                let mut e = v.clone();
+                e["at_ms"] = json!(ms);
+                e["frames_before"] = json!(c.decoded);
+                c.events.push(e);
+                Ok(None)
+            }
+            Ok(FromSession::Ctl(v)) if v["t"] == "usb-error" && args.usb_device.is_some() => Err(v
+                ["message"]
+                .as_str()
+                .unwrap_or("USB redirection failed")
+                .into()),
+            Ok(FromSession::Ctl(v)) if v["t"] == "hello" => {
+                if v["microphone"] == true && args.microphone {
+                    if c.microphone.is_none() {
+                        c.microphone = Some(audio::microphone(st.mic.clone())?);
+                    }
+                } else {
+                    c.microphone = None;
+                }
+                c.hello = Some(v);
+                Ok(None)
+            }
+            Ok(FromSession::Ctl(v)) if v["t"] == "guest_layout" => {
+                c.layouts.push(v);
+                Ok(None)
+            }
+            Ok(FromSession::Ctl(v)) if v["t"] == "ask" => {
+                // the node's question: answered as `--ask-answer` says ("allow,deny" = first yes, then no, the last one repeats);
+                // "none" lets it time out, as a viewer that is closed would
+                let n = c.asks.len();
+                c.asks.push(json!({"id": v["id"], "dir": v["dir"], "kind": v["kind"], "summary": v["summary"], "preview": v["preview"]}));
+                let plan: Vec<&str> = args.ask_answer.split(',').collect();
+                let how = plan.get(n).or(plan.last()).copied().unwrap_or("none");
+                if matches!(how, "allow" | "deny") {
+                    if let Some(id) = v["id"].as_str() {
+                        let r = rt.block_on(ask::answer(api, &s.vm, id, how == "allow"));
+                        c.ask_results.push(match r {
+                            ask::Answer::Sent(r) => format!("{how}:{r}"),
+                            ask::Answer::OnlyOwner => format!("{how}:403"),
+                            ask::Answer::Failed(e) => format!("{how}:failed {e}"),
+                        });
+                    }
+                }
+                Ok(None)
+            }
+            Ok(FromSession::Clip(v)) => {
+                if let Some(t) = v["text"].as_str().filter(|_| v["t"] == "text") {
+                    c.clips.push(t.to_string());
+                }
+                Ok(None)
+            }
+            Ok(FromSession::Audio(packet, at)) => {
+                if at.elapsed() < Duration::from_millis(100) {
+                    if let Some(playback) = &mut c.playback {
+                        playback.packet(&packet);
+                    }
+                }
+                Ok(None)
+            }
+            Ok(FromSession::File(e @ FileEvent::Print { .. })) => {
+                c.prints.push(e);
+                Ok(None)
+            }
+            Ok(FromSession::File(e)) => {
+                c.file_events.push_back(e);
+                Ok(None)
+            }
+            Ok(_) => Ok(None),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => Ok(None),
+            Err(_) => Err("session ended".into()),
+        }
+    };
     let _ = st.to.send(ToSession::Ctl(
         json!({"t": "display", "refresh_hz": if s.refresh_hz > 0 { s.refresh_hz } else { 60 }}),
     ));
@@ -412,6 +439,41 @@ fn headless(
     if let (Some(path), Some((y, u, v, w, h))) = (&args.snapshot, &c.last) {
         std::fs::write(path, ppm(y, u, v, *w, *h)).map_err(|e| format!("{path}: {e}"))?;
     }
+    if let Some(path) = &args.window_snapshot {
+        let (w, h) = args
+            .window_size
+            .split_once('x')
+            .and_then(|(w, h)| Some((w.parse::<usize>().ok()?, h.parse::<usize>().ok()?)))
+            .filter(|(w, h)| (1..=8192).contains(w) && (1..=8192).contains(h))
+            .ok_or("--window-size wants WIDTHxHEIGHT")?;
+        let mut buf = vec![0u32; w * h];
+        let pic = c.last.as_ref().map(|(y, u, v, pw, ph)| compose::Pic {
+            y,
+            u,
+            v,
+            w: *pw,
+            h: *ph,
+        });
+        compose::compose(
+            &mut buf,
+            w,
+            h,
+            1,
+            &st.frame,
+            pic.as_ref(),
+            &quality::Quality::default(),
+            0,
+            None,
+            &cursor::Cursor::default(),
+            (0, 0),
+            &mut |_, _| {},
+        );
+        let mut out = format!("P6\n{w} {h}\n255\n").into_bytes();
+        for p in buf {
+            out.extend_from_slice(&[(p >> 16) as u8, (p >> 8) as u8, p as u8]);
+        }
+        std::fs::write(path, out).map_err(|e| format!("{path}: {e}"))?;
+    }
     let _ = st.to.send(ToSession::Bye);
     // the session ends on its own; give the bye a moment
     rt.block_on(async { tokio::time::sleep(Duration::from_millis(300)).await });
@@ -440,6 +502,16 @@ fn headless(
         "files": files,
         "sync": sync,
         "microphone_allowed": c.hello.as_ref().is_some_and(|h| h["microphone"] == true),
+        "frame": {
+            "line": st.frame.line(),
+            "hides_picture": st.frame.hides_picture(),
+            "draws": st.frame.draws(),
+            "view": st.frame.to_json(),
+        },
+        "asks": c.asks,
+        // every text the guest delivered during the whole run (a text that arrived twice shows twice)
+        "clips": c.clips,
+        "ask_results": c.ask_results,
     }))
 }
 
@@ -498,8 +570,13 @@ fn headless_sync(
     }
     if let Some(t) = &args.clip_send {
         let _ = st.to.send(ToSession::Clip(t.clone()));
-        // let it travel; a guest that echoes nothing is fine
-        let end = Instant::now() + Duration::from_millis(1500);
+        // let it travel (a question may come first: --ask-answer); a guest that echoes nothing is fine
+        let end = Instant::now()
+            + Duration::from_millis(if args.ask_answer == "none" {
+                1500
+            } else {
+                4000
+            });
         while Instant::now() < end {
             pump(c, dec, 50)?;
         }
@@ -742,6 +819,8 @@ enum UserEvent {
     Session(FromSession),
     LoggedIn(LoggedIn),
     Started(Box<Result<(session::Started, Settings), String>>),
+    /// The node's answer to the user's click on a question.
+    AskAnswered(ask::Answer),
     /// A `horcrux-console://` link the system handed to the running app
     /// (macOS sends clicked links as an Apple Event, see `macos_link`).
     #[cfg(target_os = "macos")]
@@ -827,6 +906,15 @@ struct App {
     clip_ok: bool,
     sysclip: Option<Box<dyn clipboard::Clip>>,
     clip_polled: Instant,
+    /// The frame and label of this VM, from the node's record (see horcrux_console_client::frame), and where things were laid out.
+    frame: Frame,
+    /// An empty cursor, for the moments the guest's own is not drawn (the client's windows are open).
+    no_cursor: cursor::Cursor,
+    geom: horcrux_console_client::frame::Geometry,
+    quality_y: i32,
+    /// The node's open questions and where their box and buttons are drawn.
+    asks: AskQueue,
+    ask_ui: Option<(ui::Rect, askui::Hit)>,
 }
 
 /// How often the local clipboard is looked at while a session is open.
@@ -897,6 +985,13 @@ impl App {
     }
 
     fn send(&self, m: ToSession) {
+        // a picture that is hidden (record missing or wrong) gets nothing that acts on it
+        if self.mode == Mode::Console
+            && self.frame.hides_picture()
+            && !compose::allowed_when_hidden(&m)
+        {
+            return;
+        }
         if let Some(to) = &self.to {
             let _ = to.send(m);
         }
@@ -921,6 +1016,16 @@ impl App {
         }
         self.update_cursor_visibility();
         self.title();
+    }
+
+    /// The pointer is inside the rectangle the guest's picture may use (not on the bar, a strip, a box).
+    fn in_picture_rect(&self) -> bool {
+        let g = &self.geom;
+        !g.hidden
+            && self.cursor.0 >= f64::from(g.picture.x)
+            && self.cursor.0 < f64::from(g.picture.x + g.picture.w)
+            && self.cursor.1 >= f64::from(g.picture.y)
+            && self.cursor.1 < f64::from(g.picture.y + g.picture.h)
     }
 
     fn on_picture(&self) -> bool {
@@ -992,8 +1097,13 @@ impl App {
         } else {
             format!(" - {}", self.notice)
         };
+        // the node's label in the title too: what the task bar shows when the window is not in front
+        let label = match self.frame.line() {
+            l if l.is_empty() => String::new(),
+            l => format!("[{l}] "),
+        };
         w.set_title(&format!(
-            "{rec}{} - Horcrux Console{cap}{files}{usb}{mic} {}{note}",
+            "{label}{rec}{} - Horcrux Console{cap}{files}{usb}{mic} {}{note}",
             self.s.vm, self.status
         ));
     }
@@ -1078,55 +1188,80 @@ impl App {
             let _ = buf.present();
             return;
         }
-        let (y, u, v, pw, ph) = (
-            &self.pic.0,
-            &self.pic.1,
-            &self.pic.2,
-            self.pic.3,
-            self.pic.4,
-        );
         self.quality_height = self.quality.height(scale).min(dh.get() as i32 / 2);
-        let bar = self.quality_height as usize;
-        let width = dw.get() as usize;
-        if pw == 0 {
-            buf.fill(0);
-            self.shown = yuv::Rect::default();
-        } else {
-            self.shown = yuv::i420_to_xrgb(
-                y,
-                pw,
-                u,
-                pw.div_ceil(2),
-                v,
-                pw.div_ceil(2),
-                pw,
-                ph,
-                &mut buf[width * bar..],
-                width,
-                dh.get() as usize - bar,
-            );
-            self.shown.y += bar;
-        }
         let (cw, chh) = (dw.get() as i32, dh.get() as i32);
-        let mut canvas = ui::Canvas {
-            px: &mut buf,
-            w: cw,
-            h: chh,
+        let pic = (self.pic.3 > 0).then(|| compose::Pic {
+            y: &self.pic.0,
+            u: &self.pic.1,
+            v: &self.pic.2,
+            w: self.pic.3,
+            h: self.pic.4,
+        });
+        let who = {
+            let (text, _, name) = self.frame.parts();
+            format!("{text} ({name})")
         };
-        self.quality.draw(&mut canvas, scale, self.quality_height);
-        if self.usb.open {
-            self.usb.draw(&mut canvas, scale);
-        } else if self.files.open {
-            self.files.resize(cw, chh, scale);
-            self.files.draw(&mut canvas);
-        } else {
-            if let Some((t, err)) = toast {
-                filesui::draw_toast(&mut canvas, scale, &t, err);
-            }
-            self.guest_cursor.draw(&mut canvas, self.shown, guest_size);
-        }
+        let question = self.asks.front().map(|a| compose::Question {
+            ask: a,
+            who: &who,
+            more: self.asks.len() - 1,
+        });
+        let (usb, files) = (&mut self.usb, &mut self.files);
+        let (usb_open, files_open) = (usb.open, files.open);
+        let out = compose::compose(
+            &mut buf,
+            dw.get() as usize,
+            dh.get() as usize,
+            scale,
+            &self.frame,
+            pic.as_ref(),
+            &self.quality,
+            self.quality_height,
+            question.as_ref(),
+            // the guest's cursor is drawn by `compose` inside the picture rectangle, and not under the client's own windows
+            if usb_open || files_open {
+                &self.no_cursor
+            } else {
+                &self.guest_cursor
+            },
+            guest_size,
+            &mut |canvas, _| {
+                if usb.open {
+                    usb.draw(canvas, scale);
+                } else if files.open {
+                    files.resize(cw, chh, scale);
+                    files.draw(canvas);
+                } else if let Some((t, err)) = &toast {
+                    filesui::draw_toast(canvas, scale, t, *err);
+                }
+            },
+        );
+        self.shown = out.shown;
+        self.geom = out.geometry;
+        self.quality_y = out.quality.0;
+        self.ask_ui = out.ask;
         let _ = buf.present();
         self.update_cursor_visibility();
+    }
+
+    /// The user's answer to the first open question: sent to the node, which delivers (or not) and checks that this user may answer.
+    fn answer_ask(&mut self, allow: bool) {
+        let Some(a) = self.asks.take_front() else {
+            return;
+        };
+        if let Some(api) = self.api.clone() {
+            let (vm, proxy) = (self.s.vm.clone(), self.proxy.clone());
+            self.rt.spawn(async move {
+                let r = ask::answer(&api, &vm, &a.id, allow).await;
+                let _ = proxy.send_event(UserEvent::AskAnswered(r));
+            });
+        } else {
+            self.say(
+                "The answer could not be sent: no connection to the node (no).".into(),
+                true,
+            );
+        }
+        self.present();
     }
 
     fn say(&mut self, text: String, error: bool) {
@@ -1310,11 +1445,13 @@ impl App {
         };
         tracing::info!("decoder: {}", dec.describe());
         self.s = s;
+        let frame = st.frame.clone();
+        tracing::info!("frame: {}", frame.line());
         self.mic_sender = Some(st.mic);
         self.mic_allowed = false;
         forward(st.from, self.proxy.clone());
         if let Ok(mut g) = self.pads.lock() {
-            *g = Some(st.to.clone());
+            *g = (!frame.hides_picture()).then(|| st.to.clone());
         }
         self.to = Some(st.to);
         self.dec = Some(dec);
@@ -1329,6 +1466,9 @@ impl App {
         self.down.clear();
         self.drops.clear();
         self.notice.clear();
+        self.frame = frame;
+        self.asks.clear();
+        self.ask_ui = None;
         self.status = "connecting".into();
         self.send_display();
         self.start_gamepads();
@@ -1396,6 +1536,9 @@ impl App {
             *g = None;
         }
         self.to = None;
+        self.frame = Frame::None;
+        self.asks.clear();
+        self.ask_ui = None;
         self.dec = None;
         self.playback = None;
         self.mic_stream = None;
@@ -1686,6 +1829,18 @@ impl ApplicationHandler<UserEvent> for App {
                 self.present();
                 return;
             }
+            UserEvent::AskAnswered(a) => {
+                match a {
+                    ask::Answer::Sent(_) => {}
+                    ask::Answer::OnlyOwner => self.say(ask::ONLY_OWNER.into(), true),
+                    ask::Answer::Failed(e) => self.say(
+                        format!("The answer was not delivered ({e}); it stays a no."),
+                        true,
+                    ),
+                }
+                self.present();
+                return;
+            }
             UserEvent::Started(r) => {
                 self.form.busy = false;
                 match *r {
@@ -1804,6 +1959,11 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     self.title();
                     self.present();
+                } else if v["t"] == "ask" {
+                    // from the node only (the guest has no way onto this channel)
+                    if self.asks.push(&v, Instant::now()) {
+                        self.present();
+                    }
                 } else if v["t"] == "guest_layout" {
                     if let Some(m) = v["monitors"].get(0) {
                         if let (Some(w), Some(h)) = (m["width"].as_u64(), m["height"].as_u64()) {
@@ -2052,6 +2212,27 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::KeyboardInput { event, .. } => {
+                // The node's question has the keyboard: Enter and Escape say no, only the chord Ctrl+Shift+Y says yes (a click on
+                // Allow does too). Nothing else reaches the guest, so typing in the guest when a question appears cannot answer it.
+                if !self.asks.is_empty() {
+                    if let PhysicalKey::Code(k) = event.physical_key {
+                        let code = w3c_code(k);
+                        if event.state == ElementState::Pressed && !event.repeat {
+                            if matches!(k, KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter)
+                            {
+                                self.answer_ask(false);
+                            } else if k == KeyCode::KeyY
+                                && self.mods.control_key()
+                                && self.mods.shift_key()
+                            {
+                                self.answer_ask(true);
+                            }
+                        } else if event.state == ElementState::Released && self.down.remove(&code) {
+                            self.send(ToSession::Key(code, false));
+                        }
+                    }
+                    return;
+                }
                 if self.files_chord(&event) && event.state == ElementState::Pressed {
                     if !event.repeat {
                         self.set_files_open(true);
@@ -2091,10 +2272,7 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor = (position.x, position.y);
                 self.pointer_inside = true;
-                if !self.captured
-                    && self.guest_input
-                    && self.cursor.1 >= f64::from(self.quality_height)
-                {
+                if !self.captured && self.guest_input && self.in_picture_rect() {
                     if let Some((x, y)) = self.guest_xy(position.x, position.y) {
                         self.send(ToSession::Motion(1, x, y));
                         self.guest_cursor.move_to(x, y);
@@ -2123,7 +2301,27 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                if !self.captured && self.cursor.1 < f64::from(self.quality_height) {
+                // the node's question: only a click on one of its buttons answers it
+                if button == MouseButton::Left {
+                    if let Some((region, hit)) = self.ask_ui {
+                        match hit.click(region, self.cursor.0 as i32, self.cursor.1 as i32) {
+                            askui::Click::Allow => {
+                                self.answer_ask(true);
+                                return;
+                            }
+                            askui::Click::Deny => {
+                                self.answer_ask(false);
+                                return;
+                            }
+                            askui::Click::Box => return,
+                            askui::Click::Outside => {}
+                        }
+                    }
+                }
+                let over_quality = self.quality_height > 0
+                    && self.cursor.1 >= f64::from(self.quality_y)
+                    && self.cursor.1 < f64::from(self.quality_y + self.quality_height);
+                if !self.captured && over_quality {
                     if let Some(w) = &self.window {
                         if matches!(button, MouseButton::Left | MouseButton::Right)
                             && self.quality.click(
@@ -2138,11 +2336,16 @@ impl ApplicationHandler<UserEvent> for App {
                     }
                     return;
                 }
-                let want_capture = match self.s.relative_mouse.as_str() {
-                    "on" => true,
-                    "auto" => self.relative_ok,
-                    _ => false,
-                };
+                // the label bar, the frame strips and the question box are never the guest's
+                if !self.captured && !self.in_picture_rect() {
+                    return;
+                }
+                let want_capture = !self.frame.hides_picture()
+                    && match self.s.relative_mouse.as_str() {
+                        "on" => true,
+                        "auto" => self.relative_ok,
+                        _ => false,
+                    };
                 if state == ElementState::Pressed && !self.captured && want_capture {
                     self.set_capture(true);
                 }
@@ -2150,7 +2353,7 @@ impl ApplicationHandler<UserEvent> for App {
                 self.send(ToSession::Button(b, true));
             }
             WindowEvent::MouseWheel { delta, .. } => {
-                if !self.captured && self.cursor.1 < f64::from(self.quality_height) {
+                if !self.captured && !self.in_picture_rect() {
                     return;
                 }
                 let (dx, dy) = match delta {
@@ -2185,6 +2388,13 @@ impl ApplicationHandler<UserEvent> for App {
             } else {
                 wake = Some(wake.map_or(end, |w| w.min(end)));
             }
+        }
+        if self.asks.expire(Instant::now()) {
+            self.present();
+        }
+        if let Some(a) = self.asks.front() {
+            let end = a.at + ask::TTL;
+            wake = Some(wake.map_or(end, |w| w.min(end)));
         }
         match wake {
             Some(at) => el.set_control_flow(ControlFlow::WaitUntil(at)),
@@ -2460,21 +2670,29 @@ fn real_main(args: Args) -> Result<(), String> {
         clip_ok: false,
         sysclip: None,
         clip_polled: Instant::now(),
+        frame: Frame::None,
+        no_cursor: cursor::Cursor::default(),
+        geom: horcrux_console_client::frame::geometry(&Frame::None, 0, 0, 1, 0),
+        quality_y: 0,
+        asks: AskQueue::default(),
+        ask_ui: None,
     };
     if let Some(pw) = direct_pw {
         s.validate()?;
         let t = net::tls(&s.client())?;
-        let (_api, st) = rt.block_on(async {
+        let (api, st) = rt.block_on(async {
             let api = net::Api::login(&s.client(), &t, &pw).await?;
             let st = session::start(&s.client(), &api).await?;
             Ok::<_, String>((api, st))
         })?;
+        app.api = Some(Arc::new(api));
+        app.frame = st.frame.clone();
         drop(pw);
         let dec = Decoder::open(&decoder_config(&s))?;
         tracing::info!("decoder: {}", dec.describe());
         forward(st.from, el.create_proxy());
         if let Ok(mut g) = app.pads.lock() {
-            *g = Some(st.to.clone());
+            *g = (!app.frame.hides_picture()).then(|| st.to.clone());
         }
         app.to = Some(st.to);
         app.dec = Some(dec);

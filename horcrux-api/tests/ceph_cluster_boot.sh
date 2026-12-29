@@ -70,6 +70,10 @@ for i in $(seq 60); do ceph mgr stat 2>/dev/null | grep -q '"available": true' &
 ceph osd pool create hxpool 8 >/dev/null
 # every PG clean, not just one (a partial "1 active+clean" used to end this wait early)
 for i in $(seq 90); do ceph pg stat | grep -E 'active\+clean' | grep -vqE 'creating|peering|activating|unknown' && break; sleep 1; done
-ceph pg stat
+# One answer is not enough: while the mgr (re)starts its modules a command fails with "EPERM: problem getting command
+# descriptions from mon" although the cluster is clean a second later (run 66069, twice, on loaded hosts). Ask again for a
+# while; a cluster that never answers still fails here with the daemon logs.
+retry() { local i; for i in $(seq 60); do "$@" && return 0; sleep 1; done; echo "gave up after 60 tries: $*"; return 1; }
+retry ceph pg stat
 for i in $(seq 60); do ceph df --format json | grep -q max_avail && break; sleep 1; done
-rbd pool init hxpool
+retry rbd pool init hxpool

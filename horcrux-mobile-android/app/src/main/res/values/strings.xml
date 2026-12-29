@@ -141,4 +141,8 @@
     <string name="session_connecting">Connecting</string>
     <string name="session_end_title">End the console session for %1$s?</string>
     <string name="session_end">End session</string>
+    <string name="picture_hidden">The picture is hidden: this app cannot tell what this VM is. Nothing is sent to it.</string>
+    <string name="ask_allow">Allow once</string>
+    <string name="ask_deny">Deny</string>
+    <string name="ask_ok">OK</string>
 </resources>

@@ -44,6 +44,31 @@ pub enum AuthMethod {
     Cookie,
     ApiKey,
     ClusterNode,
+    /// Root on this host, through the manager's local admin socket (peer uid
+    /// 0, socket mode 0600). Set only by the socket's own layer, never from a
+    /// request header, so no HTTPS credential can produce it.
+    LocalRoot,
+}
+
+/// Account name recorded in audit and access logs for a call that came in
+/// through the local admin socket.
+pub const LOCAL_ROOT_USERNAME: &str = "root@local-socket";
+/// User id of that identity (no database row; the RBAC layer gives it the
+/// Administrator role on `/`).
+pub const LOCAL_ROOT_USER_ID: &str = "local-root";
+
+impl AuthUser {
+    /// The identity of root on this host over the local admin socket.
+    pub fn local_root() -> Self {
+        Self {
+            user_id: LOCAL_ROOT_USER_ID.to_string(),
+            username: LOCAL_ROOT_USERNAME.to_string(),
+            role: "admin".to_string(),
+            scope: None,
+            session_id: None,
+            method: AuthMethod::LocalRoot,
+        }
+    }
 }
 
 /// Extracted user information from authentication

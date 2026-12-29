@@ -19,6 +19,7 @@ on:
       - 'crates/horcrux-console-client/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-api/tests/hx_console_android_e2e.*'
+      - 'horcrux-api/tests/hx_console_android_frames_*'
       - 'horcrux-api/tests/hx_console_android_mask_e2e.*'
       - 'crates/horcrux-guest-tools/**'
       - 'ci/linux-test-image.py'
@@ -150,6 +151,14 @@ jobs:
             horcrux-mobile-android/app/build/outputs/apk/release/app-release.apk 2>&1 | tee /tmp/hxa-e2e.log
           grep -E '^(LATENCY|RESULTS)' /tmp/hxa-e2e.log || true
 
+      - name: "Occlumency frames on the app: the frame and label of a real domain, NO DOMAIN LABEL, the node's questions, a wrong record hides the picture"
+        run: |
+          set -o pipefail
+          export ANDROID_HOME=$HOME/android-sdk
+          HXA_FRAMES=1 HXA_OUT=/tmp/hxa-frames bash horcrux-api/tests/hx_console_android_e2e.sh target/debug/horcrux-api \
+            horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk 2>&1 | tee /tmp/hxa-frames.log
+          grep -E '^PROOF' /tmp/hxa-frames.log || true
+
       - name: Evidence (APK, screenshots, logs)
         if: always()
         uses: actions/upload-artifact@v3
@@ -163,6 +172,8 @@ jobs:
             horcrux-mobile-android/app/build/reports/
             /tmp/hxa-e2e/
             /tmp/hxa-mask/
+            /tmp/hxa-frames/
+            /tmp/hxa-frames.log
             /tmp/hxa-e2e.log
       - name: Job stall guard report
         if: always()
