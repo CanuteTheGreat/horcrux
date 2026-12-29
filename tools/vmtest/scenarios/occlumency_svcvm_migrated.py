@@ -181,7 +181,7 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
         # 2. not enabled, not running; starting it on a host with no svcvm.toml does nothing
         if init == "openrc":
             rc1, st = n.execute("rc-service horcrux-svcvm status; true", 30)
-            rc2, lv = n.execute("rc-update show -v | grep -c horcrux-svcvm; true", 30)
+            rc2, lv = n.execute("rc-update show -v | grep horcrux-svcvm | sed 's/^[^|]*|//' | tr -d ' [:space:]' | wc -c; true", 30)  # `show -v` lists EVERY script; the part after the bar names its runlevels: empty = in none
             m.check("service-not-running-not-in-any-runlevel", "stopped" in st and lv.strip().splitlines()[-1] == "0", f"{st.strip()} | runlevels={lv.strip()}")
         else:
             rc1, en = n.execute("systemctl is-enabled horcrux-svcvm; true", 30)
