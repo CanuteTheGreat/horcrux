@@ -40,6 +40,7 @@ class BootSyncSpace(unittest.TestCase):
     def test_package_copy_identical(self):
         self.assertEqual(SCRIPT.read_text(), PKG.read_text())
 
+    @unittest.skipUnless(shutil.which("rsync"), "needs rsync (the Patronus lint container has none; Horcrux CI runs this)")
     # What test_full_copy_repair NEEDS, said out loud: root, a loop device that really attaches, rsync, mkfs.ext4 and mount.
     # Without root or loop devices it is skipped (an unprivileged CI container on the rw-man hosts has /dev/loop-control but no usable
     # /dev/loopN); HX_REQUIRE_FULL_COPY=1 (the privileged sibling step of iso-guard.yml) turns that skip into a failure, so at least one
