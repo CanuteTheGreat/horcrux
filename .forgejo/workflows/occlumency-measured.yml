@@ -52,7 +52,7 @@ jobs:
         run: |
           # the test installs swtpm and tpm2-tools itself and fakes only zfs (tools/measured/fake-zfs.sh)
           sudo mkdir -p /hm-in && sudo cp target/release/horcrux-measured /hm-in/horcrux-measured
-          sudo mkdir -p /t && sudo cp tools/measured/*.sh gentoo/sys-apps/horcrux-measured/files/unlock-wrapper /t/
+          sudo mkdir -p /t && sudo cp tools/measured/*.sh tools/measured/mklog.py gentoo/sys-apps/horcrux-measured/files/unlock-wrapper /t/
           sed 's#^HM=/hm;#HM=/hm-in/horcrux-measured;#' tools/measured/test-swtpm.sh | sudo tee /t/test-swtpm.sh >/dev/null
           sudo bash /t/test-swtpm.sh 2>&1 | tee /tmp/swtpm.log
           grep -q '^failures: 0' /tmp/swtpm.log
