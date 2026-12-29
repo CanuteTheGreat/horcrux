@@ -133,6 +133,8 @@ Nobody touches the machine after the move starts, except the owner's own confirm
 | DHCP dies in the middle of the move | 201.8 s | not run | back by itself once the network VM cannot get an address |
 | power cut (QEMU killed) in the middle of the real move | 45.2 s | 30.1 s | the next boot gives the card back |
 | owner does not confirm (60 s window) | 40.4 s | 117.6 s | back at the deadline |
+| confirmed, then a reboot | 73.2 s | not run | the move is still there, the owner gets in through the network VM again |
+| confirmed, then the boot menu entry "handover off" | 98.1 s | not run | the card is back on the host, state `reverted` |
 
 Things the lab found and that are fixed in this version: giving the card back while the network VM still held it hung (the network VM is
 stopped first now); a state change right before a power cut was lost on ZFS (the state file and its directory are synced now); the check
@@ -141,6 +143,6 @@ inside the boot job hung the boot (they are restarted without waiting now); the 
 with that reason; the package now needs `util-linux[caps]`); a bare `: >` does not clear a sysfs `driver_override` (the card stayed driverless).
 
 **Not tested:** a real card (an emulated one resets cleanly; real cards may not), real switches and VLAN trunks, AMD IOMMU, DNS through
-the new path after the move (it is rehearsed before, the path check afterwards pings the gateway), systemd cases other than the two above,
+the new path after the move (it is rehearsed before, the path check afterwards pings the gateway), systemd cases other than the two above (the systemd power-cut run was made before the give-back also restarted dhcpcd),
 and the boot menu entry on a machine with another boot loader than the packaged GRUB set-up. `horcrux-be` has to be updated (new revision)
 for the menu entry to exist on an installed machine.
