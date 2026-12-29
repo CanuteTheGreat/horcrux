@@ -71,7 +71,8 @@ def runs_on(text):
                 vals = key_values(text, mk.group(1))
                 labels = vals or ["?" + ex]
             else:
-                labels = re.findall(r"'([^']+)'", ex) or ["?" + ex]
+                # a quoted string compared with == / != (github.event_name == 'schedule') is a test, not a label; the others are the choices
+                labels = [m.group(2) for m in re.finditer(r"(==|!=)?\s*'([^']+)'", ex) if not m.group(1)] or ["?" + ex]
         else:
             labels = items(v)
         out.append((i + 1, labels))
