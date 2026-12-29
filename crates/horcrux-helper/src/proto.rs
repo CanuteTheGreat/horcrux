@@ -532,6 +532,35 @@ pub enum LvmWhat {
     Chain { vg: VgName, lv: LvName },
 }
 
+/// What a BtrFS subvolume's compression property may be set to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BtrfsCompress {
+    Zlib,
+    Lzo,
+    Zstd,
+    None,
+}
+
+impl BtrfsCompress {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BtrfsCompress::Zlib => "zlib",
+            BtrfsCompress::Lzo => "lzo",
+            BtrfsCompress::Zstd => "zstd",
+            BtrfsCompress::None => "none",
+        }
+    }
+}
+
+/// A read-only BtrFS question; the answer is the tool's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "q", deny_unknown_fields)]
+pub enum BtrfsWhat {
+    Snapshots { path: AbsPath },
+    Usage { path: AbsPath },
+}
+
 /// Disk image formats the helper creates and resizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -1293,6 +1322,29 @@ pub enum Op {
     ImageMeasure {
         size_bytes: u64,
     },
+    /// A new BtrFS subvolume (below a write root; recorded as the helper's own).
+    BtrfsSubvolCreate {
+        path: AbsPath,
+    },
+    /// Delete a subvolume the helper made (never one a running VM holds).
+    BtrfsSubvolDelete {
+        path: AbsPath,
+    },
+    BtrfsSnapshot {
+        source: AbsPath,
+        dest: AbsPath,
+        readonly: bool,
+    },
+    BtrfsQuery {
+        what: BtrfsWhat,
+    },
+    BtrfsSetCompression {
+        path: AbsPath,
+        algo: BtrfsCompress,
+    },
+    BtrfsDefrag {
+        path: AbsPath,
+    },
     /// A qcow2 internal snapshot of an image: take it, or go back to it.
     ImageSnapshot {
         path: AbsPath,
@@ -1363,6 +1415,12 @@ impl Op {
             Op::LvCopy { .. } => "lv_copy",
             Op::LvmQuery { .. } => "lvm_query",
             Op::ImageMeasure { .. } => "image_measure",
+            Op::BtrfsSubvolCreate { .. } => "btrfs_subvol_create",
+            Op::BtrfsSubvolDelete { .. } => "btrfs_subvol_delete",
+            Op::BtrfsSnapshot { .. } => "btrfs_snapshot",
+            Op::BtrfsQuery { .. } => "btrfs_query",
+            Op::BtrfsSetCompression { .. } => "btrfs_set_compression",
+            Op::BtrfsDefrag { .. } => "btrfs_defrag",
         }
     }
     /// The thing this operation changes, for serialising operations on one object (a VM, or a ZFS dataset).
@@ -1379,8 +1437,13 @@ impl Op {
             Op::ImageCreate { path, .. }
             | Op::ImageResize { path, .. }
             | Op::ImageSnapshot { path, .. }
+            | Op::BtrfsSubvolCreate { path }
+            | Op::BtrfsSubvolDelete { path }
+            | Op::BtrfsSetCompression { path, .. }
+            | Op::BtrfsDefrag { path }
             | Op::ImageDelete { path }
             | Op::CloudInitIso { path, .. } => Some(format!("image:{}", path.as_str())),
+            Op::BtrfsSnapshot { dest, .. } => Some(format!("image:{}", dest.as_str())),
             Op::ImageConvert { dst, .. } | Op::ImageCopy { dst, .. } => {
                 Some(format!("image:{}", dst.as_str()))
             }
@@ -1456,6 +1519,12 @@ impl Op {
             | Op::ImageMeasure { .. }
             | Op::LvCreate { .. }
             | Op::GlusterQuery { .. }
+            | Op::BtrfsSubvolCreate { .. }
+            | Op::BtrfsSubvolDelete { .. }
+            | Op::BtrfsSnapshot { .. }
+            | Op::BtrfsQuery { .. }
+            | Op::BtrfsSetCompression { .. }
+            | Op::BtrfsDefrag { .. }
             | Op::ImageSnapshot { .. }
             | Op::Mount { .. }
             | Op::Umount { .. } => None,

@@ -8,7 +8,6 @@ use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
-use tokio::process::Command as AsyncCommand;
 
 /// BtrFS manager
 #[allow(dead_code)]
@@ -61,22 +60,27 @@ impl BtrFsManager {
 
     /// Verify path is on BtrFS
     async fn verify_btrfs(&self, path: &str) -> Result<()> {
-        let output = AsyncCommand::new("stat")
-            .args(["-f", "-c", "%T", path])
-            .output()
+        // the file system type of the mount that holds `path` (the longest mount point that is a prefix)
+        let mounts = tokio::fs::read_to_string("/proc/mounts")
             .await
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to check filesystem: {}", e))
             })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "Path {} is not accessible",
-                path
-            )));
-        }
-
-        let fs_type = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        std::fs::metadata(path).map_err(|_| {
+            horcrux_common::Error::System(format!("Path {} is not accessible", path))
+        })?;
+        let real = std::fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path));
+        let fs_type = mounts
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.split(' ');
+                let (_, mp, ty) = (f.next()?, f.next()?, f.next()?);
+                let mp = mp.replace("\\040", " ");
+                real.starts_with(&mp).then(|| (mp.len(), ty.to_string()))
+            })
+            .max_by_key(|(n, _)| *n)
+            .map(|(_, t)| t)
+            .unwrap_or_default();
 
         if fs_type != "btrfs" {
             return Err(horcrux_common::Error::System(format!(
@@ -91,49 +95,23 @@ impl BtrFsManager {
     /// Create BtrFS subvolume for VM
     pub async fn create_subvolume(&self, base_path: &str, name: &str) -> Result<String> {
         let subvol_path = PathBuf::from(base_path).join(name);
-
         tracing::info!("Creating BtrFS subvolume: {}", subvol_path.display());
-
-        let output = AsyncCommand::new("btrfs")
-            .args(["subvolume", "create", subvol_path.to_str().unwrap()])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create subvolume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Subvolume creation failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(subvol_path.to_string_lossy().to_string())
+        let p = subvol_path.to_string_lossy().to_string();
+        super::helper::call(horcrux_helper::proto::Op::BtrfsSubvolCreate {
+            path: super::helper::abs(&p)?,
+        })
+        .await?;
+        Ok(p)
     }
 
     /// Delete BtrFS subvolume
     pub async fn delete_subvolume(&self, subvol_path: &str) -> Result<()> {
         tracing::info!("Deleting BtrFS subvolume: {}", subvol_path);
-
-        let output = AsyncCommand::new("btrfs")
-            .args(["subvolume", "delete", subvol_path])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete subvolume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Subvolume deletion failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::BtrfsSubvolDelete {
+            path: super::helper::abs(subvol_path)?,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Create VM volume (qcow2 on subvolume)
@@ -150,34 +128,14 @@ impl BtrFsManager {
 
         // Create qcow2 image in subvolume
         let image_path = PathBuf::from(&subvol_path).join(format!("{}.qcow2", volume_name));
-
         tracing::info!("Creating {}GB volume at {}", size_gb, image_path.display());
-
-        let output = AsyncCommand::new("qemu-img")
-            .args([
-                "create",
-                "-f",
-                "qcow2",
-                image_path.to_str().unwrap(),
-                &format!("{}G", size_gb),
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+        let image = image_path.to_string_lossy().to_string();
+        if let Err(e) = super::helper::image_create_qcow2(&image, size_gb).await {
             // Clean up subvolume on failure
             let _ = self.delete_subvolume(&subvol_path).await;
-            return Err(horcrux_common::Error::System(format!(
-                "Volume creation failed: {}",
-                stderr
-            )));
+            return Err(e);
         }
-
-        Ok(image_path.to_string_lossy().to_string())
+        Ok(image)
     }
 
     /// Delete volume and its subvolume
@@ -186,9 +144,7 @@ impl BtrFsManager {
 
         // Delete the qcow2 image
         if path.exists() {
-            tokio::fs::remove_file(&path).await.map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to delete volume: {}", e))
-            })?;
+            super::helper::image_delete(volume_path).await?;
         }
 
         // Delete the subvolume
@@ -225,53 +181,25 @@ impl BtrFsManager {
             readonly
         );
 
-        let mut args = vec!["subvolume", "snapshot"];
-
-        if readonly {
-            args.push("-r");
-        }
-
-        args.push(source_path);
-        args.push(snapshot_path.to_str().unwrap());
-
-        let output = AsyncCommand::new("btrfs")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Snapshot creation failed: {}",
-                stderr
-            )));
-        }
+        super::helper::call(horcrux_helper::proto::Op::BtrfsSnapshot {
+            source: super::helper::abs(source_path)?,
+            dest: super::helper::abs(&snapshot_path.to_string_lossy())?,
+            readonly,
+        })
+        .await?;
 
         Ok(snapshot_path.to_string_lossy().to_string())
     }
 
     /// List snapshots for a subvolume
     pub async fn list_snapshots(&self, base_path: &str) -> Result<Vec<BtrFsSnapshot>> {
-        let output = AsyncCommand::new("btrfs")
-            .args(["subvolume", "list", "-s", base_path])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to list snapshots: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Snapshot list failed: {}",
-                stderr
-            )));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let v = super::helper::call(horcrux_helper::proto::Op::BtrfsQuery {
+            what: horcrux_helper::proto::BtrfsWhat::Snapshots {
+                path: super::helper::abs(base_path)?,
+            },
+        })
+        .await?;
+        let stdout = v["text"].as_str().unwrap_or_default();
         let mut snapshots = Vec::new();
 
         for line in stdout.lines().skip(1) {
@@ -304,40 +232,24 @@ impl BtrFsManager {
         }
 
         // Create writable snapshot at target location
-        let output = AsyncCommand::new("btrfs")
-            .args(["subvolume", "snapshot", snapshot_path, target_path])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to restore snapshot: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Snapshot restore failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::BtrfsSnapshot {
+            source: super::helper::abs(snapshot_path)?,
+            dest: super::helper::abs(target_path)?,
+            readonly: false,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Get filesystem usage
     pub async fn get_usage(&self, path: &str) -> Result<(u64, u64)> {
-        let output = AsyncCommand::new("btrfs")
-            .args(["filesystem", "usage", "-b", path])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to get usage: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to get filesystem usage".to_string(),
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let v = super::helper::call(horcrux_helper::proto::Op::BtrfsQuery {
+            what: horcrux_helper::proto::BtrfsWhat::Usage {
+                path: super::helper::abs(path)?,
+            },
+        })
+        .await?;
+        let stdout = v["text"].as_str().unwrap_or_default();
 
         let mut total = 0u64;
         let mut used = 0u64;
@@ -359,51 +271,35 @@ impl BtrFsManager {
 
     /// Enable/disable compression
     pub async fn set_compression(&self, path: &str, algorithm: Option<&str>) -> Result<()> {
-        let value = match algorithm {
-            Some(algo) => format!("compress={}", algo), // zlib, lzo, zstd
-            None => "compress=no".to_string(),
+        use horcrux_helper::proto::BtrfsCompress;
+        let algo = match algorithm {
+            Some("zlib") => BtrfsCompress::Zlib,
+            Some("lzo") => BtrfsCompress::Lzo,
+            Some("zstd") => BtrfsCompress::Zstd,
+            None => BtrfsCompress::None,
+            Some(other) => {
+                return Err(horcrux_common::Error::Validation(format!(
+                    "unknown BtrFS compression {other:?} (zlib, lzo, zstd)"
+                )))
+            }
         };
-
-        tracing::info!("Setting BtrFS compression on {}: {}", path, value);
-
-        let output = AsyncCommand::new("btrfs")
-            .args(["property", "set", path, "compression", &value])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to set compression: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Compression setting failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        tracing::info!("Setting BtrFS compression on {}: {}", path, algo.as_str());
+        super::helper::call(horcrux_helper::proto::Op::BtrfsSetCompression {
+            path: super::helper::abs(path)?,
+            algo,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Defragment volume
     pub async fn defragment(&self, path: &str) -> Result<()> {
         tracing::info!("Defragmenting BtrFS volume: {}", path);
-
-        let output = AsyncCommand::new("btrfs")
-            .args(["filesystem", "defragment", "-r", path])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Defragmentation failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Defragmentation failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        super::helper::call(horcrux_helper::proto::Op::BtrfsDefrag {
+            path: super::helper::abs(path)?,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Check if BtrFS is available

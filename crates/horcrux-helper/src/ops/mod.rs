@@ -1,6 +1,7 @@
 //! The operations. `execute` is the only entry point: it takes a parsed [`Request`] and answers with a [`Reply`]; every refusal is a
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
+pub mod btrfs;
 pub mod image;
 pub mod lvm;
 pub mod mounts;
@@ -247,6 +248,16 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::LvCopy { vg, src, dst } => lvm::copy(ctx, vg, src, dst),
         Op::LvmQuery { query } => lvm::query(ctx, query),
         Op::ImageMeasure { size_bytes } => lvm::measure(ctx, *size_bytes),
+        Op::BtrfsSubvolCreate { path } => btrfs::create(ctx, path),
+        Op::BtrfsSubvolDelete { path } => btrfs::delete(ctx, path),
+        Op::BtrfsSnapshot {
+            source,
+            dest,
+            readonly,
+        } => btrfs::snapshot(ctx, source, dest, *readonly),
+        Op::BtrfsQuery { what } => btrfs::query(ctx, what),
+        Op::BtrfsSetCompression { path, algo } => btrfs::set_compression(ctx, path, *algo),
+        Op::BtrfsDefrag { path } => btrfs::defrag(ctx, path),
         Op::ImageSnapshot { path, snap, apply } => image::snapshot(ctx, path, snap, *apply),
     };
     match r {

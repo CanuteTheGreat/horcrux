@@ -25,6 +25,8 @@ pub struct StorageEnv {
     pub lvm_prefix: Vec<String>,
     /// `/dev`
     pub dev_root: PathBuf,
+    /// empty = `btrfs` from `$PATH`
+    pub btrfs_tool: Vec<String>,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -46,6 +48,7 @@ impl StorageEnv {
             gluster_tool: vec![],
             lvm_prefix: vec![],
             dev_root: "/dev".into(),
+            btrfs_tool: vec![],
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),
