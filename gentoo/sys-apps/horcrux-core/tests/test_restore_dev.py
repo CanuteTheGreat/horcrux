@@ -305,6 +305,28 @@ class T(unittest.TestCase):
             merged, skipped = m.safe_binary_merge(["dev-libs/icu:0"], said.append, r, runner=run, index=idx, provided={"libc.so.6"})
             self.assertEqual((merged, skipped, len([c for c in cmds if "--pretend" not in c])), (["dev-libs/icu:0"], [], 1))
 
+    def test_a_few_unsafe_binaries_do_not_turn_one_merge_into_one_run_per_atom(self):
+        # nightly 19412: 2 unsafe binaries (tar, gnome-keyring) among ~450 atoms sent the tool into one plan + one emerge per atom for 3 hours
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            names = [f"dev-libs/lib{i}" for i in range(40)] + ["app-arch/tar", "gnome-base/gnome-keyring"]
+            idx = {f"{n}-1": ({"libselinux.so.1"} if n in ("app-arch/tar", "gnome-base/gnome-keyring") else {"libc.so.6"}, set()) for n in names}
+            atoms = [n + ":0" for n in names]
+            cmds, said = [], []
+
+            def run(cmd, **kw):
+                cmds.append(cmd)
+                out = ""
+                if "--pretend" in cmd:
+                    out = "".join(f"[binary  R    ] {a.split(':')[0]}-1-1::gentoo\n" for a in cmd if "/" in a and not a.startswith("-"))
+                return subprocess.CompletedProcess(cmd, 0, out, "")
+            merged, skipped = m.safe_binary_merge(atoms, said.append, r, runner=run, index=idx, provided={"libc.so.6"})
+            self.assertEqual(sorted(skipped), ["app-arch/tar:0", "gnome-base/gnome-keyring:0"])
+            self.assertEqual(len(merged), 40)
+            self.assertLessEqual(len(cmds), 4, len(cmds))             # two plans and one merge, not 42 of each
+            self.assertEqual(len([c for c in cmds if "--pretend" not in c]), 1)
+            self.assertEqual(len([x for x in said if "libselinux.so.1" in x]), 2, said)
+
     def test_marker_is_written_while_working_and_removed_after(self):
         m = load()
         with tempfile.TemporaryDirectory() as r:

@@ -363,19 +363,42 @@ def safe_binary_merge(atoms, say, root="/", runner=None, index=None, provided=No
     index = index if index is not None else binhost_index(root)
     provided = provided if provided is not None else provided_sonames(root)
 
-    def judge(group):
+    def judge(group, bad_out=None):
         ok, cpvs, text = plan_of(base + group, root, runner)
         if not ok:
             return False, f"does not resolve from binaries: {' | '.join(text.strip().splitlines()[-2:])[:200]}"
         bad = would_break(cpvs, index, provided)
         if bad:
+            if bad_out is not None:
+                bad_out.update(bad)
             return False, "would leave " + "; ".join(f"{c} without {', '.join(m)}" for c, m in sorted(bad.items()))[:300]
         return True, ""
-    ok, why = judge(atoms)
     merged, skipped = [], []
+    # A few unsafe binaries must not turn ONE merge of ~450 atoms into 450 plans and 450 emerge runs (nightly 19412: that fallback ran for the whole
+    # 3 h the test allowed, silently, and the step timed out): leave out the atoms whose own binary is named as the unsafe one, say so, and judge the
+    # rest as one group again. Only a group that fails for another reason (or whose unsafe binary is a dependency, not an atom) goes one by one.
+    rest = list(atoms)
+    ok = False
+    for _ in range(5):
+        bad = {}
+        ok, why = judge(rest, bad)
+        if ok or not bad:
+            break
+        badcp = {re.sub(r"-\d[^/]*$", "", c) for c in bad}
+        drop = [a for a in rest if a.split(":")[0] in badcp]
+        if not drop:
+            break
+        for a in drop:
+            skipped.append(a)
+            say(f"not restored (a binary here would break a program): {a}: " + "; ".join(f"{c} without {', '.join(m)}" for c, m in sorted(bad.items()) if re.sub(r"-\d[^/]*$", "", c) == a.split(":")[0])[:300])
+        rest = [a for a in rest if a not in drop]
+        if not rest:
+            ok = True
+            break
     if ok:
-        groups = [atoms]
+        groups = [rest] if rest else []
     else:
+        merged, skipped = [], []
         # one atom at a time: a single bad binary does not hold back the others
         groups = []
         for a in atoms:
