@@ -20,15 +20,11 @@ SuccessExitStatus=2
 SupplementaryGroups=tss
 CapabilityBoundingSet=CAP_SYS_ADMIN
 NoNewPrivileges=yes
-# The Protect* options below put the service in its own mount namespace; by default a mount made in it (the vault!) stays invisible to the rest of the system
-# (found on a real systemd install in the nested lab: the unit exited 0, keystatus available, nothing mounted for the host). shared: mounts propagate to the host.
-MountFlags=shared
+# NOT used on purpose: ProtectKernelTunables/Modules/Logs, ProtectControlGroups, ProtectClock, ProtectSystem, PrivateTmp. Each of them puts the service in its own mount namespace,
+# and a mount made there (the vault!) is invisible to the rest of the system, also with MountFlags=shared. Measured in the nested lab on a systemd install (evid sysd3):
+# with caps+NoNewPrivileges only the vault shows on the host; with ProtectKernelTunables alone it does not. The capability cut already removes what they guard
+# (CAP_SYS_MODULE, CAP_SYSLOG, CAP_SYS_TIME are not in the bounding set).
 RestrictAddressFamilies=AF_UNIX
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectKernelTunables=yes
-ProtectControlGroups=yes
-ProtectClock=yes
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 SystemCallArchitectures=native
