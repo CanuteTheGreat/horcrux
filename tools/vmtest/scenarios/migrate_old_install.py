@@ -85,7 +85,10 @@ def define(args):
 
         # ---------------------------------------------------------------- 1. the old install
         m.phase("install from the OLD image")
-        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)))
+        # update=False: the install must stay the OLD one (upgrade_path.py does the same); this scenario runs the normal update itself (step 3). The harness's
+        # pre-update to "the newest packages of today" (3 binary @world passes, 413 packages) ran out of its 3600 s on run 19949 (baseline ext4) and made the old
+        # install no longer old.
+        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)
         n.start()
         m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
         n.wait_for_ssh(120)
