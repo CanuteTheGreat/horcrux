@@ -408,31 +408,7 @@ impl BtrFsManager {
 
     /// Check if BtrFS is available
     pub fn check_btrfs_available() -> bool {
-        std::process::Command::new("btrfs")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
-    /// Get BtrFS version
-    pub async fn get_btrfs_version() -> Result<String> {
-        let output = AsyncCommand::new("btrfs")
-            .arg("--version")
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to get version: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to get BtrFS version".to_string(),
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let version = stdout.lines().next().unwrap_or("unknown").to_string();
-
-        Ok(version)
+        crate::san::tools::have("btrfs")
     }
 }
 

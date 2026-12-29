@@ -5,8 +5,7 @@
 
 use super::StoragePool;
 use horcrux_common::Result;
-use tokio::process::Command;
-use tracing::{error, info};
+use tracing::info;
 
 /// Directory storage manager
 pub struct DirectoryManager {}
@@ -84,26 +83,15 @@ impl DirectoryManager {
 
         let volume_path = format!("{}/{}.qcow2", dir_path, volume_name);
 
-        let output = Command::new("qemu-img")
-            .arg("create")
-            .arg("-f")
-            .arg("qcow2")
-            .arg(&volume_path)
-            .arg(format!("{}G", size_gb))
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to create volume: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to create volume: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create volume: {}",
-                stderr
-            )));
-        }
+        super::helper::call(horcrux_helper::proto::Op::ImageCreate {
+            path: horcrux_helper::proto::AbsPath::new(&volume_path).map_err(super::helper::bad)?,
+            format: horcrux_helper::proto::ImageFormat::Qcow2,
+            size_bytes: size_gb.saturating_mul(1024 * 1024 * 1024),
+            backing: None,
+            backing_format: None,
+            vm_id: None,
+        })
+        .await?;
 
         Ok(volume_path)
     }
@@ -118,9 +106,10 @@ impl DirectoryManager {
 
         let volume_path = format!("{}/{}.qcow2", dir_path, volume_name);
 
-        tokio::fs::remove_file(&volume_path).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to delete volume: {}", e))
-        })?;
+        super::helper::call(horcrux_helper::proto::Op::ImageDelete {
+            path: horcrux_helper::proto::AbsPath::new(&volume_path).map_err(super::helper::bad)?,
+        })
+        .await?;
 
         Ok(())
     }
@@ -128,9 +117,6 @@ impl DirectoryManager {
     /// Check if directory storage is available
     pub fn check_directory_available() -> bool {
         // Directory storage just needs qemu-img
-        std::process::Command::new("qemu-img")
-            .arg("--version")
-            .output()
-            .is_ok()
+        crate::san::tools::have("qemu-img")
     }
 }

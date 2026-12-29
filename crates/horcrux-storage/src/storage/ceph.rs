@@ -289,29 +289,6 @@ impl CephManager {
 
     /// Check if Ceph is available
     pub fn check_ceph_available() -> bool {
-        std::process::Command::new("ceph")
-            .arg("--version")
-            .output()
-            .is_ok()
-    }
-
-    /// Get Ceph version
-    pub async fn get_ceph_version() -> Result<String> {
-        let output = Command::new("ceph")
-            .arg("--version")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get Ceph version: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Ceph not found or not working".to_string(),
-            ));
-        }
-
-        let version = String::from_utf8_lossy(&output.stdout);
-        Ok(version.trim().to_string())
+        crate::san::tools::have("ceph")
     }
 }

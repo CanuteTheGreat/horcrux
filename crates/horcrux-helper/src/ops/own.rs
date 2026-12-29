@@ -12,6 +12,10 @@ pub struct StorageEnv {
     /// empty = `$HORCRUX_ZFS_BIN` or `zfs`
     pub zfs: Vec<String>,
     pub zpool: Vec<String>,
+    /// empty = `$HORCRUX_QEMU_IMG_BIN` or `qemu-img`
+    pub qemu_img: Vec<String>,
+    /// empty = genisoimage, mkisofs, xorriso from `$PATH`; tests list stand-ins (matched by name suffix)
+    pub iso_tools: Vec<String>,
     pub proc_mounts: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
@@ -25,6 +29,8 @@ impl StorageEnv {
         StorageEnv {
             zfs: vec![],
             zpool: vec![],
+            qemu_img: vec![],
+            iso_tools: vec![],
             proc_mounts: "/proc/mounts".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),

@@ -1,6 +1,7 @@
 //! The operations. `execute` is the only entry point: it takes a parsed [`Request`] and answers with a [`Reply`]; every refusal is a
 //! reply, never a panic. The same code runs in the daemon (checks on, caller by socket credentials) and in-process in a root API
 //! (`Ctx::direct`, checks off: today's behaviour, same code path).
+pub mod image;
 pub mod net;
 pub mod own;
 pub mod tap;
@@ -131,6 +132,50 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::NftRuleset { script, check_only } => net::nft_ruleset(ctx, script, *check_only),
         Op::ModuleLoad { name } => net::module_load(ctx, name),
         Op::DiskOwnerRelease { path } => vm::disk_owner_release(ctx, path),
+        Op::ImageCreate {
+            path,
+            format,
+            size_bytes,
+            backing,
+            backing_format,
+            vm_id,
+        } => image::create(
+            ctx,
+            path,
+            *format,
+            *size_bytes,
+            backing.as_ref(),
+            *backing_format,
+            vm_id.as_ref(),
+        ),
+        Op::ImageResize {
+            path,
+            format,
+            size_bytes,
+        } => image::resize(ctx, path, *format, *size_bytes),
+        Op::ImageConvert {
+            src,
+            dst,
+            format,
+            vm_id,
+        } => image::convert(ctx, src, dst, *format, vm_id.as_ref()),
+        Op::ImageCopy { src, dst, vm_id } => image::copy(ctx, src, dst, vm_id.as_ref()),
+        Op::ImageInfo { path } => image::info(ctx, path),
+        Op::ImageDelete { path } => image::delete(ctx, path),
+        Op::CloudInitIso {
+            path,
+            user_data,
+            meta_data,
+            network_config,
+            vm_id,
+        } => image::cloud_init_iso(
+            ctx,
+            path,
+            user_data,
+            meta_data,
+            network_config.as_ref(),
+            vm_id.as_ref(),
+        ),
         Op::ZfsVolumeCreate {
             dataset,
             size_bytes,
@@ -146,6 +191,11 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             snap,
             target,
         } => zfs::clone(ctx, dataset, snap, target),
+        Op::ZfsCopy {
+            dataset,
+            snap,
+            target,
+        } => zfs::copy(ctx, dataset, snap, target),
         Op::ZfsVolumeResize {
             dataset,
             size_bytes,

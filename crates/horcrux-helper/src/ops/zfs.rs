@@ -257,6 +257,57 @@ pub fn clone(ctx: &Ctx, dataset: &ZfsName, snap: &SnapLabel, target: &ZfsName) -
     Ok(serde_json::json!({"device": zvol_path(ctx, target.as_str()).to_string_lossy()}))
 }
 
+pub fn copy(ctx: &Ctx, dataset: &ZfsName, snap: &SnapLabel, target: &ZfsName) -> OpResult {
+    use std::process::{Command, Stdio};
+    under_root(ctx, dataset)?;
+    under_root(ctx, target)?;
+    require_managed(ctx, dataset.as_str(), false)?;
+    if zfs(ctx, &["list", "-H", "-o", "name", "--", target.as_str()]).is_ok() {
+        return Err(OpError::refused(format!(
+            "{} exists already",
+            target.as_str()
+        )));
+    }
+    let zt = zfs_tool(ctx);
+    let base = |extra: &[&str]| {
+        let mut c = Command::new(&zt[0]);
+        c.args(&zt[1..])
+            .args(extra)
+            .env_clear()
+            .env("PATH", "/usr/sbin:/usr/bin:/sbin:/bin")
+            .env("LC_ALL", "C");
+        c
+    };
+    let mut send = base(&["send", "--", &snap_name(dataset, snap)])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| OpError::failed(format!("zfs send: {e}")))?;
+    let pipe = send
+        .stdout
+        .take()
+        .ok_or_else(|| OpError::failed("zfs send: no pipe"))?;
+    let recv = base(&["receive", "--", target.as_str()])
+        .stdin(Stdio::from(pipe))
+        .output()
+        .map_err(|e| OpError::failed(format!("zfs receive: {e}")))?;
+    let sent = send
+        .wait_with_output()
+        .map_err(|e| OpError::failed(format!("zfs send: {e}")))?;
+    if !sent.status.success() || !recv.status.success() {
+        let why = [&sent.stderr, &recv.stderr]
+            .iter()
+            .map(|b| String::from_utf8_lossy(b).trim().to_string())
+            .filter(|t| !t.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(OpError::failed(format!("zfs copy: {why}")));
+    }
+    zfs(ctx, &["set", &format!("{MARK}=1"), "--", target.as_str()])?;
+    Ok(serde_json::json!({"device": zvol_path(ctx, target.as_str()).to_string_lossy()}))
+}
+
 pub fn resize(ctx: &Ctx, dataset: &ZfsName, size_bytes: u64) -> OpResult {
     under_root(ctx, dataset)?;
     require_managed(ctx, dataset.as_str(), false)?;

@@ -623,30 +623,7 @@ impl LvmManager {
 
     /// Check if LVM is available
     pub fn check_lvm_available() -> bool {
-        std::process::Command::new("vgs")
-            .arg("--version")
-            .output()
-            .is_ok()
-    }
-
-    /// Get LVM version
-    pub async fn get_lvm_version() -> Result<String> {
-        let output = Command::new("lvm")
-            .arg("version")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get LVM version: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "LVM not found or not working".to_string(),
-            ));
-        }
-
-        let version = String::from_utf8_lossy(&output.stdout);
-        Ok(version.lines().next().unwrap_or("Unknown").to_string())
+        crate::san::tools::have("vgs")
     }
 }
 

@@ -20,7 +20,7 @@ The check compares THIS tree with its merge base on origin/main, so a number som
   list FAMILY       print the sites of a family
   diff              print added/removed sites against the merge base
 
-Counted: `Command::new(` (std and tokio) and `Command::new` on a following line, outside `#[cfg(test)]` regions and tests/ directories.
+Counted: `Command::new(` and `<Alias>Command::new(` (std and tokio, also under a `use ... as AsyncCommand` name) and `Command::new` on a following line, outside `#[cfg(test)]` regions and tests/ directories.
 """
 import json, os, re, subprocess, sys
 
@@ -37,7 +37,8 @@ FAMILIES = [
     ("containers_nas", ["crates/horcrux-container/", "crates/horcrux-nas/", "crates/horcrux-k8s/"]),
 ]
 HELPER_SIDE = ("crates/horcrux-helper/", "crates/horcrux-isolate/")
-PAT = re.compile(r"\bCommand::new\b")
+# `Command::new` and every alias of the type that ends in `Command` (`AsyncCommand::new`, `StdCommand::new`, `tokio::process::Command::new`)
+PAT = re.compile(r"Command::new\b")
 
 
 def git(*a):

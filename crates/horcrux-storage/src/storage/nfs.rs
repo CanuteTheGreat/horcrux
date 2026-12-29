@@ -8,7 +8,6 @@
 use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use tokio::process::Command as AsyncCommand;
 use tracing::{error, info};
 
@@ -260,7 +259,7 @@ impl NfsManager {
 
     /// Check if NFS client is available
     pub fn check_nfs_available() -> bool {
-        Command::new("mount.nfs").arg("--version").output().is_ok()
+        crate::san::tools::have("mount.nfs")
     }
 }
 

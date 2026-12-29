@@ -9,11 +9,6 @@ const NIC_MATCH_BOOTCMD: &str =
 
 pub use horcrux_common::cloudinit::{CloudInitConfig, EthernetConfig, NetworkConfig, UserConfig};
 
-async fn set_private(p: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = tokio::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600)).await;
-}
-
 /// Cloud-init manager
 pub struct CloudInitManager {
     iso_dir: PathBuf,
@@ -28,50 +23,33 @@ impl CloudInitManager {
     pub async fn generate_iso(&self, vm_id: &str, config: &CloudInitConfig) -> Result<PathBuf> {
         tracing::info!("Generating cloud-init ISO for VM {}", vm_id);
 
-        // Create temporary directory for cloud-init files
-        // Private working directory (0700): it holds the rendered user-data
-        // (with resolved secrets) until the ISO is built, then is removed.
-        let temp_dir = self.iso_dir.join(format!("cloudinit-{}", vm_id));
-        tokio::fs::create_dir_all(&self.iso_dir).await?;
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ =
-                tokio::fs::set_permissions(&self.iso_dir, std::fs::Permissions::from_mode(0o700))
-                    .await;
-        }
-        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
-        tokio::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&temp_dir)
-            .await?;
-
-        // Generate meta-data
+        // The three files are rendered here (with resolved secrets) and travel in one request: the privileged helper stages them
+        // in a directory of its own, builds the ISO below the policy's write roots and removes the staging directory.
         let meta_data = self.generate_meta_data(&config.hostname, &config.ssh_keys);
-        let meta_data_path = temp_dir.join("meta-data");
-        tokio::fs::write(&meta_data_path, meta_data).await?;
-
-        // Generate user-data
         let user_data = self.generate_user_data(config).await?;
-        let user_data_path = temp_dir.join("user-data");
-        tokio::fs::write(&user_data_path, user_data).await?;
+        let network_config = config
+            .network
+            .as_ref()
+            .map(|n| self.generate_network_config(n));
 
-        // Generate network-config if provided
-        if let Some(network) = &config.network {
-            let network_config = self.generate_network_config(network);
-            let network_config_path = temp_dir.join("network-config");
-            tokio::fs::write(&network_config_path, network_config).await?;
-        }
-
-        // Create ISO image using genisoimage or mkisofs
         let iso_path = self.iso_dir.join(format!("cloudinit-{}.iso", vm_id));
-        if let Err(e) = self.create_iso(&temp_dir, &iso_path).await {
-            tokio::fs::remove_dir_all(&temp_dir).await.ok();
-            return Err(e);
+        // a seed built before is replaced
+        if iso_path.exists() {
+            self.delete_iso(vm_id).await?;
         }
-
-        // Clean up temporary directory (also when the ISO could not be built)
-        tokio::fs::remove_dir_all(&temp_dir).await.ok();
-        set_private(&iso_path).await;
+        let text = |t: String| {
+            horcrux_helper::proto::CloudText::new(&t)
+                .map_err(|e| horcrux_common::Error::Validation(format!("cloud-init file: {e}")))
+        };
+        let op = horcrux_helper::proto::Op::CloudInitIso {
+            path: horcrux_helper::proto::AbsPath::new(&iso_path.to_string_lossy())
+                .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
+            user_data: text(user_data)?,
+            meta_data: text(meta_data)?,
+            network_config: network_config.map(text).transpose()?,
+            vm_id: horcrux_helper::proto::VmId::new(vm_id).ok(),
+        };
+        crate::storage::helper::call(op).await?;
 
         tracing::info!("Cloud-init ISO created: {}", iso_path.display());
         Ok(iso_path)
@@ -233,92 +211,21 @@ impl CloudInitManager {
         config
     }
 
-    /// Hash a password with SHA-512 crypt. The clear text goes to the hasher
-    /// on stdin, never on its command line (visible to every local user).
+    /// Hash a password with SHA-512 crypt, in this process (nothing is started, the clear text goes nowhere else).
     async fn hash_password(&self, password: &str) -> Result<String> {
-        use tokio::io::AsyncWriteExt;
-        for (cmd, args) in [
-            ("mkpasswd", vec!["--method=SHA-512", "--stdin"]),
-            ("openssl", vec!["passwd", "-6", "-stdin"]),
-        ] {
-            let Ok(mut child) = tokio::process::Command::new(cmd)
-                .args(&args)
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            else {
-                continue;
-            };
-            if let Some(mut si) = child.stdin.take() {
-                let _ = si.write_all(password.as_bytes()).await;
-                let _ = si.write_all(b"\n").await;
-            }
-            if let Ok(out) = child.wait_with_output().await {
-                if out.status.success() {
-                    let h = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    if h.starts_with('$') {
-                        return Ok(h);
-                    }
-                }
-            }
-        }
-        Err(horcrux_common::Error::System(
-            "Failed to hash password. Install mkpasswd or openssl.".to_string(),
-        ))
-    }
-
-    /// Create ISO image from directory
-    async fn create_iso(&self, source_dir: &PathBuf, output_iso: &PathBuf) -> Result<()> {
-        // Try genisoimage first, then mkisofs, then xorriso
-        let commands = vec!["genisoimage", "mkisofs", "xorriso"];
-
-        for cmd in commands {
-            let result = if cmd == "xorriso" {
-                tokio::process::Command::new(cmd)
-                    .arg("-as")
-                    .arg("mkisofs")
-                    .arg("-output")
-                    .arg(output_iso)
-                    .arg("-volid")
-                    .arg("cidata")
-                    .arg("-joliet")
-                    .arg("-rock")
-                    .arg(source_dir)
-                    .output()
-                    .await
-            } else {
-                tokio::process::Command::new(cmd)
-                    .arg("-output")
-                    .arg(output_iso)
-                    .arg("-volid")
-                    .arg("cidata")
-                    .arg("-joliet")
-                    .arg("-rock")
-                    .arg(source_dir)
-                    .output()
-                    .await
-            };
-
-            match result {
-                Ok(output) if output.status.success() => {
-                    return Ok(());
-                }
-                Ok(_) => continue,
-                Err(_) => continue,
-            }
-        }
-
-        Err(horcrux_common::Error::System(
-            "Failed to create ISO. Install genisoimage, mkisofs, or xorriso.".to_string(),
-        ))
+        pwhash::sha512_crypt::hash(password)
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to hash password: {e}")))
     }
 
     /// Delete cloud-init ISO
     pub async fn delete_iso(&self, vm_id: &str) -> Result<()> {
         let iso_path = self.iso_dir.join(format!("cloudinit-{}.iso", vm_id));
         if iso_path.exists() {
-            tokio::fs::remove_file(&iso_path).await?;
+            crate::storage::helper::call(horcrux_helper::proto::Op::ImageDelete {
+                path: horcrux_helper::proto::AbsPath::new(&iso_path.to_string_lossy())
+                    .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
+            })
+            .await?;
             tracing::info!("Deleted cloud-init ISO: {}", iso_path.display());
         }
         Ok(())

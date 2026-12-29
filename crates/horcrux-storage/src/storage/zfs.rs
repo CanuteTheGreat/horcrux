@@ -158,6 +158,29 @@ impl ZfsManager {
         Ok(format!("/dev/zvol/{}", clone_path))
     }
 
+    /// A full copy of a snapshot into a new volume (the helper runs `zfs send | zfs receive`).
+    pub async fn copy_snapshot(
+        &self,
+        pool_path: &str,
+        volume_name: &str,
+        snapshot_name: &str,
+        new_name: &str,
+    ) -> Result<String> {
+        super::check_names(&[volume_name, snapshot_name, new_name])?;
+        info!(
+            "Copying ZFS snapshot: {}/{}@{} -> {}",
+            pool_path, volume_name, snapshot_name, new_name
+        );
+        let target = format!("{}/{}", pool_path, new_name);
+        call(Op::ZfsCopy {
+            dataset: zfs_name(&format!("{}/{}", pool_path, volume_name))?,
+            snap: label(snapshot_name)?,
+            target: zfs_name(&target)?,
+        })
+        .await?;
+        Ok(format!("/dev/zvol/{}", target))
+    }
+
     /// Is ZFS on this node (does `zfs version` answer)?
     pub fn check_zfs_available() -> bool {
         helper::query_blocking(ZfsQuery::Version {}).is_ok()

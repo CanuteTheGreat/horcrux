@@ -385,31 +385,7 @@ impl GlusterFsManager {
 
     /// Check if GlusterFS is available
     pub fn check_glusterfs_available() -> bool {
-        std::process::Command::new("gluster")
-            .arg("--version")
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-    }
-
-    /// Get GlusterFS version
-    pub async fn get_glusterfs_version() -> Result<String> {
-        let output = AsyncCommand::new("gluster")
-            .arg("--version")
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to get version: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Failed to get GlusterFS version".to_string(),
-            ));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let version = stdout.lines().next().unwrap_or("unknown").to_string();
-
-        Ok(version)
+        crate::san::tools::have("gluster")
     }
 }
 

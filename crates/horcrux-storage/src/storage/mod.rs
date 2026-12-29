@@ -1258,8 +1258,17 @@ impl StorageManager {
                     pool_id, grow_gb, pool.available
                 )));
             }
-            let p = path.to_string_lossy().to_string();
-            run_tool("qemu-img", &["resize", "-f", &cur.format, &p, &size_arg]).await?;
+            let format = match cur.format.as_str() {
+                "raw" => horcrux_helper::proto::ImageFormat::Raw,
+                _ => horcrux_helper::proto::ImageFormat::Qcow2,
+            };
+            helper::call(horcrux_helper::proto::Op::ImageResize {
+                path: horcrux_helper::proto::AbsPath::new(&path.to_string_lossy())
+                    .map_err(helper::bad)?,
+                format,
+                size_bytes: new_size_gb.saturating_mul(gb),
+            })
+            .await?;
             return Ok(());
         }
 

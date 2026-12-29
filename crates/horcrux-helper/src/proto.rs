@@ -414,6 +414,30 @@ checked_string!(
     "a ZFS compression setting"
 );
 
+/// Disk image formats the helper creates and resizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageFormat {
+    Qcow2,
+    Raw,
+}
+
+impl ImageFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ImageFormat::Qcow2 => "qcow2",
+            ImageFormat::Raw => "raw",
+        }
+    }
+}
+
+checked_string!(
+    /// The text of one cloud-init file: at most 24 KiB, no NUL.
+    CloudText,
+    |s| s.len() <= 24 * 1024 && !s.contains('\0'),
+    "cloud-init text"
+);
+
 impl ZfsName {
     pub fn pool(&self) -> &str {
         self.0.split('/').next().unwrap_or("")
@@ -962,6 +986,50 @@ pub enum Op {
     DiskOwnerRelease {
         path: AbsPath,
     },
+    /// `qemu-img create` of a new image below a write root; a backing file must be readable by policy.
+    ImageCreate {
+        path: AbsPath,
+        format: ImageFormat,
+        size_bytes: u64,
+        backing: Option<AbsPath>,
+        backing_format: Option<ImageFormat>,
+        vm_id: Option<VmId>,
+    },
+    /// Grow an image (never shrink); refused while a running VM holds it.
+    ImageResize {
+        path: AbsPath,
+        format: ImageFormat,
+        size_bytes: u64,
+    },
+    /// `qemu-img convert -O FORMAT SRC DST` into a new file.
+    ImageConvert {
+        src: AbsPath,
+        dst: AbsPath,
+        format: ImageFormat,
+        vm_id: Option<VmId>,
+    },
+    /// A plain sparse copy of an image into a new file.
+    ImageCopy {
+        src: AbsPath,
+        dst: AbsPath,
+        vm_id: Option<VmId>,
+    },
+    /// `qemu-img info --output=json -U`
+    ImageInfo {
+        path: AbsPath,
+    },
+    /// Delete an image file below a write root (refused while a running VM holds it).
+    ImageDelete {
+        path: AbsPath,
+    },
+    /// A cloud-init NoCloud seed ISO (volume id `cidata`) from the three files, built by the helper.
+    CloudInitIso {
+        path: AbsPath,
+        user_data: CloudText,
+        meta_data: CloudText,
+        network_config: Option<CloudText>,
+        vm_id: Option<VmId>,
+    },
     /// Create a volume below a root of the policy's `zfs_roots`; the helper marks it as managed. `vm_id` records which VM owns it.
     ZfsVolumeCreate {
         dataset: ZfsName,
@@ -994,6 +1062,12 @@ pub enum Op {
     ZfsVolumeResize {
         dataset: ZfsName,
         size_bytes: u64,
+    },
+    /// A full copy of a snapshot into a new dataset: `zfs send DATASET@SNAP | zfs receive TARGET`, run by the helper (no shell).
+    ZfsCopy {
+        dataset: ZfsName,
+        snap: SnapLabel,
+        target: ZfsName,
     },
     ZfsSetCompression {
         dataset: ZfsName,
@@ -1045,12 +1119,20 @@ impl Op {
             Op::NftRuleset { .. } => "nft_ruleset",
             Op::ModuleLoad { .. } => "module_load",
             Op::DiskOwnerRelease { .. } => "disk_owner_release",
+            Op::ImageCreate { .. } => "image_create",
+            Op::ImageResize { .. } => "image_resize",
+            Op::ImageConvert { .. } => "image_convert",
+            Op::ImageCopy { .. } => "image_copy",
+            Op::ImageInfo { .. } => "image_info",
+            Op::ImageDelete { .. } => "image_delete",
+            Op::CloudInitIso { .. } => "cloud_init_iso",
             Op::ZfsVolumeCreate { .. } => "zfs_volume_create",
             Op::ZfsDestroy { .. } => "zfs_destroy",
             Op::ZfsSnapshot { .. } => "zfs_snapshot",
             Op::ZfsSnapshotDestroy { .. } => "zfs_snapshot_destroy",
             Op::ZfsRollback { .. } => "zfs_rollback",
             Op::ZfsClone { .. } => "zfs_clone",
+            Op::ZfsCopy { .. } => "zfs_copy",
             Op::ZfsVolumeResize { .. } => "zfs_volume_resize",
             Op::ZfsSetCompression { .. } => "zfs_set_compression",
             Op::ZfsSendToFile { .. } => "zfs_send_to_file",
@@ -1070,9 +1152,16 @@ impl Op {
             | Op::ZfsVolumeResize { dataset, .. }
             | Op::ZfsSetCompression { dataset, .. }
             | Op::ZfsSendToFile { dataset, .. } => Some(format!("zfs:{}", dataset.as_str())),
-            Op::ZfsClone { target, .. } | Op::ZfsReceiveFromFile { target, .. } => {
-                Some(format!("zfs:{}", target.as_str()))
+            Op::ImageCreate { path, .. }
+            | Op::ImageResize { path, .. }
+            | Op::ImageDelete { path }
+            | Op::CloudInitIso { path, .. } => Some(format!("image:{}", path.as_str())),
+            Op::ImageConvert { dst, .. } | Op::ImageCopy { dst, .. } => {
+                Some(format!("image:{}", dst.as_str()))
             }
+            Op::ZfsClone { target, .. }
+            | Op::ZfsCopy { target, .. }
+            | Op::ZfsReceiveFromFile { target, .. } => Some(format!("zfs:{}", target.as_str())),
             other => other.vm().map(|v| v.as_str().to_string()),
         }
     }
@@ -1093,12 +1182,20 @@ impl Op {
             | Op::NftRuleset { .. }
             | Op::ModuleLoad { .. }
             | Op::DiskOwnerRelease { .. }
+            | Op::ImageCreate { .. }
+            | Op::ImageResize { .. }
+            | Op::ImageConvert { .. }
+            | Op::ImageCopy { .. }
+            | Op::ImageInfo { .. }
+            | Op::ImageDelete { .. }
+            | Op::CloudInitIso { .. }
             | Op::ZfsVolumeCreate { .. }
             | Op::ZfsDestroy { .. }
             | Op::ZfsSnapshot { .. }
             | Op::ZfsSnapshotDestroy { .. }
             | Op::ZfsRollback { .. }
             | Op::ZfsClone { .. }
+            | Op::ZfsCopy { .. }
             | Op::ZfsVolumeResize { .. }
             | Op::ZfsSetCompression { .. }
             | Op::ZfsSendToFile { .. }
@@ -1167,6 +1264,25 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             if rate_mbps.is_some_and(|m| m == 0 || m > 1_000_000) {
                 return Err(ProtoError::Refused("rate out of range".into()));
             }
+        }
+        Op::ImageCreate { size_bytes, .. } | Op::ImageResize { size_bytes, .. }
+            if *size_bytes < 512 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
+            ));
+        }
+        Op::CloudInitIso {
+            user_data,
+            meta_data,
+            network_config,
+            ..
+        } if user_data.as_str().len()
+            + meta_data.as_str().len()
+            + network_config.as_ref().map_or(0, |n| n.as_str().len())
+            > 56 * 1024 =>
+        {
+            return Err(ProtoError::Refused("cloud-init files too long".into()));
         }
         Op::ZfsVolumeCreate { size_bytes, .. } | Op::ZfsVolumeResize { size_bytes, .. }
             if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>

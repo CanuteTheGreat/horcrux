@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
-use tracing::{debug, info, warn};
+use tracing::{info, warn};
 
 use super::StorageType;
 
@@ -366,48 +366,28 @@ impl ThinProvisionManager {
 
     /// Calculate sparse file actual usage
     pub async fn calculate_sparse_usage(path: &str) -> Result<(u64, u64)> {
-        // Use `du` to get actual disk usage vs apparent size
-        let output = tokio::process::Command::new("du")
-            .arg("-b")
-            .arg("--apparent-size")
-            .arg(path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to check file size: {}", e))
-            })?;
-
-        let apparent_str = String::from_utf8_lossy(&output.stdout);
-        let apparent_size: u64 = apparent_str
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse()
-            .unwrap_or(0);
-
-        let output = tokio::process::Command::new("du")
-            .arg("-b")
-            .arg(path)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to check file size: {}", e))
-            })?;
-
-        let actual_str = String::from_utf8_lossy(&output.stdout);
-        let actual_size: u64 = actual_str
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse()
-            .unwrap_or(0);
-
-        debug!(
-            path = path,
-            apparent = apparent_size,
-            actual = actual_size,
-            "Checked sparse file usage"
-        );
+        // Apparent size (file length) and what is really allocated (blocks): read from the file system, nothing is started.
+        // (`du -b` is `--apparent-size`, so the second `du` this replaces reported the same number twice.)
+        use std::os::unix::fs::MetadataExt;
+        fn walk(p: &std::path::Path, apparent: &mut u64, actual: &mut u64) -> std::io::Result<()> {
+            let m = std::fs::symlink_metadata(p)?;
+            *apparent += m.len();
+            *actual += m.blocks() * 512;
+            if m.is_dir() {
+                for e in std::fs::read_dir(p)? {
+                    walk(&e?.path(), apparent, actual)?;
+                }
+            }
+            Ok(())
+        }
+        let path = std::path::PathBuf::from(path);
+        let (apparent_size, actual_size) = tokio::task::spawn_blocking(move || {
+            let (mut a, mut b) = (0u64, 0u64);
+            walk(&path, &mut a, &mut b).map(|_| (a, b))
+        })
+        .await
+        .map_err(|e| horcrux_common::Error::System(format!("Failed to check file size: {e}")))?
+        .map_err(|e| horcrux_common::Error::System(format!("Failed to check file size: {e}")))?;
 
         Ok((apparent_size, actual_size))
     }

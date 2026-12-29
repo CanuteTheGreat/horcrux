@@ -8,7 +8,6 @@
 use super::StoragePool;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use std::process::Command;
 use tokio::process::Command as AsyncCommand;
 use tracing::info;
 
@@ -187,7 +186,7 @@ impl CifsManager {
 
     /// Check if CIFS client is available
     pub fn check_cifs_available() -> bool {
-        Command::new("mount.cifs").arg("--version").output().is_ok()
+        crate::san::tools::have("mount.cifs")
     }
 }
 

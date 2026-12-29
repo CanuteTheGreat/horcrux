@@ -51,17 +51,24 @@ pub async fn disk_image_sizes(path: &std::path::Path) -> (u64, u64) {
         _ => return (0, 0),
     };
     let allocated = meta.blocks() * 512;
-    let virtual_size = tokio::process::Command::new("qemu-img")
-        .args(["info", "--output=json", "-U"])
-        .arg(path)
-        .output()
-        .await
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-        .and_then(|v| v["virtual-size"].as_u64())
-        .unwrap_or(meta.len());
+    let virtual_size = match horcrux_helper::proto::AbsPath::new(&path.to_string_lossy()) {
+        Ok(p) => crate::storage::helper::call(horcrux_helper::proto::Op::ImageInfo { path: p })
+            .await
+            .ok()
+            .and_then(|v| v["text"].as_str().map(str::to_string))
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["virtual-size"].as_u64())
+            .unwrap_or(meta.len()),
+        Err(_) => meta.len(),
+    };
     (allocated, virtual_size)
+}
+
+/// Delete an image file through the privileged helper (a missing file or a refusal is not an error here: callers clean up).
+async fn remove_image(p: &std::path::Path) {
+    if let Ok(path) = horcrux_helper::proto::AbsPath::new(&p.to_string_lossy()) {
+        let _ = crate::storage::helper::call(horcrux_helper::proto::Op::ImageDelete { path }).await;
+    }
 }
 
 impl Template {
@@ -230,7 +237,14 @@ impl TemplateManager {
             let template_dir = self.vm_storage.join("templates");
             tokio::fs::create_dir_all(&template_dir).await?;
             let dest = template_dir.join(format!("{}.qcow2", template_id));
-            tokio::fs::copy(&disk_path, &dest).await?;
+            crate::storage::helper::call(horcrux_helper::proto::Op::ImageCopy {
+                src: horcrux_helper::proto::AbsPath::new(&disk_path.to_string_lossy())
+                    .map_err(crate::storage::helper::bad)?,
+                dst: horcrux_helper::proto::AbsPath::new(&dest.to_string_lossy())
+                    .map_err(crate::storage::helper::bad)?,
+                vm_id: None,
+            })
+            .await?;
             dest
         } else {
             disk_path
@@ -266,7 +280,7 @@ impl TemplateManager {
             // Don't leave an orphaned disk copy behind a template that
             // doesn't exist.
             if storage_type == StorageType::Directory {
-                tokio::fs::remove_file(&disk_path).await.ok();
+                remove_image(&disk_path).await;
             }
             return Err(e);
         }
@@ -384,7 +398,7 @@ impl TemplateManager {
                 .starts_with(self.vm_storage.join("templates"))
                 && template.disk_path.exists()
             {
-                tokio::fs::remove_file(&template.disk_path).await.ok();
+                remove_image(&template.disk_path).await;
             }
             tracing::info!("Template deleted: {}", template_id);
             Ok(())
@@ -459,29 +473,15 @@ impl TemplateManager {
             horcrux_common::Error::System("ZFS backend not configured".to_string())
         })?;
 
-        // Create a new zvol and copy data
-        zfs.create_volume("tank/vms", &request.new_vm_id, template.memory / 1024)
-            .await?;
-
-        // Use zfs send/receive for full copy
+        // A full copy of the template's snapshot into a new volume (`zfs send | zfs receive`, run by the privileged helper)
         let snapshot_name = format!("template-{}", template.id);
-        let send_cmd = format!(
-            "zfs send tank/vms/{}@{} | zfs receive tank/vms/{}",
-            template.source_vm_id, snapshot_name, request.new_vm_id
-        );
-
-        let output = tokio::process::Command::new("sh")
-            .arg("-c")
-            .arg(&send_cmd)
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone ZFS volume: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+        zfs.copy_snapshot(
+            "tank/vms",
+            &template.source_vm_id,
+            &snapshot_name,
+            &request.new_vm_id,
+        )
+        .await?;
 
         Ok(())
     }
@@ -608,33 +608,32 @@ impl TemplateManager {
             )));
         }
 
-        let mut cmd = tokio::process::Command::new("qemu-img");
-        match request.clone_type {
+        let abs = |p: &std::path::Path| {
+            horcrux_helper::proto::AbsPath::new(&p.to_string_lossy())
+                .map_err(crate::storage::helper::bad)
+        };
+        let vm_id = horcrux_helper::proto::VmId::new(&request.new_vm_id).ok();
+        let op = match request.clone_type {
             CloneType::Linked => {
-                cmd.arg("create")
-                    .arg("-f")
-                    .arg("qcow2")
-                    .arg("-b")
-                    .arg(&template.disk_path)
-                    .arg("-F")
-                    .arg("qcow2")
-                    .arg(&dest_path);
+                // a linked clone takes the template's virtual size
+                let (_, virtual_size) = disk_image_sizes(&template.disk_path).await;
+                horcrux_helper::proto::Op::ImageCreate {
+                    path: abs(&dest_path)?,
+                    format: horcrux_helper::proto::ImageFormat::Qcow2,
+                    size_bytes: virtual_size.div_ceil(512) * 512,
+                    backing: Some(abs(&template.disk_path)?),
+                    backing_format: Some(horcrux_helper::proto::ImageFormat::Qcow2),
+                    vm_id,
+                }
             }
-            CloneType::Full => {
-                cmd.arg("convert")
-                    .arg("-O")
-                    .arg("qcow2")
-                    .arg(&template.disk_path)
-                    .arg(&dest_path);
-            }
-        }
-        let output = cmd.output().await?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "qemu-img failed to clone template: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+            CloneType::Full => horcrux_helper::proto::Op::ImageConvert {
+                src: abs(&template.disk_path)?,
+                dst: abs(&dest_path)?,
+                format: horcrux_helper::proto::ImageFormat::Qcow2,
+                vm_id,
+            },
+        };
+        crate::storage::helper::call(op).await?;
         Ok(())
     }
 }
