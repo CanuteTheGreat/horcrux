@@ -106,7 +106,10 @@ def define(args):
     case = args["case"]
     base, key, art = args["base"], args["key"], args["art"]
     iso = args.get("alpine") or cache.fetch(*ALPINE)
-    hx = NodeSpec(name="hx", mem=int(args.get("mem", 6144)), cpus=4, firmware="uefi", cpu="host", disks=[Disk(path=base)],
+    # 4608 MB: the product's own check wants >= 4096 MiB of RAM on the host (service VMs; preflight host.ram) and a 4096 MB guest reports less;
+    # the case "good" measured 2087 MB really used of 4389. A CI job container is capped at 7168 MB and vmtest wants guests + 512 MB below it
+    # (4608 + 768 for the LAN node + 512 = 5888). Never weaken either check to make a bigger guest fit.
+    hx = NodeSpec(name="hx", mem=int(args.get("mem", 4608)), cpus=4, firmware="uefi", cpu="host", disks=[Disk(path=base)],
                   nics=[Nic("user", forwards={"ssh": 22}), Nic("lan", mac=CARD_MAC, model="e1000e")],
                   ssh_key=key, console="none", boot_timeout=900,
                   extra_args=["-machine", "kernel-irqchip=split", "-device", "intel-iommu,intremap=on,caching-mode=on"])
@@ -335,6 +338,9 @@ def define(args):
             m.check("card-back-on-the-host-driver", driver() != "vfio-pci", driver())
         for f in ("/var/lib/horcrux/migrate/handover.log", "/var/log/mm.log", "/var/lib/horcrux/migrate/handover.out", "/var/log/horcrux/netvm-console.log", "/var/log/horcrux/netvmd.log"):
             hx_log(f)
+        # what the machine really used (not its page cache): the guest size above is chosen from this, never guessed
+        used = H.execute("awk '/^MemTotal/{t=$2} /^MemAvailable/{a=$2} END{printf \"%d of %d MB\", (t-a)/1024, t/1024}' /proc/meminfo")[1].strip()
+        m.note("guest-memory-used-at-the-end", True, used)
         json.dump({"case": case, "init": init, "seconds_without_access": s, "confirm_window": confirm_s}, open(os.path.join(out, "case.json"), "w"))
 
     return Test(f"migrate-move-card-{case}", nodes=[hx, lan], networks=[Network("lan")], run=run, timeout=7200,
