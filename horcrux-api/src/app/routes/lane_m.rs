@@ -3,5 +3,5 @@
 use crate::app::*;
 
 pub async fn routes(state: &Arc<AppState>) -> anyhow::Result<Router<Arc<AppState>>> {
-    Ok(api::lane_m::routes(state).await?)
+    api::lane_m::routes(state).await
 }
