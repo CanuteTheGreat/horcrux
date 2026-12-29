@@ -88,6 +88,17 @@ impl<'a> Tpm<'a> {
 
     /// Seal `secret` under a PCR policy; writes key.pub and key.priv into `dir`.
     pub fn seal(&self, secret: &[u8], spec: &str, dir: &Path) -> Result<()> {
+        self.seal_with(secret, spec, None, dir)
+    }
+
+    /// Like [`seal`], but PCR 7 is taken as `pcr7` (hex) instead of what the TPM holds now: a copy that only opens at a boot whose PCR 7 will be that value.
+    pub fn seal_with(
+        &self,
+        secret: &[u8],
+        spec: &str,
+        pcr7: Option<&str>,
+        dir: &Path,
+    ) -> Result<()> {
         let prim = self.p("prim.ctx");
         self.tool(
             "tpm2_createprimary",
@@ -96,6 +107,20 @@ impl<'a> Tpm<'a> {
         )?;
         let pcr = self.p("pcr.bin");
         self.tool("tpm2_pcrread", &[spec, "-o", &pcr], None)?;
+        if let Some(h) = pcr7 {
+            let nums = crate::pcr::numbers(spec);
+            let i = nums
+                .iter()
+                .position(|n| *n == 7)
+                .ok_or_else(|| Error::Msg("the policy has no PCR 7".into()))?;
+            let want = hex::decode(h).map_err(|_| Error::Msg("PCR 7 is hex".into()))?;
+            let mut b = std::fs::read(&pcr)?;
+            if want.len() != 32 || b.len() != 32 * nums.len() {
+                return err("unexpected PCR file size");
+            }
+            b[i * 32..i * 32 + 32].copy_from_slice(&want);
+            std::fs::write(&pcr, b)?;
+        }
         let pol = self.p("policy.dat");
         self.tool(
             "tpm2_createpolicy",

@@ -21,3 +21,12 @@ start() {
 	eend $rc
 	return 0
 }
+# Before shutdown or reboot: if the boot files on the EFI partition changed since this boot (a package, grub-install, a firmware tool), prepare the vault key for what the next
+# boot will measure, so the vault still opens by itself. Never fails or delays the shutdown by more than the TPM needs.
+stop() {
+	[ -s /var/lib/horcrux/m7/measured/state.json ] || return 0
+	ebegin "Preparing the vault for the next boot"
+	/usr/libexec/horcrux-measured/run prepare-reboot
+	eend 0
+	return 0
+}

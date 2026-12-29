@@ -66,7 +66,7 @@ says `blocked` with the reasons.
 ## Measured boot: TPM-sealed unlock and attestation (M7)
 
 `horcrux measured ...` seals a data vault's key to the machine's Secure Boot state (TPM PCR 7), so the vault opens by itself at boot on the same machine and
-stays closed after the Secure Boot keys change. A normal update does not move PCR 7, so it keeps the unlock. The attestation page (System, "Measured boot") shows
+stays closed after the Secure Boot keys change. A kernel or initramfs update does not move PCR 7. A boot loader or shim that is rewritten on the EFI partition can (measured: shim's `SbatLevel` event); the product prepares for that before the reboot (see the measured-boot page), and a changed Secure Boot key still locks the vault. The attestation page (System, "Measured boot") shows
 the TPM's signed PCR quote. Off until the owner runs `horcrux measured seal enable`; an update only installs files. Details, limits and what is **not**
 implemented (root-on-ZFS passphrase unlock, EK-certified attestation key): [OCCLUMENCY-MEASURED.md](OCCLUMENCY-MEASURED.md); first run on a real machine:
 [design/occlumency-measured-hardware-test.md](design/occlumency-measured-hardware-test.md).

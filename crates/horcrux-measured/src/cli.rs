@@ -21,6 +21,10 @@ pub const USAGE: &str = "horcrux measured: TPM-sealed unlock of an encrypted vau
   pcr-events [--pcr 7] [--log FILE] [--diff FILE]
                                            the firmware's event log for one PCR in words, the value replayed from it (and the live PCR when it can be read);
                                            with --diff the events that only one of the two logs has (names the event a boot-loader rewrite moved)
+  boot-files                               the files on the EFI partition, the SBAT levels a shim among them would write, and whether one of them is the SbatLevel
+                                           event of this boot's log (a check that the prediction reads real shims right)
+  prepare-reboot                           run before a reboot (the init system does at shutdown): when the boot files on the EFI partition changed since this
+                                           boot, seal the vault key to what the next boot will measure, short-lived, so the vault still opens by itself
   hook post-update                         run after package updates: checks the unlock still works and says so when it will not; never fails
   attest quote [--nonce HEX] [--event-log] a signed quote of the boot PCRs as JSON (hand it to a verifier)
   attest verify FILE --nonce HEX [--pinned-ak HEX]
@@ -320,11 +324,68 @@ pub fn run(r: &dyn Runner, args: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
+        "boot-files" => {
+            a.done()?;
+            let Some(esp) = crate::chain::esp() else {
+                return err("no EFI system partition found");
+            };
+            let fp = crate::chain::fingerprint(&esp);
+            for (f, h) in &fp {
+                println!("{} {f}", &h[..16]);
+            }
+            let levels = crate::chain::loader_levels(&esp, &fp);
+            for l in &levels {
+                println!(
+                    "sbat level a loader here carries: {:?}",
+                    String::from_utf8_lossy(l)
+                );
+            }
+            let log = std::env::var("HORCRUX_MEASURED_EVENTLOG")
+                .unwrap_or_else(|_| attest::EVENT_LOG.to_string());
+            if let Ok(ev) = std::fs::read(&log)
+                .map_err(Error::from)
+                .and_then(|b| crate::eventlog::parse(&b))
+            {
+                match ev.iter().find(|e| e.pcr == 7 && e.is_sbat_level()) {
+                    Some(e) => {
+                        let same = levels.iter().any(|l| {
+                            e.sha256() == Some(&crate::eventlog::sbat_level_digest(l)[..])
+                        });
+                        println!(
+                            "this boot's log has a shim SbatLevel event: {}",
+                            if same {
+                                "it IS one of the levels read from the files above (prediction reads this shim right)"
+                            } else {
+                                "it is NOT one of the levels read from the files above"
+                            }
+                        );
+                    }
+                    None => println!(
+                        "this boot's log has no shim SbatLevel event (no shim measured into PCR 7)"
+                    ),
+                }
+            }
+            Ok(0)
+        }
+        "prepare-reboot" => {
+            a.done()?;
+            for l in seal::prepare_reboot(r, &d)? {
+                println!("horcrux-measured: {l}");
+            }
+            Ok(0)
+        }
         "hook" => {
             if a.0.first().map(|s| s.as_str()) != Some("post-update") {
                 return err("hook post-update");
             }
-            // never fails an update
+            // never fails an update. The boot files may have been rewritten by this very update: prepare the next boot BEFORE saying anything else
+            match seal::prepare_reboot(r, &d) {
+                Ok(v) => v.iter().for_each(|l| println!("horcrux-measured: {l}")),
+                Err(e) => println!(
+                    "horcrux-measured: WARNING: could not check the boot files ({e}). {}",
+                    seal::RECOVERY_WHERE
+                ),
+            }
             for l in seal::post_update(r, &d) {
                 println!("horcrux-measured: {l}");
             }

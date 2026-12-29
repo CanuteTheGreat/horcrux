@@ -201,6 +201,9 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
         rc, log = bg("emerge-tools", "emerge -q --usepkg --ask=n app-crypt/tpm2-tools", int(args.get("tools_timeout", 5400)))
         m.check("tpm2-tools-installed", rc == 0 and n.execute("command -v tpm2_unseal", 30)[0] == 0, log[-500:])
         cli = HM
+        sp = n.execute("echo PATH=$PATH; command -v setpriv; ls -l /usr/bin/setpriv /bin/setpriv 2>&1; qlist -IUv sys-apps/util-linux sys-libs/libcap-ng 2>&1; getent group tss", 60)[1]
+        open(os.path.join(out, "m7-setpriv-probe.txt"), "w").write(sp)
+        m.note("setpriv-on-the-old-install", True, sp[-500:])
         etc_before = n.succeed("find /etc/horcrux /var/lib/horcrux/m7 -printf '%p %s %T@\\n' 2>/dev/null | sort | sha256sum")
         rc, o = n.execute(f"{cli} preflight", 120)
         open(os.path.join(out, "m7-preflight.txt"), "w").write(o)
@@ -343,6 +346,54 @@ done; sync""")
             save_proof()
         else:
             m.note("migrate-skipped", True, "migrate=0")
+
+        # ---------------------------------------------------------------- 8b. THE BOOT LOADER IS REWRITTEN (grub-install --removable): capture, name the event
+        if args.get("bootchain", "1") not in ("", "0"):
+            m.phase("the boot loader is rewritten (grub-install --removable): PCRs and event log before and after")
+            ALLP = "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15"
+
+            def capture(tag):
+                n.execute("mountpoint -q /sys/kernel/security || mount -t securityfs none /sys/kernel/security", 30)
+                n.execute(f"tpm2_eventlog /sys/kernel/security/tpm0/binary_bios_measurements > /root/evlog-{tag}.yaml 2>/root/evlog-{tag}.err; "
+                          f"tpm2_pcrread sha256:{ALLP} > /root/pcrs-{tag}.txt 2>&1; "
+                          f"(find /boot/efi -type f -exec sha256sum {{}} + | sort -k2; mokutil --sb-state; efibootmgr -v; ls -lR /boot/efi) > /root/esp-{tag}.txt 2>&1; true", 120)
+                for f in (f"evlog-{tag}.yaml", f"pcrs-{tag}.txt", f"esp-{tag}.txt"):
+                    n.get_file(f"/root/{f}", os.path.join(out, f"m7-{f}"))
+
+            capture("before")
+            pcr_b = pcrs()
+            rc, o = n.execute(f"{cli} boot-files", 120)
+            open(os.path.join(out, "m7-boot-files.txt"), "w").write(o)
+            m.check("prediction-reads-the-real-shim", rc == 0 and "IS one of the levels read" in o, o[-600:])
+            rc, o = bg("grub-install", "grub-install --target=x86_64-efi --efi-directory=/boot/efi --removable && grub-mkconfig -o /boot/grub/grub.cfg", 900)
+            m.note("grub-install-ran", rc == 0, o[-600:])
+            # what an administrator does next: nothing special, just reboots. The boot service's stop action prepares the vault for the next boot at shutdown
+            # (the update hook does the same at once after a package; that path is tested against a real TPM in tools/measured/test-swtpm.sh)
+            o = ""
+            reboot()
+            capture("after")
+            pcr_a = pcrs()
+            mv = moved(pcr_b, pcr_a)
+            proof["bootloader_rewrite"] = {"pcrs_before": pcr_b, "pcrs_after": pcr_a, "moved": mv, "pcr7_moved": 7 in mv, 
+                                          "event": "EV_EFI_VARIABLE_AUTHORITY SbatLevel (shim's vendor GUID 605dab50-...), the only PCR 7 event after the separator; gone when shim is replaced by plain GRUB"}
+            m.note("grub-install-moved-these-pcrs", True, f"{mv} (PCR 7 moved: {7 in mv})")
+            m.check("pcr-7-did-move-so-the-prediction-was-needed", 7 in mv, f"moved {mv}")
+            ok = wait_vault(240)
+            proof["bootloader_rewrite"]["vault_opened_by_itself"] = ok
+            proof["unlock_survives_bootloader_rewrite"] = ok
+            m.check("vault-opens-after-the-boot-loader-was-rewritten", ok, f"PCRs moved {mv}")
+            if not ok:
+                rc, o = n.execute(f"{cli} unlock --recovery-key-file /root/recovery.key", 120)
+                m.check("recovery-key-opens-it-after-the-rewrite", rc == 0, o[-300:])
+                rc, o = n.execute(f"{cli} reseal --recovery-key-file /root/recovery.key", 300)
+                m.check("reseal-after-the-rewrite", rc == 0, o[-300:])
+            else:
+                m.check("vault-data-intact-after-the-rewrite", sig_vault() == sig0, "")
+                st = n.succeed("cat /var/lib/horcrux/m7/measured/state.json")
+                m.check("prepared-copies-removed-after-the-first-good-boot", '"next_boot": []' in st.replace("\n", "").replace("  ", "") or '"next_boot": []' in st, st[-300:])
+                reboot()
+                m.check("vault-opens-again-on-the-boot-after", wait_vault(240) and sig_vault() == sig0, "")
+            save_proof()
 
         # ---------------------------------------------------------------- 9. a different Secure Boot variable store: must refuse
         if args.get("sbkey", "1") not in ("", "0"):

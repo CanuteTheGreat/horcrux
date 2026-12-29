@@ -15,14 +15,47 @@ there, which fails on a non-empty directory.
   (`unlock --recovery-key`). It never falls back to an open vault.
 * `reseal`: new sealed generation after a deliberate Secure Boot key change; proven before the flip; generation N-1 is kept (a boot-environment rollback
   still finds a key that unseals or the recovery key opens). It needs the recovery key and refuses while the vault is open (the key cannot be checked then).
-* Kernel postinst hook `/etc/kernel/postinst.d/90-horcrux-measured`: after a kernel update checks the key still unseals and says so; it never changes the seal.
+* Kernel postinst hook `/etc/kernel/postinst.d/90-horcrux-measured`: after a kernel update checks the boot files on the EFI partition (see below) and that the key still unseals, and says so; it never changes the sealed policy.
+* `prepare-reboot`, `boot-files`, `pcr-events`: prepare the vault for a rewritten boot loader; list the boot files and the SBAT levels they carry; show the firmware event log of a PCR in words (`--diff` between two logs names the event that moved).
 * `attest quote|verify|status|accept`, API `/api/occlumency/measured`, `/attestation`, `/attestation/bundle?nonce=`, `/attestation/verify`, UI `/system/measured-boot`.
 
 ## Why PCR 7 and not 0/2/4
 
 PCR 0/2 (firmware) and 4 (boot loader) change with a firmware or loader update; sealing to them would lock the owner out after a normal update.
-PCR 7 changes only with the Secure Boot configuration (keys, db/dbx, enabled or not). PCRs 0/2/4 are refused by the CLI. The attestation reads PCR 0-9, 11, 14 and
+PCR 7 holds the Secure Boot configuration (keys, db/dbx, enabled or not) **and whatever the boot loader chain measures after it**: a kernel or initramfs update never moves it, but a boot loader or shim that is rewritten can (next section). PCRs 0/2/4 are refused by the CLI. The attestation reads PCR 0-9, 11, 14 and
 reports a change in the boot chain as "boot chain changed" (information, disk unlock unaffected) separately from "unlock policy changed" (vault will stay locked).
+
+## A boot loader or shim rewritten on the EFI partition moves PCR 7 (measured 2026-12-28)
+
+On a PUBLISHED old install in a nested VM with a software TPM (OVMF, no enrolled keys), `grub-install --removable` replaced the 1,036,008-byte shim at
+`EFI/BOOT/BOOTX64.EFI` by a 167,936-byte plain GRUB. After the reboot the sealed vault stayed **locked**. The firmware event logs of the two boots
+(`tpm2_eventlog`, kept as evidence in the run) differ in exactly one PCR 7 event, and replaying them gives the live values:
+
+| | events in PCR 7 |
+|---|---|
+| before (shim) | `SecureBoot`, `PK`, `KEK`, `db`, `dbx`, separator, **event 37: `EV_EFI_VARIABLE_AUTHORITY` `SbatLevel` (shim's vendor GUID 605dab50-e046-4300-abb6-3dd810dd8b23), data `sbat,1,2021030218\n`, sha256 `922e939a...`** |
+| after (plain GRUB) | the same six, nothing after the separator |
+
+PCR 7 was `127c18eb...` before and `b5710bf5...` after; the log of the first boot, replayed **without event 37**, gives exactly `b5710bf5...`. (PCRs 4, 8, 9 moved too and PCR 14 went to zero
+because shim's own measurements were gone; the policy does not use them.) The running system still unseals until the reboot, because the PCRs have not changed yet:
+the old "still unseals" message could not see this.
+
+What the product does now (`crates/horcrux-measured/src/{chain,predict,eventlog}.rs`, `seal::prepare_reboot`):
+
+1. Every boot, the unlock service records a fingerprint of the files under `EFI/` of the EFI partition.
+2. **Before the reboot** (the unlock service's stop action at shutdown, which also catches a manual `grub-install`; the kernel hook and the package's `pkg_postinst`
+   at once after an update; `horcrux measured prepare-reboot` by hand) the files are compared with the fingerprint. If they changed, the program reads this boot's event log,
+   checks that replaying it gives the live PCR 7, keeps the firmware configuration events as they are, and works out the values PCR 7 can have at the next boot:
+   no shim (configuration only), and a shim carrying each SBAT level found in the new files. Each value gets a **short-lived second sealed copy** of the key.
+3. At the next boot the normal copy is tried first, then the prepared ones. The first good unlock seals the key to the new boot (a new generation) and **removes the prepared copies**.
+4. **A changed Secure Boot key still locks the vault.** The prepared copies contain the firmware configuration events of this boot; with other keys PCR 7 is another value and no copy opens.
+   The protection is the same as before: PCR 7 accepts any boot chain the Secure Boot keys allow.
+5. When it cannot predict (no event log, a log that is not this boot's, the key no longer unseals, no copy could be made) it says so in plain words, before the reboot, and says where the recovery key is:
+   it was shown once at enrolment; `horcrux measured recovery-key` prints it again while the system runs (not after a reboot that locks the vault).
+
+Not covered, said plainly: the firmware's own authority events when Secure Boot is ON and the new loader is signed by a different certificate than the old one (the nested VM has no
+enrolled keys, so these events do not exist there; the program keeps the ones of this boot), a shim whose SBAT level is not written in its own file, and
+firmware that adds events of its own at the next boot. In those cases the vault may stay locked after the reboot and the recovery key opens it. Real hardware has not been tried.
 
 ## Limits (read these)
 
