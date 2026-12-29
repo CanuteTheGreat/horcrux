@@ -1,0 +1,1 @@
+gentoo/app-admin/rustinion-agent/files/rustinion.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222

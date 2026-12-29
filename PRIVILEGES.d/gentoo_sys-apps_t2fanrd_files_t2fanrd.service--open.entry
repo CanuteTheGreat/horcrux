@@ -1,0 +1,1 @@
+gentoo/sys-apps/t2fanrd/files/t2fanrd.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222

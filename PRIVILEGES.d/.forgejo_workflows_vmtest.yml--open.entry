@@ -1,0 +1,1 @@
+.forgejo/workflows/vmtest.yml | open | no top-level permissions: block (default token scope) (existing, not yet narrowed) | lane: least-privilege-20261222

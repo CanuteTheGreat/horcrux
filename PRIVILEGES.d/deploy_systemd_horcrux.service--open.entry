@@ -1,0 +1,1 @@
+deploy/systemd/horcrux.service | open | systemd service runs as root (root) (existing, not yet narrowed) | lane: least-privilege-20261222

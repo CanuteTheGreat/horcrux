@@ -1,0 +1,1 @@
+deploy/systemd/horcrux-api.service | open | broad capabilities: CAP_DAC_OVERRIDE,CAP_SYS_ADMIN,CAP_SYS_PTRACE (existing, not yet narrowed) | lane: least-privilege-20261222

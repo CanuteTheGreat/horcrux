@@ -1,0 +1,1 @@
+gentoo/t2/live/overlay/etc/init.d/hogshead-live | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222

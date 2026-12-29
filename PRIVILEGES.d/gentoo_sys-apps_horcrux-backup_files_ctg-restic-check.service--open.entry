@@ -1,0 +1,1 @@
+gentoo/sys-apps/horcrux-backup/files/ctg-restic-check.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222

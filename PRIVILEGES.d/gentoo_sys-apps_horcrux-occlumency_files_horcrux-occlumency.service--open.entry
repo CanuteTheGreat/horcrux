@@ -1,0 +1,1 @@
+gentoo/sys-apps/horcrux-occlumency/files/horcrux-occlumency.service | open | systemd service runs as root (no User=) (existing, not yet narrowed) | lane: least-privilege-20261222

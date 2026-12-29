@@ -1,0 +1,1 @@
+gentoo/app-emulation/qemu/qemu-11.2.0-r100.ebuild | open | ebuild installs a setuid/setgid file; ebuild sets file capabilities (existing, not yet narrowed) | lane: least-privilege-20261222

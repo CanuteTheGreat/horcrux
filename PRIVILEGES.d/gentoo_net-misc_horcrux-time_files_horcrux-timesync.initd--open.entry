@@ -1,0 +1,1 @@
+gentoo/net-misc/horcrux-time/files/horcrux-timesync.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222
