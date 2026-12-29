@@ -86,7 +86,7 @@ jobs:
           PY
           exit 0
       - name: Job stall guard report
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
         if: always()
