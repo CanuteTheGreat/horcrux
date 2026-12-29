@@ -1,0 +1,1 @@
+gentoo/app-emulation/horcrux-bin/files/horcrux-ha-fence.initd | open | OpenRC service runs as root (no command_user) (existing, not yet narrowed) | lane: least-privilege-20261222

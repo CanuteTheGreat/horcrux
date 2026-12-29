@@ -1,0 +1,1 @@
+gentoo/sys-apps/horcrux-idle-gate/horcrux-idle-gate-1.ebuild | open | ebuild installs a sudo rule (existing, not yet narrowed) | lane: least-privilege-20261222
