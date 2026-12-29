@@ -400,8 +400,41 @@ def fingerprint():
     return hashlib.sha256(der).hexdigest()
 
 
+def vm_sessions(vm):
+    st, body = call("GET", f"/console/{vm}/hxc/sessions", ok=None)
+    return body if st == 200 and isinstance(body, list) else []
+
+
+def settle(vm):
+    """The guest tools talk to ONE session at a time and the node keeps a vanished viewer's session until it times out (30 s,
+    session_idle_timeout_secs), so a copy in the guest meanwhile is asked of a viewer that is gone (run 68284: the web page's session
+    still held the link, the audit had `ask-created`, the native client was linked 5 s later and never heard of it). End what is left
+    the way an administrator does, then wait until the link is free."""
+    for _ in range(3):
+        old = vm_sessions(vm)
+        if not old:
+            return
+        for s in old:
+            call("DELETE", f"/console/{vm}/hxc/sessions/{s['id']}", ok=None)
+        end = time.time() + 15
+        while time.time() < end and vm_sessions(vm):
+            time.sleep(0.5)
+    until(lambda: not vm_sessions(vm), 20, f"no console session left on {vm[:8]}")
+
+
+def after_link(vm, fn):
+    """Run `fn` (a copy in the guest) once a session of this VM has the guest tools linked: before that nobody could be asked."""
+    def run():
+        end = time.time() + 60
+        while time.time() < end and not any((s.get("stats") or {}).get("guest_tools") for s in vm_sessions(vm)):
+            time.sleep(0.5)
+        fn()
+    return run
+
+
 def native(vm, user, answers, extra, actions=(), timeout=300):
     """Run the real horcrux-console headless; `actions` = [(seconds after start, fn)] run in the background. Returns the report."""
+    settle(vm)
     work = f"/tmp/native-{tag()}"
     os.makedirs(work + "/cfg", exist_ok=True); os.makedirs(work + "/home", exist_ok=True)
     env = dict(os.environ, HORCRUX_PASSWORD=PW[user], XDG_CONFIG_HOME=work + "/cfg", HOME=work + "/home")
@@ -409,7 +442,7 @@ def native(vm, user, answers, extra, actions=(), timeout=300):
             "--ask-answer", answers] + extra
     t0 = time.time()
     for at, fn in actions:
-        threading.Timer(at, fn).start()
+        threading.Timer(at, after_link(vm, fn)).start()
     p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
     lines = [ln for ln in p.stdout.strip().splitlines() if ln.startswith("{")]
     rep = json.loads(lines[-1]) if lines else {}
