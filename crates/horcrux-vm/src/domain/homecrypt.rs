@@ -14,7 +14,7 @@
 //! A conversion is crash safe: the record of the domain (its `home_encryption`) says which format the home volume has,
 //! [`Store::reconcile_home`] keeps exactly the volume of that format and removes every other one, so a power cut at any
 //! point either finishes the conversion or goes back, and never leaves the only copy deleted.
-use super::backend::{destroy_retry, io, private_dir, run, wait_for, Store};
+use super::backend::{destroy_retry, io, private_dir, run, wait_zvol, Store};
 use horcrux_common::domain::Backend;
 use horcrux_common::{Error, Result};
 use std::io::Write;
@@ -296,7 +296,7 @@ impl Store {
             };
         run("zfs", &["create", "-p", "-s", "-V", &bytes.to_string(), ds]).await?;
         let dev = Self::zvol_path(ds);
-        wait_for(&dev).await?;
+        wait_zvol(&dev, ds).await?;
         Ok(dev)
     }
 
@@ -467,7 +467,7 @@ impl Store {
                     }
                     run("zfs", &["rename", &home, &old]).await?;
                     run("zfs", &["rename", &new, &home]).await?;
-                    wait_for(&Self::zvol_path(&home)).await?;
+                    wait_zvol(&Self::zvol_path(&home), &home).await?;
                 }
                 Ok(())
             }
@@ -536,7 +536,7 @@ impl Store {
                     run("zfs", &["rename", &keep, &home]).await?;
                 }
                 let dev = Self::zvol_path(&home);
-                wait_for(&dev).await?;
+                wait_zvol(&dev, &home).await?;
                 Ok(dev)
             }
         }
