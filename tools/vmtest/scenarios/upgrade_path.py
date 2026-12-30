@@ -326,6 +326,28 @@ def define(args):
         m.check("plan-no-blocker-keyword-or-use-step", not problems, ", ".join(problems) + "\n" + plan[-1800:])
         # the test cannot judge the plan's source builds without the index: an unreadable binhost is the binhost's fault, never a silent pass
         m.check("binhost-index-readable", not index_down, "CAUSE=binhost-lag: the binhost index stayed unreadable after retries: " + "; ".join(index_down) + "\n" + plan[-800:])
+        if cls is not None and cls["real"]:
+            # Evidence for a "real" source build, taken BEFORE the check ends the run (nightly 20391: Portage planned [ebuild rR] x11-wm/mutter-50.6 although
+            # the binhost publishes exactly that version with the plan's USE and subslots; only plan[-1500:] reached the log, so the cause stayed unproven):
+            # the FULL plan reason (what causes the rebuild), the installed vs published build of each real package, and whether Portage takes the binary
+            # when asked for it alone or with --rebuilt-binaries.
+            atoms = " ".join(sorted({bh.split_cpv(c)[0] for c in cls["real"]}))
+            probe = r"""
+for p in "$@"; do echo "== installed $p"; for d in /var/db/pkg/$p-[0-9]*; do [ -d "$d" ] || continue
+  echo "$d"; for f in SLOT BUILD_TIME BUILD_ID repository USE; do echo "$f=$(cat $d/$f 2>/dev/null)"; done
+  echo "slot-op deps: $(grep -o '[^ ]*:[^ ]*/[^ ]*=' $d/RDEPEND 2>/dev/null)"; done; done
+echo "== installed subslots of what the plan names as the cause"
+for p in media-libs/harfbuzz media-libs/libdisplay-info dev-libs/libinput x11-libs/libxcb gnome-base/gnome-desktop media-libs/glycin media-video/pipewire x11-misc/colord; do
+  for d in /var/db/pkg/$p-[0-9]*; do [ -d "$d" ] && echo "$d $(cat $d/SLOT) build=$(cat $d/BUILD_ID 2>/dev/null)"; done; done
+echo "== emerge -pv --usepkgonly --nodeps $*"; emerge -pv --color=n --usepkgonly --nodeps "$@" 2>&1 | tail -12
+echo "== plan with --rebuilt-binaries"
+emerge -vpuUND --with-bdeps=y --color=n --rebuilt-binaries @world 2>&1 | grep -E '^\[(ebuild|binary).*(mutter|harfbuzz|libxcb|libinput|libdisplay)' | cut -c1-200
+"""
+            n.succeed("cat > /tmp/real-evidence.sh <<'EOS'\n" + probe + "EOS", timeout=60)
+            ev = n.execute("sh /tmp/real-evidence.sh " + atoms, 1500)[1]
+            why = plan[plan.find("causing rebuilds") - 40:][:2500] if "causing rebuilds" in plan else "(plan has no 'causing rebuilds' section)"
+            ev += "\n== plan, why Portage rebuilds\n" + why
+            m.note("real-source-build-evidence", False, ev[-6000:])
         if cls is not None:
             # REAL: the exact version is published by a binhost this system uses, yet Portage compiles it (USE or keyword mismatch). Never waited out.
             m.check("no-source-build-of-a-published-binary", not cls["real"], "CAUSE=real: " + ", ".join(cls["real"]) + "\n" + plan[-1500:])
