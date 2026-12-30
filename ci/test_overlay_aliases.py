@@ -95,6 +95,37 @@ class Aliases(unittest.TestCase):
         self.assertTrue(oa.is_alias(a))
         self.assertIn('IUSE="+lxc san +security"', a)  # the IUSE of the build as it was, not of today's template
 
+    def test_horizon_prunes_only_old_aliases_and_the_gate_stops_demanding_them(self):
+        hz = os.path.join(self.g, "app-emulation/horcrux-bin/alias-horizon")
+        for pkg in oa.PACKAGES:
+            for v in ("0.1.0", "0.1.0_p202612100000", "0.1.0_p202612200000", "0.2.0_pre202612261742"):
+                self.put(pkg, v)
+        self.commit("published")
+        for pkg in oa.PACKAGES:
+            for v in ("0.1.0_p202612100000", "0.1.0_p202612200000"):
+                oa.convert(os.path.join(self.g, pkg, pkg.split("/")[1] + "-" + v + ".ebuild"))
+        open(hz, "w").write("# horizon\n202612171228\n")
+        self.commit("aliases")
+        r = subprocess.run(["python3", "-I", SCRIPT, "prune", self.g], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("removed 2 ", r.stdout)  # one old alias per package
+        left = sorted(os.listdir(os.path.join(self.g, "app-emulation/horcrux-bin")))
+        self.assertNotIn("horcrux-bin-0.1.0_p202612100000.ebuild", left)
+        for keep in ("horcrux-bin-0.1.0.ebuild", "horcrux-bin-0.1.0_p202612200000.ebuild", "horcrux-bin-0.2.0_pre202612261742.ebuild"):
+            self.assertIn(keep, left)  # newer alias, template and real build are untouched
+        # the gate does not demand the pruned one although git history has it
+        r = subprocess.run(["python3", "-I", SCRIPT, "check", self.g, "--repo", self.t], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout)
+        # without the horizon file the same tree is red again
+        os.unlink(hz)
+        r = subprocess.run(["python3", "-I", SCRIPT, "check", self.g, "--repo", self.t], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 1, r.stdout)
+        # a real (non-alias) old ebuild is never removed by prune
+        open(hz, "w").write("202701010000\n")
+        self.put("app-emulation/horcrux-bin", "0.1.0_p202612010000")
+        subprocess.run(["python3", "-I", SCRIPT, "prune", self.g], capture_output=True, text=True)
+        self.assertTrue(os.path.exists(os.path.join(self.g, "app-emulation/horcrux-bin/horcrux-bin-0.1.0_p202612010000.ebuild")))
+
     def test_the_template_and_the_live_ebuild_are_not_builds(self):
         self.put("app-emulation/horcrux-bin", "0.1.0")
         self.put("app-emulation/horcrux-bin", "9999")

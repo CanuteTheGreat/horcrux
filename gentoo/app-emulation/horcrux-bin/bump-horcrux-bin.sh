@@ -89,3 +89,6 @@ if [ -f "$relpkg/horcrux-release-0.1.0.ebuild" ]; then
   echo "created $relpkg/horcrux-release-$pv.ebuild"
   prune "$relpkg" horcrux-release
 fi
+# Aliases of builds older than the ALIAS HORIZON (gentoo/app-emulation/horcrux-bin/alias-horizon: the oldest build a supported image can carry) are deleted:
+# no machine can have them any more. Only aliases, never a real ebuild; a missing horizon file deletes nothing.
+python3 -I "$aliaser" prune "$dir/../.."

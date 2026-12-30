@@ -16,6 +16,7 @@ one, and never masks the installed one; so Portage keeps the installed build unt
 
   overlay-aliases.py render FILE               the alias text of one ebuild (a real one or an alias: idempotent)
   overlay-aliases.py convert FILE              replace FILE by its alias (the prune step of bump-horcrux-bin.sh)
+  overlay-aliases.py prune GENTOO              delete the aliases (and only aliases) whose build stamp is older than the horizon of GENTOO/app-emulation/horcrux-bin/alias-horizon
   overlay-aliases.py write GENTOO [--repo R]   create the aliases of every version that is in the git history of R (default: the repository
                                                of this script) but has no ebuild in GENTOO (the text of its last commit)
   overlay-aliases.py check GENTOO [--repo R]   the publication gate: exit 1 when a version that was ever published has no ebuild; with
@@ -28,6 +29,12 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PACKAGES = ["app-emulation/horcrux-bin", "sys-apps/horcrux-release"]
+# The ALIAS HORIZON (2026-12-30): an alias is only needed while a machine can still carry that build. The file `alias-horizon` next to the horcrux-bin ebuilds
+# holds a 12-digit build stamp: the oldest build that an installation from a published image, or the oldest image CI still tests, can carry. Aliases of builds
+# older than that are deleted by the bump (bump-horcrux-bin.sh) and are no longer demanded by `check`/`write`. Raise it when the oldest supported image moves,
+# never lower it (an older build would need its ebuild back from git history: `write` brings it, with the horizon file lowered in the same commit).
+HORIZON_FILE = "app-emulation/horcrux-bin/alias-horizon"
+STAMP_RE = re.compile(r"_(?:pre|p)(\d{12})(?:-r\d+)?$")
 MARK = "# horcrux-alias"
 # versions that are dailies/releases of the product (not the live ebuild, not the 0.1.0 template, which stays a real file)
 VER = re.compile(r"^[0-9][0-9.]*(_(?:alpha|beta|pre|rc|p)[0-9]*)*(-r[0-9]+)?$")
@@ -159,6 +166,35 @@ def last_text(repo, pkg, version):
     return None
 
 
+def horizon(gentoo):
+    """the 12-digit stamp from alias-horizon, or '' when the file is absent (then nothing is ever below it)"""
+    try:
+        for ln in open(os.path.join(gentoo, HORIZON_FILE)):
+            ln = ln.split("#", 1)[0].strip()
+            if re.fullmatch(r"\d{12}", ln):
+                return ln
+    except OSError:
+        pass
+    return ""
+
+
+def below_horizon(version, hz):
+    m = STAMP_RE.search(version)
+    return bool(hz and m and m.group(1) < hz)
+
+
+def prune(gentoo):
+    """delete aliases older than the horizon; a real (non-alias) ebuild is never touched here"""
+    hz = horizon(gentoo)
+    gone = []
+    for pkg in PACKAGES:
+        for v, p in sorted(present(gentoo, pkg).items()):
+            if below_horizon(v, hz) and is_alias(open(p).read()):
+                os.remove(p)
+                gone.append(p)
+    return gone
+
+
 def present(gentoo, pkg):
     cat, pn = pkg.split("/")
     d = os.path.join(gentoo, pkg)
@@ -173,10 +209,11 @@ def present(gentoo, pkg):
 
 def missing(gentoo, repo):
     res = []
+    hz = horizon(gentoo)
     for pkg in PACKAGES:
         have = present(gentoo, pkg)
         for v in sorted(history_versions(repo, pkg)):
-            if v not in have:
+            if v not in have and not below_horizon(v, hz):
                 res.append((pkg, v))
     return res
 
@@ -194,6 +231,10 @@ def main(argv):
         print(("converted " if convert(argv[1]) else "already an alias ") + argv[1])
         return 0
     gentoo = argv[1]
+    if cmd == "prune":
+        gone = prune(gentoo)
+        print("removed %d alias ebuild(s) older than the horizon %s" % (len(gone), horizon(gentoo) or "(none)"))
+        return 0
     if cmd == "write":
         made = 0
         for pkg, v in missing(gentoo, repo):

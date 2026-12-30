@@ -1,0 +1,6 @@
+# ALIAS HORIZON (ci/overlay-aliases.py, bump-horcrux-bin.sh): 12-digit build stamp. Alias ebuilds of builds OLDER than this are deleted by the bump and no longer
+# demanded by `overlay-aliases.py check`. Builds at or after it keep their alias for ever (never deleted before the horizon moves).
+# Set 2026-12-30 to 202612171228 = the newest build before 2026-12-18, the day of the OLDEST image still in use: `upgrade-baseline-20261218` (upgrade-path-nightly,
+# migrate-old-installs, frames-migrated-install, occlumency-measured). Every machine installed from a published image carries a build at or after it; the owner's
+# hosts are at 202612261742. Raise it when the oldest supported image moves. Lowering it needs `overlay-aliases.py write` to bring the aliases back from git history.
+202612171228
