@@ -2235,6 +2235,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A raw image in a directory pool is grown as raw: `qemu-img resize -f qcow2` on it would fail or, worse, treat guest
+    /// data as a qcow2 header. The data stays, the new tail reads as zeros, a shrink and a too big grow leave the file alone.
+    #[tokio::test]
+    async fn resizing_a_raw_volume_grows_it_as_raw_and_keeps_the_data() {
+        let d = scratch("rawresize");
+        let m = pinned();
+        let mut p = pool("r", StorageType::Directory, d.to_str().unwrap());
+        p.available = 10;
+        m.pools.write().await.insert("r".into(), p);
+        let gb = 1024u64 * 1024 * 1024;
+        let img = d.join("rawdisk.qcow2");
+        let data: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&img, &data).unwrap();
+        assert_eq!(m.list_volumes("r").await.unwrap()[0].format, "raw");
+
+        m.resize_volume("r", "rawdisk", 2).await.unwrap();
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * gb);
+        let mut head = vec![0u8; 4096];
+        std::io::Read::read_exact(&mut std::fs::File::open(&img).unwrap(), &mut head).unwrap();
+        assert_eq!(head, data, "guest data changed by the resize");
+        assert_eq!(
+            m.list_volumes("r").await.unwrap()[0].format,
+            "raw",
+            "still not a qcow2 image"
+        );
+
+        // shrink and over-allocation are refused and leave the file as it is
+        assert!(m.resize_volume("r", "rawdisk", 1).await.is_err());
+        assert!(m.resize_volume("r", "rawdisk", 50).await.is_err());
+        assert_eq!(std::fs::metadata(&img).unwrap().len(), 2 * gb);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[tokio::test]
     async fn directory_volumes_list_resize_and_delete() {
         let d = scratch("vols");

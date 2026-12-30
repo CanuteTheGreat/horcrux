@@ -783,4 +783,303 @@ mod tests {
         assert!(dead, "helper {pid} outlived its parent thread");
         let _ = nix::sys::wait::waitpid(nix::unistd::Pid::from_raw(pid as i32), None);
     }
+
+    // ---- the gated archive write: the dump gives job.lock way while the archive is being written ------------------------
+
+    fn gate_on(dir: &Path) -> (YieldGate, impl Fn() -> std::fs::File + Clone) {
+        use horcrux_common::job_lock;
+        let path = dir.join("job.lock");
+        let open = move || {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .unwrap()
+        };
+        let held = std::sync::Arc::new(open());
+        assert!(job_lock::try_take_idle(&held).unwrap());
+        let gate = YieldGate::with_timing(
+            held,
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(50),
+        );
+        (gate, open)
+    }
+
+    /// Kill the tar / compressor processes that pack `staging` (found by their command line, so no other test's helpers).
+    fn kill_pack_helpers(staging: &Path) -> usize {
+        let needle = staging.to_string_lossy().to_string();
+        let mut n = 0;
+        for e in std::fs::read_dir("/proc").unwrap().flatten() {
+            let Some(pid) = e.file_name().to_str().and_then(|s| s.parse::<i32>().ok()) else {
+                continue;
+            };
+            let cmd = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).unwrap_or_default();
+            if cmd.contains(&needle) && matches!(comm.trim(), "tar" | "gzip") {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(pid),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// A host backup (or any job) that waits for job.lock while an archive is written gets the lock while the archive is still being
+    /// written, not when it is done; a pack that dies half way leaves neither the archive nor its `.partial`.
+    /// Event driven: the archive is a 4 GiB sparse file through gzip, which cannot end within the second the hand-over takes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_waiting_job_gets_job_lock_while_the_archive_is_written_and_a_killed_pack_leaves_nothing() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        const DEADLINE: Duration = Duration::from_secs(60);
+        let src = tempfile::tempdir().unwrap();
+        let f = std::fs::File::create(src.path().join("big.img")).unwrap();
+        f.set_len(4 << 30).unwrap();
+        std::fs::write(src.path().join("b.json"), b"{}").unwrap();
+        let names = vec!["big.img".to_string(), "b.json".to_string()];
+        let store = tempfile::tempdir().unwrap();
+        let out = store.path().join("x.tar.gz");
+        let locks = tempfile::tempdir().unwrap();
+        let (gate, open) = gate_on(locks.path());
+
+        let (dir, o, n) = (src.path().to_path_buf(), out.clone(), names.clone());
+        let pack = std::thread::spawn(move || {
+            write_archive_gated(&dir, &n, &o, &Compression::Gzip, Some(&gate))
+        });
+        let (got, got_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel::<()>();
+        let waiter = std::thread::spawn(move || {
+            let l = open();
+            l.lock().unwrap();
+            got.send(()).unwrap();
+            release_rx.recv().unwrap();
+            drop(l);
+        });
+        let end = Instant::now() + DEADLINE;
+        loop {
+            match got_rx.recv_timeout(Duration::from_millis(20)) {
+                Ok(()) => break,
+                Err(_) => {
+                    assert!(
+                        !pack.is_finished(),
+                        "the archive was finished before the waiting job got job.lock: no hand-over"
+                    );
+                    assert!(Instant::now() < end, "the waiting job never got job.lock");
+                }
+            }
+        }
+        assert!(
+            !pack.is_finished(),
+            "the waiting job got the lock only when the archive was done"
+        );
+        release.send(()).unwrap();
+        waiter.join().unwrap();
+        // half way: the pack dies (tar and gzip killed)
+        let end = Instant::now() + DEADLINE;
+        while kill_pack_helpers(src.path()) == 0 {
+            assert!(Instant::now() < end, "found no tar to kill");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let r = pack.join().unwrap();
+        assert!(r.is_err(), "a pack that was killed must not report success");
+        assert!(!out.exists(), "a half written archive under the final name");
+        assert!(
+            !PathBuf::from(format!("{}.partial", out.display())).exists(),
+            "a .partial file left behind"
+        );
+    }
+
+    #[test]
+    fn a_gated_write_with_an_idle_gate_writes_a_complete_archive() {
+        let (src, names) = payload();
+        let store = tempfile::tempdir().unwrap();
+        let locks = tempfile::tempdir().unwrap();
+        let (gate, _open) = gate_on(locks.path());
+        let out = store.path().join("g.tar.gz");
+        let stats =
+            write_archive_gated(src.path(), &names, &out, &Compression::Gzip, Some(&gate)).unwrap();
+        assert!(stats.is_none());
+        let dst = tempfile::tempdir().unwrap();
+        extract_archive(&out, dst.path(), &Compression::Gzip).unwrap();
+        for n in &names {
+            assert_eq!(
+                std::fs::read(dst.path().join(n)).unwrap(),
+                std::fs::read(src.path().join(n)).unwrap()
+            );
+        }
+        assert!(!PathBuf::from(format!("{}.partial", out.display())).exists());
+    }
+
+    #[test]
+    fn a_pack_that_cannot_finish_keeps_what_was_there_and_leaves_no_partial() {
+        let (src, names) = payload();
+        let store = tempfile::tempdir().unwrap();
+        // restore over existing data: an archive of that name exists: refused, and its bytes are untouched
+        let out = store.path().join("keep.tar");
+        std::fs::write(&out, b"the older backup").unwrap();
+        assert!(write_archive(src.path(), &names, &out, &Compression::None).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"the older backup");
+        assert!(!PathBuf::from(format!("{}.partial", out.display())).exists());
+        // a member that is not there: nothing is left under either name
+        let out2 = store.path().join("new.tar.gz");
+        let mut gone = names.clone();
+        gone.push("missing.bin".into());
+        assert!(write_archive(src.path(), &gone, &out2, &Compression::Gzip).is_err());
+        assert!(!out2.exists());
+        assert!(!PathBuf::from(format!("{}.partial", out2.display())).exists());
+    }
+
+    // ---- disks: real qemu-img, a healthy image, a damaged one, one that is already there -----------------------------------
+
+    fn qemu_img(args: &[&str]) {
+        assert!(
+            tool_present("qemu-img"),
+            "qemu-img (qemu-utils) is needed by these tests"
+        );
+        let o = Command::new("qemu-img").args(args).output().unwrap();
+        assert!(o.status.success(), "qemu-img {args:?}: {o:?}");
+    }
+
+    /// A raw file with a recognisable pattern and a qcow2 image of it.
+    fn disks() -> (tempfile::TempDir, PathBuf, PathBuf, Vec<u8>) {
+        let t = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..(2u32 << 20)).map(|i| (i % 253) as u8 + 1).collect();
+        let raw = t.path().join("d.raw");
+        std::fs::write(&raw, &data).unwrap();
+        let q = t.path().join("d.qcow2");
+        qemu_img(&[
+            "convert",
+            "-f",
+            "raw",
+            "-O",
+            "qcow2",
+            raw.to_str().unwrap(),
+            q.to_str().unwrap(),
+        ]);
+        (t, raw, q, data)
+    }
+
+    #[test]
+    fn disk_format_names_the_real_format_of_the_file() {
+        let (_t, raw, q, _) = disks();
+        assert_eq!(disk_format(&q, false).unwrap(), "qcow2");
+        assert_eq!(disk_format(&q, true).unwrap(), "qcow2");
+        assert_eq!(disk_format(&raw, false).unwrap(), "raw");
+        assert!(disk_format(&raw.with_extension("nope"), false).is_err());
+    }
+
+    #[test]
+    fn export_disk_writes_a_standalone_qcow2_with_the_same_content() {
+        let (t, raw, q, data) = disks();
+        for src in [&raw, &q] {
+            let dst = t.path().join(format!(
+                "out-{}.qcow2",
+                src.extension().unwrap().to_str().unwrap()
+            ));
+            export_disk(src, &dst, false).unwrap();
+            assert!(dst.is_file(), "export_disk reported success, wrote nothing");
+            assert_eq!(disk_format(&dst, false).unwrap(), "qcow2");
+            check_disk(&dst).unwrap();
+            let back = t.path().join("back.raw");
+            qemu_img(&[
+                "convert",
+                "-f",
+                "qcow2",
+                "-O",
+                "raw",
+                dst.to_str().unwrap(),
+                back.to_str().unwrap(),
+            ]);
+            assert_eq!(std::fs::read(&back).unwrap(), data);
+            std::fs::remove_file(&back).unwrap();
+        }
+    }
+
+    #[test]
+    fn export_disk_refuses_to_overwrite_and_reports_a_missing_source() {
+        let (t, _raw, q, _) = disks();
+        // restore over existing data: the target is there already, and stays what it was
+        let dst = t.path().join("exists.qcow2");
+        std::fs::write(&dst, b"existing data").unwrap();
+        assert!(export_disk(&q, &dst, false).is_err());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"existing data");
+        // no such source: an error that names it, and nothing is created
+        let gone = t.path().join("gone.qcow2");
+        let new = t.path().join("new.qcow2");
+        let e = export_disk(&gone, &new, false).unwrap_err().to_string();
+        assert!(e.contains("does not exist"), "{e}");
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn check_disk_passes_a_healthy_image_and_fails_a_damaged_one() {
+        let (t, _raw, q, _) = disks();
+        check_disk(&q).unwrap();
+
+        // cut short: the end of the data is gone
+        let cut = t.path().join("cut.qcow2");
+        let whole = std::fs::read(&q).unwrap();
+        std::fs::write(&cut, &whole[..whole.len() / 2]).unwrap();
+        assert!(check_disk(&cut).is_err(), "a truncated image passed");
+
+        // the refcount table overwritten
+        let bad = t.path().join("bad.qcow2");
+        let mut b = whole.clone();
+        let rt = u64::from_be_bytes(b[48..56].try_into().unwrap()) as usize;
+        for x in &mut b[rt..rt + 64] {
+            *x = 0xff;
+        }
+        std::fs::write(&bad, &b).unwrap();
+        assert!(check_disk(&bad).is_err(), "a damaged refcount table passed");
+
+        // not an image
+        let junk = t.path().join("junk.qcow2");
+        std::fs::write(&junk, vec![0x5au8; 65536]).unwrap();
+        assert!(check_disk(&junk).is_err());
+        assert!(check_disk(&t.path().join("none.qcow2")).is_err());
+    }
+
+    #[test]
+    fn an_extracted_archive_with_a_damaged_disk_does_not_verify() {
+        let (t, _raw, q, _) = disks();
+        let (sum, size) = sha256_file(&q).unwrap();
+        let m = Manifest {
+            format_version: FORMAT_VERSION,
+            backup_id: "b".into(),
+            target_type: TargetType::Vm,
+            target_id: "100".into(),
+            target_name: "vm".into(),
+            created_at: 0,
+            config: serde_json::json!({}),
+            runtime: None,
+            files: vec![ArchiveFile {
+                name: "d.qcow2".into(),
+                kind: "disk".into(),
+                size,
+                sha256: sum,
+                format: Some("qcow2".into()),
+                source: None,
+            }],
+        };
+        verify_extracted(t.path(), &m).unwrap();
+        // the same size and checksum recorded, but the disk is damaged (checksum caught first)
+        let mut b = std::fs::read(&q).unwrap();
+        let rt = u64::from_be_bytes(b[48..56].try_into().unwrap()) as usize;
+        for x in &mut b[rt..rt + 64] {
+            *x = 0xff;
+        }
+        std::fs::write(&q, &b).unwrap();
+        assert!(verify_extracted(t.path(), &m).is_err());
+        // a manifest made from the damaged file still fails on the disk check
+        let (sum2, size2) = sha256_file(&q).unwrap();
+        let mut m2 = m.clone();
+        m2.files[0].sha256 = sum2;
+        m2.files[0].size = size2;
+        assert!(verify_extracted(t.path(), &m2).is_err());
+    }
 }

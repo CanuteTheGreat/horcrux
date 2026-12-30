@@ -291,14 +291,7 @@ impl VmSnapshotManager {
     async fn create_lvm_snapshot(&self, lv_path: &str, snapshot_name: &str) -> Result<()> {
         // LVM path format: /dev/vg_name/lv_name. Snapshot size: 10G
         // (should be configurable).
-        let (vg, origin) = lv_of(lv_path)?;
-        super::hx::call(horcrux_helper::proto::Op::LvSnapshot {
-            vg: super::hx::vg(&vg)?,
-            origin: super::hx::lv(&origin)?,
-            name: super::hx::lv(snapshot_name)?,
-            size_bytes: 10 << 30,
-        })
-        .await?;
+        super::hx::call(lvm_snapshot_op(lv_path, snapshot_name)?).await?;
         tracing::info!("Created LVM snapshot: {}", snapshot_name);
         Ok(())
     }
@@ -768,6 +761,20 @@ fn rbd_uri(path: &str) -> String {
     } else {
         format!("rbd:{path}")
     }
+}
+
+/// Copy-on-write space given to an LVM snapshot: 10 GiB.
+const LVM_SNAPSHOT_BYTES: u64 = 10 << 30;
+
+/// The helper operation that snapshots the LV at `lv_path` (`/dev/<vg>/<lv>`).
+fn lvm_snapshot_op(lv_path: &str, snapshot_name: &str) -> Result<horcrux_helper::proto::Op> {
+    let (vg, origin) = lv_of(lv_path)?;
+    Ok(horcrux_helper::proto::Op::LvSnapshot {
+        vg: super::hx::vg(&vg)?,
+        origin: super::hx::lv(&origin)?,
+        name: super::hx::lv(snapshot_name)?,
+        size_bytes: LVM_SNAPSHOT_BYTES,
+    })
 }
 
 /// `vg` and `lv` of `/dev/<vg>/<lv>`.
@@ -1916,5 +1923,65 @@ mod tests {
             !m.tpm_copy_dir(&s2.id).exists(),
             "a VM without a TPM must not get a TPM copy"
         );
+    }
+
+    #[test]
+    fn an_rbd_path_gets_the_rbd_prefix_once() {
+        assert_eq!(rbd_uri("rbd/vm-100-disk-0"), "rbd:rbd/vm-100-disk-0");
+        assert_eq!(rbd_uri("rbd:rbd/vm-100-disk-0"), "rbd:rbd/vm-100-disk-0");
+        assert_eq!(rbd_uri("rbd:pool/img@snap"), "rbd:pool/img@snap");
+        // what is stored is what the snapshot tool is told about
+        assert_eq!(
+            ceph_snapshot_spec(&rbd_uri("pool/img"), "s1"),
+            "pool/img@s1"
+        );
+    }
+
+    #[test]
+    fn lv_of_splits_dev_vg_lv_and_refuses_anything_else() {
+        assert_eq!(
+            lv_of("/dev/vg0/vm-100-disk-0").unwrap(),
+            ("vg0".to_string(), "vm-100-disk-0".to_string())
+        );
+        // the vg and the lv are different parts of the path
+        assert_eq!(
+            lv_of("/dev/a/b").unwrap(),
+            ("a".to_string(), "b".to_string())
+        );
+        // a device-mapper style path has the same shape; extra parts are not part of the lv
+        assert_eq!(lv_of("/dev/vg0/lv/extra").unwrap().1, "lv");
+        for bad in [
+            "",
+            "/dev",
+            "/dev/vg0",
+            "vg0/lv",
+            "/mnt/vg0/lv",
+            "/srv/disk.qcow2",
+            "dev/vg0/lv",
+        ] {
+            assert!(
+                matches!(lv_of(bad), Err(horcrux_common::Error::InvalidConfig(_))),
+                "{bad:?} is not an LVM path"
+            );
+        }
+    }
+
+    #[test]
+    fn the_lvm_snapshot_asks_for_10_gib_of_copy_on_write_space_on_the_right_lv() {
+        assert_eq!(LVM_SNAPSHOT_BYTES, 10 * 1024 * 1024 * 1024);
+        let op = lvm_snapshot_op("/dev/vg0/vm-100-disk-0", "snap-1").unwrap();
+        let v = serde_json::to_value(&op).unwrap();
+        assert_eq!(v["op"], "lv_snapshot");
+        assert_eq!(v["vg"], "vg0");
+        assert_eq!(v["origin"], "vm-100-disk-0");
+        assert_eq!(v["name"], "snap-1");
+        assert_eq!(v["size_bytes"], 10u64 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
+    fn an_lvm_snapshot_of_a_path_that_is_not_an_lv_is_refused_before_any_helper_call() {
+        assert!(lvm_snapshot_op("/srv/disk.qcow2", "snap-1").is_err());
+        assert!(lvm_snapshot_op("/dev/vg0", "snap-1").is_err());
+        assert!(lvm_snapshot_op("/dev/vg0/lv", "bad name; rm").is_err());
     }
 }
