@@ -1,0 +1,32 @@
+name: Payload alarm (is the published package behind main?)
+
+# The alarm for the agents, never the owner: a RED run of this scheduled workflow is picked up by the CI red tracker (it watches scheduled runs on main)
+# and goes to the agents. Red when, for Horcrux or Patronus, the newest published package is more than 36 h behind main with relevant changes, or a package
+# that main needs in a test (an overlay package named by tools/vmtest, a workflow or a ci script) is not in the published overlay, or the alarm cannot look.
+# ci/payload-alarm.py holds the rules; payload-daily.yml / payload-nightly.yml are what should have published.
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "payload-alarm-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  alarm:
+    name: Published package versus main
+    runs-on: arm64-light
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+      - name: Compare
+        run: python3 -I ci/payload-alarm.py --limit-h 36
