@@ -518,6 +518,23 @@ pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
                 ],
             )?
         }
+        ZfsQuery::DatasetNames { dataset } => {
+            readable(ctx, dataset.as_str())?;
+            zfs(
+                ctx,
+                &[
+                    "list",
+                    "-H",
+                    "-o",
+                    "name",
+                    "-r",
+                    "-t",
+                    "filesystem,volume",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?
+        }
         ZfsQuery::Version {} => zfs(ctx, &["version"])?,
         ZfsQuery::Pools {} => zpool(
             ctx,

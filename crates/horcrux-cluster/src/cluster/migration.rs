@@ -801,7 +801,7 @@ impl MigrationManager {
             path = vm_storage_path
         );
 
-        let output = tokio::process::Command::new("ssh")
+        let output = crate::api_ssh()
             .arg("-o")
             .arg("BatchMode=yes")
             .arg("-o")
@@ -1002,7 +1002,7 @@ impl MigrationManager {
     /// Read CPU model name + feature flags from a remote node's
     /// `/proc/cpuinfo` over SSH.
     async fn remote_cpu_info(node: &str) -> Option<(String, HashSet<String>, String)> {
-        let output = tokio::process::Command::new("ssh")
+        let output = crate::api_ssh()
             .arg("-o")
             .arg("BatchMode=yes")
             .arg("-o")
@@ -1153,7 +1153,7 @@ impl MigrationManager {
     /// Read `MemAvailable` (bytes) from a remote node's `/proc/meminfo`
     /// over SSH.
     async fn remote_available_memory(node: &str) -> Option<u64> {
-        let output = tokio::process::Command::new("ssh")
+        let output = crate::api_ssh()
             .arg("-o")
             .arg("BatchMode=yes")
             .arg("-o")

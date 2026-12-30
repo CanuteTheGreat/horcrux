@@ -801,6 +801,9 @@ impl ZfsName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
 pub enum ZfsQuery {
+    DatasetNames {
+        dataset: ZfsName,
+    },
     PoolBytes {
         pool: PoolName,
     },

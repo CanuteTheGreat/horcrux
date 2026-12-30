@@ -275,18 +275,15 @@ async fn validate_base(state: &AppState, id: &str) -> Result<VmConfig, ApiError>
             "use a local regular qcow2 file without a cloud-init seed".into(),
         ));
     }
-    let info = tokio::process::Command::new("qemu-img")
-        .args(["info", "--output=json"])
-        .arg(disk)
-        .output()
-        .await?;
-    let info = if info.status.success() {
-        serde_json::from_slice::<serde_json::Value>(&info.stdout)?
-    } else {
-        return Err(ApiError::Conflict(
-            "could not read the sandbox base disk".into(),
-        ));
-    };
+    let path = horcrux_helper::proto::AbsPath::new(&disk.to_string_lossy())
+        .map_err(|e| ApiError::ValidationError(e.to_string()))?;
+    let reply = tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ImageInfo { path })
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|_| ApiError::Conflict("could not read the sandbox base disk".into()))?;
+    let info: serde_json::Value = serde_json::from_str(reply["text"].as_str().unwrap_or_default())?;
     if info["format"] != "qcow2"
         || info.get("backing-filename").is_some()
         || info.pointer("/format-specific/data/data-file").is_some()

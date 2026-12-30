@@ -50,3 +50,8 @@ pub mod cluster;
 #[cfg(feature = "cluster")]
 pub mod ha;
 pub mod migration;
+
+/// SSH stays in the API process so it always uses that account's keys and agent.
+pub fn api_ssh() -> tokio::process::Command {
+    tokio::process::Command::new("ssh")
+}

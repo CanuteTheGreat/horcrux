@@ -181,7 +181,7 @@ pub async fn ssh_run(src: &Source, cmd: &str) -> Result<Vec<u8>, ApiError> {
     let argv = src
         .ssh_argv()
         .ok_or_else(|| ApiError::Internal("not an SSH source".into()))?;
-    let out = tokio::process::Command::new(&argv[0])
+    let out = horcrux_cluster::api_ssh()
         .args(&argv[1..])
         .arg(cmd)
         .output()

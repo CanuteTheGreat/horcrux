@@ -771,7 +771,7 @@ impl FencingManager {
             FencingAction::Status => "uptime".to_string(),
         };
 
-        let mut ssh_cmd = tokio::process::Command::new("ssh");
+        let mut ssh_cmd = crate::api_ssh();
 
         if let Some(ref user) = device.username {
             ssh_cmd.arg("-l").arg(user);

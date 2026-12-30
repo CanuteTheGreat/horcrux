@@ -922,7 +922,7 @@ async fn fetch_ssh(
     let argv = src
         .ssh_argv()
         .ok_or_else(|| ApiError::Internal("not ssh".into()))?;
-    let mut child = Command::new(&argv[0])
+    let mut child = horcrux_cluster::api_ssh()
         .args(&argv[1..])
         .arg(format!("dd if={} bs=4M status=none", source::sq(remote)))
         .stdout(std::process::Stdio::piped())
@@ -2099,7 +2099,7 @@ async fn ssh_to_file(src: &Source, cmd: &str, to: &Path) -> Result<(), ApiError>
     let argv = src
         .ssh_argv()
         .ok_or_else(|| ApiError::Internal("not ssh".into()))?;
-    let mut child = Command::new(&argv[0])
+    let mut child = horcrux_cluster::api_ssh()
         .args(&argv[1..])
         .arg(cmd)
         .stdin(std::process::Stdio::null())

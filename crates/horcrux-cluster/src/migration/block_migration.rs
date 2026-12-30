@@ -10,7 +10,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
 use tokio::sync::RwLock;
 use tracing::{error, info};
 
@@ -241,7 +240,7 @@ impl BlockMigrationManager {
         );
 
         // Build qemu-img convert command via SSH
-        let mut cmd = Command::new("ssh");
+        let mut cmd = crate::api_ssh();
         cmd.arg(source_node)
             .arg("qemu-img")
             .arg("convert")
@@ -298,7 +297,7 @@ impl BlockMigrationManager {
             info!("Final sync for device {}", device.device_id);
 
             // Use rsync with --inplace and --sparse for efficient dirty block sync
-            let output = Command::new("ssh")
+            let output = crate::api_ssh()
                 .args([
                     "-o",
                     "StrictHostKeyChecking=no",
@@ -350,7 +349,7 @@ impl BlockMigrationManager {
         for device in devices {
             info!("Checking source device: {}", device.source_path.display());
 
-            let mut cmd = Command::new("ssh");
+            let mut cmd = crate::api_ssh();
             cmd.arg(source_node)
                 .arg("test")
                 .arg("-f")
@@ -378,7 +377,7 @@ impl BlockMigrationManager {
         // Check 3: Verify target directories exist
         for device in devices {
             if let Some(parent) = device.target_path.parent() {
-                let mut cmd = Command::new("ssh");
+                let mut cmd = crate::api_ssh();
                 cmd.arg(target_node).arg("mkdir").arg("-p").arg(parent);
 
                 cmd.status().await.map_err(|e| {

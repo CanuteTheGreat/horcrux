@@ -447,3 +447,10 @@ wbinfo, id, host, which and ldapsearch. These read public network state or
 use the caller's own directory and Kerberos identity. The enum fixes each
 argument layout, and the test enumerates every program. AD joins and leaves,
 kinit and kdestroy are excluded from this path.
+
+Cluster operations and Proxmox transfers construct SSH clients with
+`horcrux_cluster::api_ssh`. The API account owns the SSH identity, agent and
+known hosts. No SSH executable or SSH key is passed to the helper.
+Import cleanup checks the dataset name and child list before requesting a
+managed, idle dataset deletion. The sandbox reads image metadata through
+`image_info`.

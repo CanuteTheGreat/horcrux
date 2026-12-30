@@ -367,51 +367,51 @@ fn imported_at(state: &AppState, vm_id: &str) -> Option<String> {
     )
 }
 
-/// `used` bytes of a dataset, None when it does not exist.
-async fn zfs_used(ds: &str) -> Option<String> {
-    let o = tokio::process::Command::new("zfs")
-        .args(["list", "-H", "-p", "-o", "used", ds])
-        .output()
+async fn storage_call(op: horcrux_helper::proto::Op) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op))
         .await
-        .ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
-/// `zfs destroy -r` of a dataset that has no child file systems/volumes
-/// (only its own snapshots go with it).
+/// Used bytes of a readable dataset.
+async fn zfs_used(ds: &str) -> Option<String> {
+    use horcrux_helper::proto::{Op, ZfsName, ZfsQuery};
+    let dataset = ZfsName::new(ds).ok()?;
+    let reply = storage_call(Op::ZfsQuery {
+        query: ZfsQuery::Capacity { dataset },
+    })
+    .await
+    .ok()?;
+    Some(
+        reply["text"]
+            .as_str()?
+            .split_whitespace()
+            .next()?
+            .to_owned(),
+    )
+}
+
 async fn zfs_destroy(ds: &str) -> Result<(), String> {
-    let o = tokio::process::Command::new("zfs")
-        .args([
-            "list",
-            "-H",
-            "-o",
-            "name",
-            "-r",
-            "-t",
-            "filesystem,volume",
-            ds,
-        ])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    let n = String::from_utf8_lossy(&o.stdout).lines().count();
-    if !o.status.success() || n != 1 {
+    use horcrux_helper::proto::{Op, ZfsName, ZfsQuery};
+    let dataset = ZfsName::new(ds).map_err(|e| e.to_string())?;
+    let reply = storage_call(Op::ZfsQuery {
+        query: ZfsQuery::DatasetNames {
+            dataset: dataset.clone(),
+        },
+    })
+    .await?;
+    if reply["text"].as_str().unwrap_or_default().trim() != ds {
         return Err(format!(
             "{ds} has child datasets: kept (remove them by hand)"
         ));
     }
-    let o = tokio::process::Command::new("zfs")
-        .args(["destroy", "-r", ds])
-        .output()
-        .await
-        .map_err(|e| e.to_string())?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&o.stderr).trim().to_string())
-    }
+    storage_call(Op::ZfsDestroy {
+        dataset,
+        recursive: true,
+    })
+    .await?;
+    Ok(())
 }
 
 async fn domain_state(name: &str) -> Option<String> {
