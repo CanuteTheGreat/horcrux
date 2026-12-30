@@ -302,7 +302,9 @@ def provided_sonames(root):
 
 
 def binhost_index(root):
-    """{cat/pkg-ver: (requires, provides)} of the newest binary the cached binhost indexes list for each version"""
+    """{cat/pkg-ver: [(requires, provides), ...]} of EVERY binary the cached binhost indexes list for each version (one per USE variant: the plan
+    installs the one that matches this machine's USE, not the newest one, so a check must not judge the wrong variant: run 69779 refused
+    util-linux because the newest variant, built with selinux, needs libselinux.so.1)"""
     best = {}
     for dp, _dirs, files in os.walk(os.path.join(root, "var/cache/edb/binhost")):
         if "Packages" not in files:
@@ -310,8 +312,8 @@ def binhost_index(root):
         cpv, req, prov, bt = None, set(), set(), 0
 
         def flush():
-            if cpv and (cpv not in best or bt >= best[cpv][0]):
-                best[cpv] = (bt, req, prov)
+            if cpv:
+                best.setdefault(cpv, []).append((req, prov))
         with open(os.path.join(dp, "Packages"), errors="replace") as f:
             for ln in f:
                 if not ln.strip():
@@ -329,7 +331,12 @@ def binhost_index(root):
                     except ValueError:
                         pass
             flush()
-    return {k: (v[1], v[2]) for k, v in best.items()}
+    return best
+
+
+def instances(entry):
+    """the (requires, provides) variants of an index entry (a plain pair is one variant)"""
+    return entry if isinstance(entry, list) else [entry]
 
 
 def would_break(cpvs, index, provided):
@@ -338,12 +345,14 @@ def would_break(cpvs, index, provided):
     planned = set()
     for c in cpvs:
         if c in index:
-            planned |= index[c][1]
+            for _req, prov in instances(index[c]):
+                planned |= prov
     bad = {}
     for c in cpvs:
         if c not in index:
             continue
-        miss = sorted(so for so in index[c][0] if so not in provided and so not in planned)
+        # the variant with the fewest missing libraries is the one a machine with the matching USE gets
+        miss = min((sorted(so for so in req if so not in provided and so not in planned) for req, _prov in instances(index[c])), key=len)
         if miss:
             bad[c] = miss
     return bad

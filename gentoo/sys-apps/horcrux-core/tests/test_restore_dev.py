@@ -280,6 +280,14 @@ class T(unittest.TestCase):
             self.assertEqual(m.would_break(["dev-libs/unknown-1"], idx, prov), {})
             self.assertEqual(m.would_break(["app-misc/old-1"], idx, prov), {})
 
+    def test_would_break_judges_the_variant_that_fits_this_machine(self):
+        """two USE variants of one version (run 69779): the newest needs libselinux.so.1 which is not installed, the older one does not; the plan takes the fitting one"""
+        m = load()
+        idx = {"sys-apps/util-linux-2.42.4": [({"libselinux.so.1", "libc.so.6"}, set()), ({"libc.so.6"}, set())]}
+        self.assertEqual(m.would_break(["sys-apps/util-linux-2.42.4"], idx, {"libc.so.6"}), {})
+        idx = {"sys-apps/util-linux-2.42.4": [({"libselinux.so.1"}, set())]}
+        self.assertEqual(m.would_break(["sys-apps/util-linux-2.42.4"], idx, set()), {"sys-apps/util-linux-2.42.4": ["libselinux.so.1"]})
+
     def test_safe_binary_merge_leaves_out_a_binary_that_would_break_a_program(self):
         m = load()
         with tempfile.TemporaryDirectory() as r:
