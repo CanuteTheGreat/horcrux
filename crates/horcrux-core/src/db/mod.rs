@@ -110,27 +110,24 @@ impl Database {
     /// After something that must leave no trace was deleted (a disposable domain): fold the write-ahead log into the
     /// file and truncate it, so the log no longer holds the old pages. With `secure_delete` on (every connection) the
     /// deleted rows were zeroed in their pages. `full` also runs ONE `VACUUM` per database file (remembered in
-    /// `hx_scrub_done`) to clear the free pages of a database that was used before `secure_delete` was switched on.
+    /// the `settings` row `internal.db_scrub_vacuum_done`) to clear the free pages of a database that was used before `secure_delete` was switched on.
     pub async fn scrub(&self, full: bool) -> Result<()> {
         let err = |e: sqlx::Error| horcrux_common::Error::System(format!("database scrub: {e}"));
         if full {
-            sqlx::query("CREATE TABLE IF NOT EXISTS hx_scrub_done (at INTEGER NOT NULL)")
-                .execute(&self.pool)
-                .await
-                .map_err(err)?;
-            let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM hx_scrub_done")
+            // the mark lives in the `settings` table (a row nobody edits), so no table is created here
+            let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key = 'internal.db_scrub_vacuum_done'")
                 .fetch_one(&self.pool)
                 .await
                 .map_err(err)?;
             if done == 0 {
-                sqlx::query("VACUUM")
-                    .execute(&self.pool)
-                    .await
-                    .map_err(err)?;
-                sqlx::query("INSERT INTO hx_scrub_done (at) VALUES (strftime('%s','now'))")
-                    .execute(&self.pool)
-                    .await
-                    .map_err(err)?;
+                sqlx::query("VACUUM").execute(&self.pool).await.map_err(err)?;
+                sqlx::query(
+                    "INSERT OR REPLACE INTO settings (key, value, updated_by, updated_at) \
+                     VALUES ('internal.db_scrub_vacuum_done', '1', 'system', strftime('%s','now'))",
+                )
+                .execute(&self.pool)
+                .await
+                .map_err(err)?;
             }
         }
         // a reader that is open at that moment makes the checkpoint report `busy` (a row, not an error): try again a few times
