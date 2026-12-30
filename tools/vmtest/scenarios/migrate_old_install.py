@@ -167,7 +167,7 @@ done
 g=$1; p=$(python3 /root/hx_node.py api GET /vms/$g | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["body"]["disks"][0]["path"])')
 echo "disk $(sha256sum $p | cut -d' ' -f1)"
 qemu-img convert -O raw $p /tmp/sig.raw
-mkdir -p /mnt/sig; mount -o ro,loop,noload /tmp/sig.raw /mnt/sig
+mkdir -p /mnt/sig; mount -i -t ext4 -o ro,loop,noload /tmp/sig.raw /mnt/sig
 echo "files $(cd /mnt/sig && find . -type f -not -path './lost+found/*' -exec sha256sum {} + | sort -k2 | sha256sum | cut -d' ' -f1) $(cd /mnt/sig && find . -type f -not -path './lost+found/*' | wc -l)"
 umount /mnt/sig; rm -f /tmp/sig.raw
 """
