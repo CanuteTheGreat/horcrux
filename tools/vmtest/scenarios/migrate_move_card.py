@@ -29,7 +29,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-from vmtest import Disk, Network, Nic, NodeSpec, Test, cache  # noqa: E402
+from vmtest import CommandFailed, Disk, Network, Nic, NodeSpec, Test, Timeout, cache  # noqa: E402
 
 ALPINE = ("https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
           "157d353f8e54252cad2d9812a0d56bb7fa2231fc154a110e1d180d7480ef8b4f")
@@ -245,14 +245,48 @@ def define(args):
         def start_migrate():
             H.succeed(f"rm -f /var/log/mm.rc; (setsid sh -c 'horcrux role migrate start --move-card {card} --confirm-within {confirm_s}{vlan} > /var/log/mm.log 2>&1; echo $? > /var/log/mm.rc' </dev/null >/dev/null 2>&1 &)")
 
-        def owner(cmd):
-            # THROUGH the LAN, as the owner: at the host's own address, which since the move is the network VM's
-            return L.execute(f"{S} root@{CARD_IP} '{cmd}'", 30)[1].strip()
+        owner_polls = os.path.join(out, "owner-polls.log")
+
+        def owner(cmd, cap=12):
+            # THROUGH the LAN, as the owner: at the host's own address, which since the move is the network VM's.
+            # Every attempt has a hard cap, like a person who gives up on an ssh that hangs and tries again: run 69566 (and 69439-style flakes, 1 in 2):
+            # the first poll opened its connection in the second the card left the host; its segments went into a path that no longer knew the
+            # connection and TCP backed off (retransmits at 15, 30, then 121 s: pcap of the lab run), ConnectTimeout does not cover that, and the one
+            # serial shell of the LAN node sat in that ssh while every later poll queued behind it: the owner "saw" pending only when the window
+            # was over, and the test then waited 500 s for a state that had reverted long ago. A fresh connection works at once.
+            t = time.time()
+            rc, o = L.execute(f"timeout -s KILL {cap} {S} -o ServerAliveInterval=2 -o ServerAliveCountMax=2 root@{CARD_IP} '{cmd}'", cap + 25)
+            o = o.strip()
+            # every answer is kept (the red said "(last: False)" and nothing about what the owner had been told for 500 s)
+            with open(owner_polls, "a") as f:
+                f.write(f"{time.strftime('%H:%M:%S')} took={time.time() - t:.1f}s rc={rc} {cmd!r} -> {o[:300]!r}\n")
+            return o
+
+        def polls_tail(n=8):
+            try:
+                return "".join(open(owner_polls).readlines()[-n:])
+            except OSError:
+                return ""
 
         def owner_confirms():
-            H.wait_until(lambda: owner("horcrux-handover status").startswith("pending"), 500, 3, "owner sees pending through the new path")
-            owner("horcrux-handover confirm")
-            return owner("horcrux-handover status")
+            def pending():
+                o = owner("horcrux-handover status")
+                if o.startswith(("reverted", "refused")):
+                    # the move is over: nothing more to wait for (500 s were spent here when it was only `startswith("pending")`)
+                    raise CommandFailed(f"owner: the move ended before the owner could confirm: {o!r}\n{polls_tail()}")
+                return o.startswith("pending")
+            try:
+                H.wait_until(pending, CONFIRM + 240, 2, "owner sees pending through the new path")
+            except Timeout as e:
+                raise Timeout(f"{e}\n{polls_tail()}") from None
+            st = ""
+            for _ in range(6):
+                owner("horcrux-handover confirm")
+                st = owner("horcrux-handover status")
+                if st.endswith("confirmed"):
+                    break
+                time.sleep(1)
+            return st
 
         m.phase(f"case {case}")
         if case == "diagcheck":      # only the failure diagnostics are wanted (hx-diag.txt): proves them on this init system

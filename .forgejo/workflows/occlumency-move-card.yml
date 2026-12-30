@@ -139,3 +139,4 @@ jobs:
             /tmp/mc/out-*/probe.log
             /tmp/mc/out-*/hx-diag.txt
             /tmp/mc/out-*/lan-probe.log
+            /tmp/mc/out-*/owner-polls.log
