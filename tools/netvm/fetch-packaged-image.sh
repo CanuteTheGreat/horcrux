@@ -1,7 +1,7 @@
 #!/bin/bash
 # fetch-packaged-image.sh OUTDIR [ATOM]: install the net VM image PACKAGE from the ctg binhost with a normal `emerge --getbinpkg --usepkgonly` in a throw-away
 # Gentoo stage3 container (docker create / cp / start: no bind mounts) and copy what the package installs (initrd.img, manifest.json, manifest.json.asc)
-# to OUTDIR. Nothing is built or edited: the bytes are the binhost's package, which carries the archive the release workflow signed. The binhost's own
+# to OUTDIR (plus vmlinuz, the image's own kernel, when the package has one). Nothing is built or edited: the bytes are the binhost's package, which carries the archive the release workflow signed. The binhost's own
 # signing key is checked against the fingerprint pinned here before portage trusts it. Needs docker and network.
 set -euo pipefail
 OUT=$(mkdir -p "${1:?outdir}" && cd "$1" && pwd); ATOM=${2:-sys-apps/horcrux-netvm-image}
@@ -18,6 +18,7 @@ sh /tmp/setup.sh --arch amd64 --init openrc >/dev/null; sh /tmp/setup.sh --key-o
 emerge-webrsync -q >/dev/null 2>&1 || emerge --sync -q >/dev/null 2>&1 || true
 emerge --getbinpkg --usepkgonly --autounmask-continue --quiet $ATOM
 mkdir -p /out; cp /usr/share/horcrux/netvm/initrd.img /usr/share/horcrux/netvm/manifest.json /usr/share/horcrux/netvm/manifest.json.asc /out/
+[ ! -f /usr/share/horcrux/netvm/vmlinuz ] || cp /usr/share/horcrux/netvm/vmlinuz /out/
 qlist -Iv horcrux-netvm-image > /out/package.txt
 EOS
 docker create --name "$NAME" "$IMG" bash /inner.sh >/dev/null

@@ -11,6 +11,9 @@ on:
     branches: [main]
     paths:
       - 'tools/netvm/patronus-image/**'
+      - 'tools/kernel/guest.config'
+      - 'tools/kernel/build-kernel.sh'
+      - 'tools/kernel/kernel.pin'
       - 'crates/horcrux-netvm/src/image.rs'
       - 'ci/netvm-image-refusals.sh'
       - 'ci/netvm-image-stale.py'
@@ -37,6 +40,8 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
         env:
           JOB_STALL_MIN: "45"
+      - name: The image carries its own kernel everywhere it is listed (self-test)
+        run: python3 -I ci/test_netvm_image_kernel.py
       - name: Is a rebuild needed? (a scheduled run rebuilds only when a package in the published image has a newer published version)
         run: |
           if [ "$GITHUB_EVENT_NAME" = schedule ]; then
@@ -52,6 +57,13 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang libvirt-dev libpam0g-dev gnupg python3 curl >/dev/null
           cargo build -p horcrux-cli
+      - name: Build the net VM's own kernel (tools/kernel/guest.config: what Patronus' ruleset needs), the same one the lab boots
+        if: env.SKIP != '1'
+        run: |
+          set -eu
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils >/dev/null
+          PROFILE=guest JOBS=4 bash tools/kernel/build-kernel.sh /tmp/gk
+          ls -l /tmp/gk/bzImage
       - name: Build the image from the published Patronus packages (stage3 container, binary packages only)
         if: env.SKIP != '1'
         run: |
@@ -60,8 +72,9 @@ jobs:
           echo "$ver" > /tmp/image-version
           name=hx-netvm-image-$$
           docker rm -f "$name" >/dev/null 2>&1 || true
-          docker create --name "$name" --memory 6g --cpus 4 -e HX_SRC=/hx gentoo/stage3:amd64-openrc bash -c 'bash /hx/tools/netvm/patronus-image/build.sh /out/img '"$ver" >/dev/null
+          docker create --name "$name" --memory 6g --cpus 4 -e HX_SRC=/hx -e HX_KERNEL=/hx-bzImage gentoo/stage3:amd64-openrc bash -c 'bash /hx/tools/netvm/patronus-image/build.sh /out/img '"$ver" >/dev/null
           docker cp "$GITHUB_WORKSPACE" "$name:/hx"
+          docker cp /tmp/gk/bzImage "$name:/hx-bzImage"
           docker start -a "$name" 2>&1 | tail -40
           mkdir -p /tmp/img; docker cp "$name:/out/img/." /tmp/img/; docker rm -f "$name" >/dev/null
           ls -l /tmp/img; test -s /tmp/img/initrd.img -a -s /tmp/img/manifest.json

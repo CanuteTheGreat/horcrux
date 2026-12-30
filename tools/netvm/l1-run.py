@@ -97,6 +97,9 @@ if phase("update"):
     # the live net VM is the PACKAGED Patronus image, checked by the host, not a test initramfs
     chk("boots_packaged_image.patronus-image-booted", "patronus image" in (g("image-banner") or "") and "firewall loaded (patronus)" in (g("image-firewall") or ""), f"{g('image-banner')} | {g('image-firewall')}")
     chk("boots_packaged_image.host-verified-it-first", re.search(r"image \d+ verified \([0-9A-F]{40}\)", g("image-host-verdict") or "") is not None and "active:" in (g("image-status") or ""), f"{g('image-host-verdict')} | {g('image-status')}")
+    # when the package carries its own kernel (the image workflow builds it into the signed manifest), the net VM must have been started with THAT one
+    if g("image-package-has-kernel") == "yes":
+        chk("boots_packaged_image.own-kernel", re.search(r"-kernel /var/lib/horcrux/occlumency/netvm/images/\d+/vmlinuz", g("image-kernel") or "") is not None, g("image-kernel"))
     chk("boots_packaged_image.no-test-initramfs-for-the-good-net-vm", g("image-no-test-initramfs") == "yes", g("image-no-test-initramfs"))
     chk("update_proxy_signature_checked.good-bundle-accepted", g("update-good-rc") == "0", g("update-good-out"))
     # A refusal only counts when (1) the SAME live net VM accepted the good bundle before (no restart in between), (2) the fetch did not fail for a

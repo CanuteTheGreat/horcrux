@@ -46,6 +46,8 @@ try:
 except Exception as e:  # noqa
     print(f"error: {e}", file=sys.stderr); sys.exit(2)
 why = []
+if "vmlinuz" not in [f.get("name") for f in manifest.get("files", [])]:
+    why.append("the image has no kernel of its own (vmlinuz is not in its signed manifest)")
 for cpv in manifest["packages"]:
     n, v = split(cpv)
     if n in idx and vkey(idx[n]) > vkey(v):

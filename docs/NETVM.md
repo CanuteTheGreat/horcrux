@@ -90,7 +90,7 @@ No ebuild is pushed to this repo, so nothing needs a bot with write access to ma
 **A fix in a package of the image reaches it by itself:** the image is built from the NEWEST published version of Patronus, nftables, dnsmasq, iproute2, curl and
 busybox, and nothing in this repo changes when Patronus publishes, so the workflow also runs every 6 hours and rebuilds and republishes when
 `ci/netvm-image-stale.py` finds a package in the published image with a newer published version. A host then gets it with its next `emerge --update`; the
-net VM boots the new image at its next start (`horcrux netvm restart`), after the host verified it. The package installs `initrd.img`, `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`.
+net VM boots the new image at its next start (`horcrux netvm restart`), after the host verified it. The package installs `initrd.img`, `vmlinuz` (the net VM's own kernel, built by the image workflow from `tools/kernel/guest.config`, the configuration that carries what Patronus' ruleset needs), `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`. The manifest signs the kernel like the initramfs: a changed kernel is refused with `changed: file vmlinuz: sha256 ...`, and a host needs no kernel of its own for the net VM.
 
 **The host checks it again** (`crates/horcrux-netvm/src/image.rs`), with the key pinned on the host (`update_proxy.trust_key`, which may hold two keys
 during a key change; remove the old one afterwards): signature present and valid over the manifest bytes, then the manifest, then every file's
@@ -111,8 +111,7 @@ the host verifies it (release key) and boots it, and on that live net VM `tools/
 changed, a wrong-key and an unsigned bundle are each refused with the host's real reason while the VM keeps running and a domain still reaches the outside through
 it, then a good newer bundle is accepted. The only test image left in the lab is the deliberately hostile net VM.
 
-**Not shown:** real hardware, real DMA isolation (nested KVM with an emulated IOMMU); the packaged image's kernel (the lab boots its own small guest kernel,
-`tools/kernel/guest.config`, which carries what Patronus' ruleset needs).
+**Not shown:** real hardware, real DMA isolation (nested KVM with an emulated IOMMU). The package's own kernel booting the net VM is shown by the lab step `boots_packaged_image.own-kernel`, which runs only when the installed package has a `vmlinuz`; until a package with one is on the binhost the lab boots its own small guest kernel (`tools/kernel/guest.config`).
 
 ## Privileges (read by `ci/privgate.py`)
 

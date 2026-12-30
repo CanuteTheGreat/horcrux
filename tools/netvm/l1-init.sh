@@ -143,6 +143,9 @@ say image-banner "$(grep -a 'netvm: starting' /var/log/horcrux/netvm-console.log
 say image-firewall "$(grep -a 'netvm: firewall loaded (patronus)' /var/log/horcrux/netvm-console.log | tail -1 | tr -d '\r')"
 say image-host-verdict "$(grep 'horcrux-netvm: image .* verified' /var/log/horcrux/netvmd.log | tail -1 | cut -c1-200)"
 say image-status "$(horcrux netvm image status 2>&1 | tr '\n' ';' | cut -c1-300)"
+# which kernel the live net VM was started with: the package's own (in the host's verified image store) or the lab's
+say image-kernel "$(tr '\0' ' ' < /proc/$(cat /run/horcrux/occlumency/netvm.pid 2>/dev/null || echo 0)/cmdline 2>/dev/null | grep -o -e '-kernel [^ ]*' | head -1)"
+say image-package-has-kernel "$([ -f /usr/share/horcrux/netvm/vmlinuz ] && echo yes || echo no)"
 say image-no-test-initramfs "$([ -e /opt/l2/initrd-netvm.gz ] && echo NO || echo yes)"
 # good, then the four refusals (older, changed, wrong key, no signature), each against the SAME live VM with the domain's network watched, then a newer good one
 for b in good replay tampered wrongkey nosig newer; do

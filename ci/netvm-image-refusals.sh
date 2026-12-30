@@ -25,6 +25,13 @@ import sys
 p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)
 P
 echo "--- changed"; want changed 'changed: file initrd.img: sha256 .* is not the signed' "$hx" netvm image verify "$w/changed" --key "$key"
+if [ -f "$dir/vmlinuz" ]; then   # the image's own kernel is covered by the signed manifest like the initramfs
+  cp -r "$dir" "$w/changedk"; python3 - "$w/changedk/vmlinuz" <<'P'
+import sys
+p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)
+P
+  echo "--- changed kernel"; want changedkernel 'changed: file vmlinuz: sha256 .* is not the signed' "$hx" netvm image verify "$w/changedk" --key "$key"
+fi
 echo "--- wrong key"; want wrongkey '^Error: signature: ' "$hx" netvm image verify "$dir" --key "$other"
 cp -r "$dir" "$w/nosig"; rm -f "$w/nosig/manifest.json.asc"
 echo "--- missing signature"; want missingsig 'missing signature: manifest.json.asc does not exist' "$hx" netvm image verify "$w/nosig" --key "$key"

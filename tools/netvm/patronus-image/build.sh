@@ -46,6 +46,9 @@ echo "$VER" > "$R/etc/hx-image-version"
 # what went in, by package version (signed with the manifest)
 qlist -ICv $PKGS | sort > "$OUT/packages.txt"
 ( cd "$R" && find . | cpio -o -H newc --quiet | gzip -9 ) > "$OUT/initrd.img"
+# the net VM's OWN kernel (HX_KERNEL = the bzImage the workflow built from tools/kernel/guest.config, which carries what Patronus' ruleset needs): it travels in the
+# signed manifest next to the initramfs, so a host boots exactly the kernel the image was made for and needs no kernel of its own for the net VM
+if [ -n "${HX_KERNEL:-}" ]; then cp "$HX_KERNEL" "$OUT/vmlinuz"; chmod 644 "$OUT/vmlinuz"; fi
 python3 - "$OUT" "$VER" <<'PY'
 import hashlib, json, sys, time, os
 out, ver = sys.argv[1:3]
@@ -53,9 +56,9 @@ def ent(n):
     b = open(os.path.join(out, n), "rb").read()
     return {"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()}
 pk = [l.strip() for l in open(os.path.join(out, "packages.txt")) if l.strip()]
-m = {"version": 1, "kind": "netvm-image", "created": int(os.environ.get("HX_CREATED", time.time())), "packages": pk, "files": [ent("initrd.img")]}
+m = {"version": 1, "kind": "netvm-image", "created": int(os.environ.get("HX_CREATED", time.time())), "packages": pk, "files": [ent("initrd.img")] + ([ent("vmlinuz")] if os.path.exists(os.path.join(out, "vmlinuz")) else [])}
 open(os.path.join(out, "manifest.json"), "w").write(json.dumps(m, separators=(",", ":")))
-print("image", ver, m["files"][0]["size"], "bytes,", len(pk), "packages")
+print("image", ver, [f["name"] for f in m["files"]], len(pk), "packages")
 PY
 rm -f "$OUT/packages.txt"
-echo "built $OUT ($(du -h "$OUT/initrd.img" | cut -f1) initramfs)"
+echo "built $OUT ($(du -h "$OUT/initrd.img" | cut -f1) initramfs$([ -f "$OUT/vmlinuz" ] && echo ", $(du -h "$OUT/vmlinuz" | cut -f1) kernel"))"
