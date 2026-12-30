@@ -57,7 +57,7 @@ jobs:
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang libvirt-dev libpam0g-dev gnupg python3 curl >/dev/null
           cargo build -p horcrux-cli
-      - name: Build the net VM's own kernel (tools/kernel/guest.config: what Patronus' ruleset needs), the same one the lab boots
+      - name: Build the net VM's own kernel (the guest profile, the one the lab boots)
         if: env.SKIP != '1'
         run: |
           set -eu

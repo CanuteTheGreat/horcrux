@@ -40,6 +40,14 @@ class ImageKernel(unittest.TestCase):
         self.assertIn("image-kernel", rd("tools/netvm/l1-init.sh"))
         self.assertIn("own-kernel", rd("tools/netvm/l1-run.py"))
 
+    def test_workflow_step_names_are_valid_yaml(self):
+        # an unquoted "word: more" in a step name makes the whole file unparseable and the run fails with no job at all
+        import re
+        for n, line in enumerate(open(os.path.join(ROOT, ".forgejo/workflows/occlumency-netvm-image.yml")), 1):
+            m = re.match(r"\s*- name: (.*)$", line)
+            if m and m.group(1)[:1] not in "\"'" and ": " in m.group(1):
+                self.fail(f"line {n}: unquoted ': ' in a step name: {line.strip()}")
+
     def test_the_host_prefers_the_images_kernel(self):
         s = rd("crates/horcrux-netvm/src/real.rs")
         self.assertIn('f.name == "vmlinuz"', s)
