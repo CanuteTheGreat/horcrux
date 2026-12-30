@@ -1175,7 +1175,10 @@ async fn upgrade_status() -> Json<UpgradeStatus> {
     // the packages are installed (installed == pinned) but a daemon type still runs the old release: the upgrade is in progress, the target
     // is the installed release, and the next step is that daemon type's restart (this used to answer `null` between `packages` and `finish`)
     if let (None, Some(im), Some(d)) = (target, cat.installed_major, &daemons) {
-        if d.by_type.iter().any(|(_, l)| l.iter().any(|(m, _)| *m < im)) {
+        if d.by_type
+            .iter()
+            .any(|(_, l)| l.iter().any(|(m, _)| *m < im))
+        {
             target = Some(im);
         }
     }
@@ -1661,11 +1664,14 @@ mod tests {
     fn the_end_of_an_upgrade_is_due_until_noout_is_cleared_and_the_release_required() {
         let mid = serde_json::json!({"flags_set": ["noout", "sortbitwise"], "require_osd_release": "tentacle"});
         assert!(finish_pending(&mid, 21));
-        let flags_only = serde_json::json!({"flags": "noout,sortbitwise", "require_osd_release": "umbrella"});
+        let flags_only =
+            serde_json::json!({"flags": "noout,sortbitwise", "require_osd_release": "umbrella"});
         assert!(finish_pending(&flags_only, 21));
-        let old_release = serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "tentacle"});
+        let old_release =
+            serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "tentacle"});
         assert!(finish_pending(&old_release, 21));
-        let done = serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "umbrella"});
+        let done =
+            serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "umbrella"});
         assert!(!finish_pending(&done, 21));
         assert!(!finish_pending(&serde_json::json!({}), 21));
     }
