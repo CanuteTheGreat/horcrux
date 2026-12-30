@@ -1,6 +1,8 @@
 //! Fixed reads under the API account. No joins, password changes or service actions.
 #[derive(Clone, Copy)]
 pub(crate) enum Probe<'a> {
+    Settle,
+    Vzdump(&'a str),
     Ip4,
     Neighbors,
     FindMount(&'a str),
@@ -26,6 +28,16 @@ pub(crate) enum Probe<'a> {
 impl<'a> Probe<'a> {
     fn command(self) -> (&'static str, Vec<&'a str>) {
         match self {
+            Self::Settle => ("udevadm", vec!["settle", "-t", "2"]),
+            Self::Vzdump(path) => {
+                let flag = tar_flag(path);
+                let mut args = Vec::new();
+                if !flag.is_empty() {
+                    args.push(flag);
+                }
+                args.extend(["-xOf", path, "./etc/vzdump/pct.conf"]);
+                ("tar", args)
+            }
             Self::Ip4 => ("ip", vec!["-j", "-4", "addr", "show"]),
             Self::Neighbors => ("ip", vec!["-j", "-4", "neigh", "show"]),
             Self::FindMount(path) => ("findmnt", vec!["-n", "-o", "SOURCE,FSTYPE", "-T", path]),
@@ -80,12 +92,28 @@ pub(crate) async fn unprivileged_probe(probe: Probe<'_>) -> std::io::Result<std:
         .await
 }
 
+fn tar_flag(name: &str) -> &'static str {
+    if name.ends_with(".zst") {
+        "--zstd"
+    } else if name.ends_with(".gz") || name.ends_with(".tgz") {
+        "-z"
+    } else if name.ends_with(".lzo") {
+        "--lzop"
+    } else if name.ends_with(".xz") {
+        "-J"
+    } else {
+        ""
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Probe::*;
     #[test]
     fn exact_probe_programs() {
         let programs = [
+            Settle,
+            Vzdump("/backup.tar.gz"),
             Ip4,
             Neighbors,
             FindMount("/"),
@@ -111,6 +139,8 @@ mod tests {
         assert_eq!(
             programs,
             [
+                "udevadm",
+                "tar",
                 "ip",
                 "ip",
                 "findmnt",

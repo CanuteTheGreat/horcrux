@@ -890,11 +890,14 @@ fn free_bytes(dir: &Path) -> u64 {
 pub(super) fn low_priority(program: &str) -> Command {
     let mut c = Command::new("nice");
     c.args(["-n", "19"]);
-    if std::process::Command::new("ionice")
-        .arg("-h")
-        .output()
-        .is_ok()
-    {
+    use std::os::unix::fs::PermissionsExt;
+    if std::env::var_os("PATH").is_some_and(|paths| {
+        std::env::split_paths(&paths).any(|dir| {
+            dir.join("ionice")
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+    }) {
         c.args(["ionice", "-c", "3"]);
     }
     c.arg(program);

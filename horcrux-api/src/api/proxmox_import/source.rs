@@ -353,16 +353,11 @@ async fn list_vzdump(path: &Path) -> Result<Vec<Guest>, ApiError> {
                 "{name} is not a container vzdump archive (vzdump-lxc-<id>-<time>.tar[.zst|.gz])"
             ))
         })?;
-    let flag = tar_flag(&name);
-    let mut cmd = tokio::process::Command::new("tar");
-    if !flag.is_empty() {
-        cmd.arg(flag);
-    }
-    let out = cmd
-        .arg("-xOf")
-        .arg(path)
-        .arg("./etc/vzdump/pct.conf")
-        .output()
+    use crate::api::probes::{unprivileged_probe, Probe};
+    let archive = path
+        .to_str()
+        .ok_or_else(|| ApiError::BadRequest("invalid archive path".into()))?;
+    let out = unprivileged_probe(Probe::Vzdump(archive))
         .await
         .map_err(|e| ApiError::Internal(format!("tar: {e}")))?;
     if !out.status.success() {
@@ -377,20 +372,6 @@ async fn list_vzdump(path: &Path) -> Result<Vec<Guest>, ApiError> {
         conf: String::from_utf8_lossy(&out.stdout).to_string(),
         showcmd: None,
     }])
-}
-
-pub fn tar_flag(name: &str) -> &'static str {
-    if name.ends_with(".zst") {
-        "--zstd"
-    } else if name.ends_with(".gz") || name.ends_with(".tgz") {
-        "-z"
-    } else if name.ends_with(".lzo") {
-        "--lzop"
-    } else if name.ends_with(".xz") {
-        "-J"
-    } else {
-        ""
-    }
 }
 
 async fn list_ssh(src: &Source) -> Result<Vec<Guest>, ApiError> {

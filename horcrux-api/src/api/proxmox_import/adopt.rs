@@ -936,10 +936,8 @@ pub async fn materialize(
                 a.device_wait().as_secs()
             )));
         }
-        let _ = tokio::process::Command::new("udevadm")
-            .args(["settle", "-t", "2"])
-            .output()
-            .await;
+        use crate::api::probes::{unprivileged_probe, Probe};
+        let _ = unprivileged_probe(Probe::Settle).await;
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
 }
