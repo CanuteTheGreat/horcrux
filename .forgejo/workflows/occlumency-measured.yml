@@ -40,7 +40,6 @@ jobs:
     # PM 2026-12-30: the big VM workflows are spaced. ci/kvm-gate.py says why a run is skipped; nothing is dropped (see its header).
     runs-on: linux-any
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 15
     outputs:
       run: ${{ steps.g.outputs.run }}
       leg: ${{ steps.g.outputs.leg }}
