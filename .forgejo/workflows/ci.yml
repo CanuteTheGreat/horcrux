@@ -320,7 +320,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: python3 -m unittest discover -s ci/ux-qa -p 'test_*.py'
       - name: Positioning text matches its single source (README, docs, ebuilds, UI tagline, site)
-        run: python3 positioning/gen.py check
+        run: python3 positioning/gen.py check && python3 positioning/test_claims.py
       - name: The Page.goto retry for net::ERR_NETWORK_CHANGED is identical in every browser test that starts a VM
         run: python3 horcrux-api/tests/hx_goto_check.py
       - name: "The site builds and its claims pass the audit gate (site/check.py; run 67048 failed only at deploy, after landing)"
