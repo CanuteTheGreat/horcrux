@@ -808,6 +808,30 @@ fn exited_during_start(pid_seen: bool, up: bool) -> bool {
     pid_seen && !up
 }
 
+/// What a start does about the same-host raw-frame ring (`shm_frames`).
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum FrameRingPlan {
+    /// Not asked for.
+    Off,
+    /// Asked for, but the API runs without root: the ring is a root-made file the API cannot create.
+    NotWithHelper,
+    /// Make it.
+    Create,
+}
+
+fn frame_ring_plan(shm_frames: bool, helper_mode: bool) -> FrameRingPlan {
+    match (shm_frames, helper_mode) {
+        (false, _) => FrameRingPlan::Off,
+        (true, true) => FrameRingPlan::NotWithHelper,
+        (true, false) => FrameRingPlan::Create,
+    }
+}
+
+/// Without root the helper starts QEMU, and it has no operation for macvtap NICs yet: such a VM is refused.
+fn helper_mode_refuses_macvtap(macvtaps: usize) -> bool {
+    macvtaps > 0
+}
+
 /// The first `n` bytes read from the monitor socket are QEMU's QMP greeting.
 fn is_qmp_greeting(buf: &[u8], n: usize) -> bool {
     n > 0 && buf.starts_with(b"{\"QMP\"")
@@ -1380,6 +1404,22 @@ async fn helper_call(op: horcrux_helper::proto::Op) -> Result<serde_json::Value>
     helper_call_within(op, std::time::Duration::from_secs(900)).await
 }
 
+/// The helper's stop of a VM and how long to wait for its answer: the helper itself waits up to both grace periods (each capped at ten
+/// minutes by the protocol), the call gets 30 s more.
+fn helper_stop_request(
+    vm_id: &str,
+    term_grace: std::time::Duration,
+    kill_grace: std::time::Duration,
+) -> Result<(horcrux_helper::proto::Op, std::time::Duration)> {
+    let budget = term_grace + kill_grace + std::time::Duration::from_secs(30);
+    let op = horcrux_helper::proto::Op::VmStop {
+        vm_id: helper_vm(vm_id)?,
+        term_grace_ms: term_grace.as_millis().min(600_000) as u32,
+        kill_grace_ms: kill_grace.as_millis().min(600_000) as u32,
+    };
+    Ok((op, budget))
+}
+
 /// Why the helper did not start a VM: `refusal` = its policy (or "needs root") said no.
 struct HelperStartError {
     refusal: bool,
@@ -1407,7 +1447,17 @@ async fn helper_call_within(
     op: horcrux_helper::proto::Op,
     limit: std::time::Duration,
 ) -> Result<serde_json::Value> {
-    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call_within(op, limit))
+    helper_call_on(horcrux_helper::client::backend(), op, limit).await
+}
+
+/// [`helper_call_within`] against a given backend (tests talk to a stand-in helper on a socket of their own).
+async fn helper_call_on(
+    be: &horcrux_helper::client::Backend,
+    op: horcrux_helper::proto::Op,
+    limit: std::time::Duration,
+) -> Result<serde_json::Value> {
+    let be = be.clone();
+    tokio::task::spawn_blocking(move || be.call_within(op, limit))
         .await
         .map_err(|e| horcrux_common::Error::System(e.to_string()))?
         .map_err(|e| horcrux_common::Error::System(e.message))
@@ -2389,29 +2439,31 @@ impl QemuManager {
             // the ring is a root-made file in a directory the API cannot
             // write, and the helper has no operation for it. Counted as
             // left in docs/HORCRUX-PRIVILEGES.md.
-            if c.shm_frames && horcrux_helper::client::is_remote() {
-                tracing::info!(
+            match frame_ring_plan(c.shm_frames, horcrux_helper::client::is_remote()) {
+                FrameRingPlan::Off => {}
+                FrameRingPlan::NotWithHelper => tracing::info!(
                     "VM {}: no frame ring while the API runs without root (helper mode); the same-host viewer uses the stream",
                     vm.id
-                );
-            } else if c.shm_frames {
-                let fps = c.gaming.max_fps;
-                match super::display::create_frame_ring(
-                    &c.shm_frames_dir,
-                    &vm.id,
-                    c.shm_frames_size_mib,
-                    c.shm_frames_slots,
-                    fps,
-                ) {
-                    Ok(p) => {
-                        runtime.frame_ring = Some(p);
-                        runtime.frame_ring_mib = c.shm_frames_size_mib;
+                ),
+                FrameRingPlan::Create => {
+                    let fps = c.gaming.max_fps;
+                    match super::display::create_frame_ring(
+                        &c.shm_frames_dir,
+                        &vm.id,
+                        c.shm_frames_size_mib,
+                        c.shm_frames_slots,
+                        fps,
+                    ) {
+                        Ok(p) => {
+                            runtime.frame_ring = Some(p);
+                            runtime.frame_ring_mib = c.shm_frames_size_mib;
+                        }
+                        Err(e) => tracing::warn!(
+                            "VM {}: no frame ring in {} ({e}); the same-host viewer uses the stream",
+                            vm.id,
+                            c.shm_frames_dir
+                        ),
                     }
-                    Err(e) => tracing::warn!(
-                        "VM {}: no frame ring in {} ({e}); the same-host viewer uses the stream",
-                        vm.id,
-                        c.shm_frames_dir
-                    ),
                 }
             }
         }
@@ -2470,7 +2522,7 @@ impl QemuManager {
         } else if horcrux_helper::client::is_remote() {
             // The API does not run as root: only the helper can start QEMU, and there is no start as root to fall back to. A VM
             // that cannot run unprivileged is refused with the reason.
-            if !macvtaps.is_empty() {
+            if helper_mode_refuses_macvtap(macvtaps.len()) {
                 super::firmware::stop_swtpm(&vm.disk_path).await;
                 super::advanced::stop_virtiofsd(vm).await;
                 HostNet::system().remove_taps(&vm.id).await;
@@ -2478,7 +2530,15 @@ impl QemuManager {
                     "macvtap NICs are not supported while the API runs without root (the network helper family is not complete)".into(),
                 ));
             }
-            match Self::launch_via_helper(vm, binary, &args, &runtime).await {
+            match Self::launch_via_helper(
+                horcrux_helper::client::backend(),
+                vm,
+                binary,
+                &args,
+                &runtime,
+            )
+            .await
+            {
                 Ok(()) => {
                     super::isolation::note(&vm.id, true, "");
                     info!(
@@ -2488,7 +2548,7 @@ impl QemuManager {
                     started = true;
                 }
                 Err(e) => {
-                    Self::undo_via_helper(vm).await;
+                    Self::undo_via_helper(horcrux_helper::client::backend(), vm).await;
                     super::firmware::stop_swtpm(&vm.disk_path).await;
                     super::advanced::stop_virtiofsd(vm).await;
                     HostNet::system().remove_taps(&vm.id).await;
@@ -2659,6 +2719,7 @@ impl QemuManager {
     /// Start QEMU through the root helper (the API has no root): the helper checks the command line against its policy, grants,
     /// binds the sockets, opens the log and starts QEMU as the VM's account; ready when its QMP monitor answers.
     async fn launch_via_helper(
+        be: &horcrux_helper::client::Backend,
         vm: &QemuVm,
         binary: &str,
         args: &[String],
@@ -2675,8 +2736,9 @@ impl QemuManager {
             binary: horcrux_helper::proto::AbsPath::new(&bin).map_err(|e| plain(e.to_string()))?,
             args: args.to_vec(),
         };
+        let be = be.clone();
         tokio::task::spawn_blocking(move || {
-            horcrux_helper::client::backend().call_within(op, std::time::Duration::from_secs(300))
+            be.call_within(op, std::time::Duration::from_secs(300))
         })
         .await
         .map_err(|e| plain(e.to_string()))?
@@ -2695,11 +2757,12 @@ impl QemuManager {
     }
 
     /// A start through the helper failed half way: stop whatever it left (its processes, grants, sockets).
-    async fn undo_via_helper(vm: &QemuVm) {
+    async fn undo_via_helper(be: &horcrux_helper::client::Backend, vm: &QemuVm) {
         let Ok(id) = horcrux_helper::proto::VmId::new(&vm.id) else {
             return;
         };
-        let _ = helper_call_within(
+        let _ = helper_call_on(
+            be,
             horcrux_helper::proto::Op::VmStop {
                 vm_id: id,
                 term_grace_ms: 500,
@@ -2804,17 +2867,8 @@ impl QemuManager {
         if horcrux_helper::client::is_remote() {
             // The API does not run as root and QEMU is another account's process: the helper stops it (SIGTERM, then SIGKILL after
             // the grace periods) and answers only when none of its processes is left.
-            let budget = term_grace + kill_grace + std::time::Duration::from_secs(30);
-            helper_call_within(
-                horcrux_helper::proto::Op::VmStop {
-                    vm_id: helper_vm(&vm.id)?,
-                    term_grace_ms: term_grace.as_millis().min(600_000) as u32,
-                    kill_grace_ms: kill_grace.as_millis().min(600_000) as u32,
-                },
-                budget,
-            )
-            .await
-            .map_err(|e| {
+            let (op, budget) = helper_stop_request(&vm.id, term_grace, kill_grace)?;
+            helper_call_within(op, budget).await.map_err(|e| {
                 horcrux_common::Error::System(format!("VM {} is NOT stopped: {e}", vm.id))
             })?;
         } else {
@@ -5166,10 +5220,12 @@ esac
                 std::time::Duration::from_secs(5),
             )
             .await;
+        // before the test cleans up after itself: a stop that returns while QEMU still runs is the fault
+        let alive = pid_alive(pid);
         let _ = child.kill();
         let _ = child.wait();
         r.unwrap();
-        assert!(!pid_alive(pid), "success was reported while QEMU still ran");
+        assert!(!alive, "success was reported while QEMU still ran");
         assert!(!std::path::Path::new(&pidfile(&v.id)).exists());
     }
 
@@ -5192,13 +5248,11 @@ esac
                 std::time::Duration::from_secs(5),
             )
             .await;
+        let alive = pid_alive(pid);
         let _ = child.kill();
         let _ = child.wait();
         r.unwrap();
-        assert!(
-            !pid_alive(pid),
-            "a hung QEMU must be really gone before 'stopped'"
-        );
+        assert!(!alive, "a hung QEMU must be really gone before 'stopped'");
     }
 
     #[tokio::test]
@@ -5881,5 +5935,477 @@ mod launch_tests {
         let r = QemuManager::launch_isolated(&vm, "qemu-system-x86_64", &prep, &rt, &[]).await;
         let e = r.expect_err("a VM whose log cannot be opened must not start");
         assert!(e.starts_with("cannot open the QEMU log"), "{e}");
+    }
+}
+
+/// The start and stop of a VM through the root helper (the API runs without root): a stand-in helper on a socket of the test's own
+/// records what it is asked and answers as told, so the calls, the refusal rule, the undo of a half-done start and the time limits
+/// of a stop are pinned without a real helper or root. (mutation gate vm-runtime shard 0, run 69800)
+#[cfg(test)]
+mod helper_path_tests {
+    use super::*;
+    use horcrux_helper::client::Backend;
+    use horcrux_helper::proto::{self, Code, Op};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Per-test runtime directory (pidfile, QEMU log) on this test thread.
+    fn run_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        TEST_RUN_DIR.with(|c| *c.borrow_mut() = Some(d.path().to_string_lossy().into_owned()));
+        d
+    }
+
+    /// A helper that answers every request with `code` and `message` and records the operations it was asked for.
+    struct StandIn {
+        backend: Backend,
+        seen: Arc<Mutex<Vec<Op>>>,
+        _dir: tempfile::TempDir,
+    }
+
+    fn stand_in(code: Code, message: &'static str, data: serde_json::Value) -> StandIn {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("helper.sock");
+        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let seen: Arc<Mutex<Vec<Op>>> = Default::default();
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                if let Ok(Some(req)) = proto::read_frame(&mut s) {
+                    log.lock().unwrap().push(req.call);
+                    let reply = proto::Reply {
+                        id: req.id,
+                        code,
+                        message: message.to_string(),
+                        data: data.clone(),
+                    };
+                    let _ = proto::write_frame(&mut s, &reply);
+                }
+            }
+        });
+        StandIn {
+            backend: Backend::Socket(path),
+            seen,
+            _dir: dir,
+        }
+    }
+
+    fn vm_named(id: &str, dir: &std::path::Path) -> QemuVm {
+        QemuVm {
+            id: id.into(),
+            name: id.into(),
+            memory: 256,
+            cpus: 1,
+            disk_path: dir.join(format!("{id}.qcow2")),
+            disk_size: 1,
+            status: VmStatus::Running,
+            _pid: None,
+            hypervisor: VmHypervisor::Qemu,
+            architecture: horcrux_common::VmArchitecture::X86_64,
+            display: Default::default(),
+            hardware: Default::default(),
+            disks: Vec::new(),
+        }
+    }
+
+    fn runtime_in(dir: &std::path::Path) -> super::super::display::DisplayRuntime {
+        super::super::display::DisplayRuntime {
+            protocol: horcrux_common::DisplayProtocol::Vnc,
+            vnc_port: None,
+            spice_port: None,
+            spice_listen: None,
+            password: None,
+            serial_socket: dir.join("x.serial"),
+            serial_log: dir.join("x.serial.log"),
+            qmp_socket: dir.join("x.qmp"),
+            dbus_display: false,
+            guest_tools_port: None,
+            guest_tools_socket: None,
+            guest_tools_iso: None,
+            frame_ring: None,
+            frame_ring_mib: 0,
+            dbus_audio: false,
+            guest_phys_bits: None,
+        }
+    }
+
+    /// A process whose argv[0] says qemu, recorded in the VM's pidfile.
+    #[allow(clippy::zombie_processes)] // every caller kills and waits for it
+    fn qemu_like(vm_id: &str, script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("sh")
+            .arg0("qemu-fake")
+            .args(["-c", script])
+            .spawn()
+            .unwrap();
+        std::fs::write(pidfile(vm_id), child.id().to_string()).unwrap();
+        for _ in 0..100 {
+            if QemuManager::process_running(vm_id) {
+                // let sh install its trap before a signal arrives
+                std::thread::sleep(Duration::from_millis(200));
+                return child;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        panic!("the stand-in QEMU did not start");
+    }
+
+    /// A command line the helper's parser accepts (it refuses an empty one).
+    fn qemu_args() -> Vec<String> {
+        vec!["-name".to_string(), "hp".to_string()]
+    }
+
+    fn reap(mut c: std::process::Child) {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+
+    // ---- launch -------------------------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn the_helper_is_asked_to_launch_and_its_no_is_a_refusal_only_for_policy() {
+        let d = run_dir();
+        let vm = vm_named("hp-refuse", d.path());
+        let rt = runtime_in(d.path());
+        let args = vec!["-name".to_string(), "hp-refuse".to_string()];
+        for (code, refusal) in [
+            (Code::Refused, true),
+            (Code::NeedsRoot, true),
+            (Code::Failed, false),
+            (Code::Malformed, false),
+            (Code::Denied, false),
+        ] {
+            let h = stand_in(code, "no thanks", serde_json::Value::Null);
+            let e = match QemuManager::launch_via_helper(&h.backend, &vm, "/bin/sh", &args, &rt)
+                .await
+            {
+                Ok(()) => panic!("{code:?}: a helper that says no must fail the start"),
+                Err(e) => e,
+            };
+            assert_eq!(e.refusal, refusal, "{code:?}");
+            assert_eq!(e.message, "no thanks", "{code:?}");
+            let seen = h.seen.lock().unwrap().clone();
+            assert_eq!(seen.len(), 1, "{code:?}: one launch, no retry");
+            match &seen[0] {
+                Op::VmLaunch {
+                    vm_id,
+                    binary,
+                    args: a,
+                } => {
+                    assert_eq!(vm_id.as_str(), "hp-refuse");
+                    assert_eq!(binary.as_str(), "/bin/sh");
+                    assert_eq!(a, &args);
+                }
+                other => panic!("asked for {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_does_not_answer_is_not_a_policy_refusal() {
+        let d = run_dir();
+        let vm = vm_named("hp-silent", d.path());
+        let rt = runtime_in(d.path());
+        let nobody = Backend::Socket(d.path().join("no-helper.sock"));
+        let e = QemuManager::launch_via_helper(&nobody, &vm, "/bin/sh", &[], &rt)
+            .await
+            .err()
+            .expect("no helper, no start");
+        assert!(!e.refusal, "an API fault is not a fact about the policy");
+        assert!(e.message.contains("does not answer"), "{}", e.message);
+    }
+
+    #[tokio::test]
+    async fn a_program_that_is_not_installed_is_reported_before_the_helper_is_asked() {
+        let d = run_dir();
+        let vm = vm_named("hp-nobin", d.path());
+        let rt = runtime_in(d.path());
+        let h = stand_in(Code::Ok, "", serde_json::Value::Null);
+        let e = QemuManager::launch_via_helper(&h.backend, &vm, "no-such-qemu-xyzzy", &[], &rt)
+            .await
+            .err()
+            .expect("nothing to run");
+        assert!(!e.refusal);
+        assert!(
+            e.message.contains("no-such-qemu-xyzzy is not installed"),
+            "{}",
+            e.message
+        );
+        assert!(h.seen.lock().unwrap().is_empty());
+        // an id the protocol refuses never reaches the helper either
+        let bad = vm_named("not a valid id", d.path());
+        let e = QemuManager::launch_via_helper(&h.backend, &bad, "/bin/sh", &[], &rt)
+            .await
+            .err()
+            .expect("bad id");
+        assert!(!e.refusal);
+        assert!(h.seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_launch_is_done_when_the_helper_says_ok_and_the_monitor_answers() {
+        let d = run_dir();
+        let vm = vm_named("hp-up", d.path());
+        let rt = runtime_in(d.path());
+        let qemu = qemu_like("hp-up", "sleep 60");
+        let l = tokio::net::UnixListener::bind(&rt.qmp_socket).unwrap();
+        tokio::spawn(async move {
+            use tokio::io::AsyncWriteExt;
+            if let Ok((mut s, _)) = l.accept().await {
+                let _ = s.write_all(b"{\"QMP\": {}}\n").await;
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        });
+        let h = stand_in(Code::Ok, "", serde_json::json!({}));
+        let r = QemuManager::launch_via_helper(&h.backend, &vm, "/bin/sh", &qemu_args(), &rt).await;
+        reap(qemu);
+        assert!(r.is_ok(), "{:?}", r.err().map(|e| e.message));
+        assert_eq!(h.seen.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_qemu_that_dies_after_the_helper_started_it_fails_the_launch_with_its_log() {
+        let d = run_dir();
+        let vm = vm_named("hp-dies", d.path());
+        let rt = runtime_in(d.path());
+        std::fs::write(qemu_log("hp-dies"), "first\nqemu: vfio DMA error\n\n").unwrap();
+        let qemu = qemu_like("hp-dies", "sleep 60");
+        let killer = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            reap(qemu);
+        });
+        let h = stand_in(Code::Ok, "", serde_json::json!({}));
+        let r = QemuManager::launch_via_helper(&h.backend, &vm, "/bin/sh", &qemu_args(), &rt).await;
+        killer.await.unwrap();
+        let e = r.err().expect("a QEMU that is gone is not a start");
+        assert!(!e.refusal);
+        assert_eq!(e.message, "QEMU exited during start: qemu: vfio DMA error");
+    }
+
+    // ---- undo of a launch that failed half way -----------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn a_failed_launch_is_undone_by_stopping_that_vm_in_the_helper() {
+        let d = run_dir();
+        let vm = vm_named("hp-undo", d.path());
+        let h = stand_in(Code::Ok, "", serde_json::json!({}));
+        QemuManager::undo_via_helper(&h.backend, &vm).await;
+        let seen = h.seen.lock().unwrap().clone();
+        assert_eq!(
+            seen,
+            vec![Op::VmStop {
+                vm_id: proto::VmId::new("hp-undo").unwrap(),
+                term_grace_ms: 500,
+                kill_grace_ms: 5_000,
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_undo_never_fails_the_caller_and_never_asks_for_an_invalid_id() {
+        let d = run_dir();
+        // the helper fails: the undo is best effort, the start error stays the one that is reported
+        let h = stand_in(Code::Failed, "busy", serde_json::Value::Null);
+        QemuManager::undo_via_helper(&h.backend, &vm_named("hp-undo2", d.path())).await;
+        assert_eq!(h.seen.lock().unwrap().len(), 1);
+        // no helper at all
+        let nobody = Backend::Socket(d.path().join("none.sock"));
+        QemuManager::undo_via_helper(&nobody, &vm_named("hp-undo3", d.path())).await;
+        // an id the protocol refuses: nothing is sent
+        let h = stand_in(Code::Ok, "", serde_json::Value::Null);
+        QemuManager::undo_via_helper(&h.backend, &vm_named("not valid", d.path())).await;
+        assert!(h.seen.lock().unwrap().is_empty());
+    }
+
+    // ---- the helper call itself ---------------------------------------------------------------------------------------
+
+    #[tokio::test]
+    async fn helper_calls_return_what_the_helper_answered() {
+        // The in-process backend (a root API) answers a ping with data.
+        if !horcrux_helper::client::is_remote() {
+            let a = helper_call(Op::Ping {}).await.unwrap();
+            assert_eq!(a["pong"], true, "{a}");
+            let b = helper_call_within(Op::Ping {}, Duration::from_secs(5))
+                .await
+                .unwrap();
+            assert_eq!(b["pong"], true, "{b}");
+        }
+        let h = stand_in(Code::Ok, "", serde_json::json!({"account": "hxvm-7"}));
+        let r = helper_call_on(&h.backend, Op::Ping {}, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert_eq!(r["account"], "hxvm-7");
+        let h = stand_in(Code::Failed, "disk full", serde_json::Value::Null);
+        let e = helper_call_on(&h.backend, Op::Ping {}, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, horcrux_common::Error::System(m) if m == "disk full"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn programs_are_found_on_path_and_absolute_ones_stay() {
+        assert_eq!(absolute_program("/opt/x/qemu"), Some("/opt/x/qemu".into()));
+        let sh = absolute_program("sh").expect("sh is on PATH");
+        assert!(sh.starts_with('/') && sh.ends_with("/sh"), "{sh}");
+        assert!(std::path::Path::new(&sh).is_file(), "{sh}");
+        assert_eq!(absolute_program("no-such-program-xyzzy"), None);
+    }
+
+    // ---- decisions of the start ---------------------------------------------------------------------------------------
+
+    #[test]
+    fn the_frame_ring_is_made_only_when_asked_for_and_not_without_root() {
+        assert_eq!(frame_ring_plan(false, false), FrameRingPlan::Off);
+        assert_eq!(frame_ring_plan(false, true), FrameRingPlan::Off);
+        assert_eq!(frame_ring_plan(true, true), FrameRingPlan::NotWithHelper);
+        assert_eq!(frame_ring_plan(true, false), FrameRingPlan::Create);
+    }
+
+    #[test]
+    fn macvtap_nics_are_refused_without_root_only_when_there_are_any() {
+        assert!(!helper_mode_refuses_macvtap(0));
+        assert!(helper_mode_refuses_macvtap(1));
+        assert!(helper_mode_refuses_macvtap(3));
+    }
+
+    // ---- the time limits of a stop ------------------------------------------------------------------------------------
+
+    #[test]
+    fn the_helper_stop_gets_both_grace_periods_and_thirty_seconds() {
+        let (op, budget) =
+            helper_stop_request("hp-stop", Duration::from_secs(10), Duration::from_secs(5))
+                .unwrap();
+        assert_eq!(budget, Duration::from_secs(45));
+        assert_eq!(
+            op,
+            Op::VmStop {
+                vm_id: proto::VmId::new("hp-stop").unwrap(),
+                term_grace_ms: 10_000,
+                kill_grace_ms: 5_000,
+            }
+        );
+        // a long grace is capped at the protocol's ten minutes, the wait for the answer is not
+        let (op, budget) = helper_stop_request(
+            "hp-stop",
+            Duration::from_secs(900),
+            Duration::from_millis(1_500),
+        )
+        .unwrap();
+        assert_eq!(budget, Duration::from_millis(931_500));
+        assert_eq!(
+            op,
+            Op::VmStop {
+                vm_id: proto::VmId::new("hp-stop").unwrap(),
+                term_grace_ms: 600_000,
+                kill_grace_ms: 1_500,
+            }
+        );
+        let e = helper_stop_request("no good", Duration::ZERO, Duration::ZERO).unwrap_err();
+        assert!(matches!(e, horcrux_common::Error::Validation(_)), "{e}");
+    }
+
+    #[tokio::test]
+    async fn a_qemu_that_ignores_sigterm_is_killed_and_gone_when_stop_answers() {
+        let d = run_dir();
+        let vm = vm_named("hp-deaf", d.path());
+        let qemu = qemu_like("hp-deaf", "trap '' TERM; while :; do sleep 0.05; done");
+        let pid = qemu.id();
+        let t = Instant::now();
+        let r = QemuManager::new()
+            .stop_vm_within(&vm, Duration::from_millis(400), Duration::from_secs(10))
+            .await;
+        // checked BEFORE the test cleans up after itself: a stop that reports success while QEMU still runs is the fault
+        let alive = pid_alive(pid);
+        let took = t.elapsed();
+        reap(qemu);
+        r.unwrap();
+        assert!(!alive, "success was reported while QEMU still ran");
+        assert!(
+            took >= Duration::from_millis(400),
+            "SIGKILL before the SIGTERM grace ran out: {took:?}"
+        );
+        assert!(took < Duration::from_secs(8), "{took:?}");
+        assert!(!std::path::Path::new(&pidfile("hp-deaf")).exists());
+    }
+
+    #[tokio::test]
+    async fn a_qemu_that_ends_in_time_after_sigterm_is_not_killed() {
+        let d = run_dir();
+        let vm = vm_named("hp-slow", d.path());
+        let marker = d.path().join("clean-exit");
+        let script = format!(
+            "trap 'sleep 0.7; touch {}; exit 0' TERM; while :; do sleep 0.05; done",
+            marker.display()
+        );
+        let qemu = qemu_like("hp-slow", &script);
+        let r = QemuManager::new()
+            .stop_vm_within(&vm, Duration::from_secs(5), Duration::from_secs(5))
+            .await;
+        reap(qemu);
+        r.unwrap();
+        assert!(marker.exists(), "a QEMU that was ending was killed anyway");
+    }
+
+    #[tokio::test]
+    async fn a_qemu_that_needs_longer_than_the_grace_is_killed_before_it_finishes() {
+        let d = run_dir();
+        let vm = vm_named("hp-late", d.path());
+        let marker = d.path().join("clean-exit");
+        let script = format!(
+            "trap 'sleep 1.5; touch {}; exit 0' TERM; while :; do sleep 0.05; done",
+            marker.display()
+        );
+        let qemu = qemu_like("hp-late", &script);
+        let pid = qemu.id();
+        let r = QemuManager::new()
+            .stop_vm_within(&vm, Duration::from_millis(300), Duration::from_secs(10))
+            .await;
+        let alive = pid_alive(pid);
+        reap(qemu);
+        r.unwrap();
+        assert!(!alive);
+        assert!(!marker.exists(), "the grace period was not kept");
+    }
+
+    #[tokio::test]
+    async fn a_hung_qemu_is_gone_when_stop_answers() {
+        let d = run_dir();
+        let vm = vm_named("hp-hung", d.path());
+        let qemu = qemu_like("hp-hung", "while :; do sleep 0.05; done");
+        let pid = qemu.id();
+        use nix::sys::signal::{kill, Signal};
+        kill(nix::unistd::Pid::from_raw(pid as i32), Signal::SIGSTOP).unwrap();
+        let r = QemuManager::new()
+            .stop_vm_within(&vm, Duration::from_millis(300), Duration::from_secs(10))
+            .await;
+        let alive = pid_alive(pid);
+        reap(qemu);
+        r.unwrap();
+        assert!(!alive, "a hung QEMU must be really gone before 'stopped'");
+    }
+
+    #[tokio::test]
+    async fn a_pidfile_that_names_something_else_is_never_signalled() {
+        // A stale pidfile whose number now belongs to another program: stopping the VM must not touch it.
+        use std::os::unix::process::CommandExt;
+        let d = run_dir();
+        let vm = vm_named("hp-stale", d.path());
+        let mut other = std::process::Command::new("sleep")
+            .arg0("not-a-vm")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        std::fs::write(pidfile("hp-stale"), other.id().to_string()).unwrap();
+        let r = QemuManager::new()
+            .stop_vm_within(&vm, Duration::from_millis(300), Duration::from_secs(2))
+            .await;
+        let alive = pid_alive(other.id());
+        let _ = other.kill();
+        let _ = other.wait();
+        r.unwrap();
+        assert!(alive, "a process that is not this VM's QEMU was killed");
     }
 }
