@@ -25,6 +25,17 @@ pub fn join(
     user: &DirectoryUser,
     password: &DirectoryPassword,
 ) -> OpResult {
+    join_within(ctx, domain, user, password, JOIN_SECS)
+}
+
+/// [`join`] with its own bound (tests shorten it).
+pub fn join_within(
+    ctx: &Ctx,
+    domain: &DirectoryDomain,
+    user: &DirectoryUser,
+    password: &DirectoryPassword,
+    secs: u64,
+) -> OpResult {
     if ctx.enforce && !listed(ctx, domain.as_str()) {
         return Err(OpError::refused(
             "domain absent from directory_domains policy",
@@ -36,7 +47,7 @@ pub fn join(
         &["ads", "join", "-U", user.as_str(), domain.as_str()],
         format!("{}\n", password.expose()).as_bytes(),
         password.expose(),
-        JOIN_SECS,
+        secs,
     )?;
     Ok(raw.json())
 }

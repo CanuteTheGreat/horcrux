@@ -16,6 +16,7 @@ case "$1 $2" in
   IFS= read -r pw
   printf '%s\n' "$pw" > "$D/stdin"
   echo "trying with $pw" >&2
+  case "$4 $5" in *slow*) sleep 30 ;; esac
   case "$4 $5" in *big*) head -c 3000000 /dev/zero | tr '\0' x ;; esac
   touch "$D/joined" ;;
 "ads testjoin") [ -f "$D/joined" ] ;;
@@ -204,4 +205,24 @@ fn leave_only_while_joined_and_listed() {
     );
     assert_eq!(none.file("log"), "");
     assert!(none.joined());
+}
+
+#[test]
+fn a_join_that_hangs_is_cut_at_the_bound() {
+    use horcrux_helper::ops::directory::join_within;
+    use horcrux_helper::proto::{DirectoryDomain, DirectoryPassword, DirectoryUser};
+    let l = lab(&["slow.example.com"]);
+    let start = std::time::Instant::now();
+    let r = join_within(
+        &l.ctx,
+        &DirectoryDomain::new("slow.example.com").unwrap(),
+        &DirectoryUser::new("admin").unwrap(),
+        &DirectoryPassword::new("pw").unwrap(),
+        1,
+    );
+    let e = r.unwrap_err();
+    assert_eq!(e.code, Code::Failed);
+    assert!(e.msg.contains("did not finish within 1s"), "{}", e.msg);
+    assert!(start.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!l.joined());
 }

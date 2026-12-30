@@ -538,6 +538,9 @@ The password goes to `net` on standard input only: not into the argument list, n
 `Debug` of the request shows `***`, and the text `net` answers is stripped of it before it is returned.
 The run is bounded to 120 s (join and leave) and 30 s (testjoin), each stream is cut at the reply budget, and the environment
 is fixed. Switch off (root API, in-process) runs the same code without the policy check.
+Behaviour change: the old API code read the `password` field but never passed it on, so `net ads join` could only work when it
+found a terminal to ask; the password now reaches `net` on standard input in both modes. Join also answers 400 for a refusal
+(domain not listed, bad characters) instead of a 500 from `net`.
 
 `kinit -k -t KEYTAB PRINCIPAL` and `kdestroy` (`nas_handlers.rs`) stay under the API account: they read and write the
 API user's OWN Kerberos credential cache (`KRB5CCNAME`, default `/tmp/krb5cc_<uid>`), which is unprivileged by nature, and they
