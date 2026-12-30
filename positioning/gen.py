@@ -58,15 +58,31 @@ def positioning_md():
         "Horcrux remains server-first: the headless server image is the product, with the web UI, API, CLI, clustering, ZFS and backups. A desktop is an optional edition on the same core. See the [roadmap to 1.0](ROADMAP.md) and the [threat model](THREAT-MODEL.md), which lists the open gaps.", ""])
 
 
+REPO_BLOB = "https://github.com/CanuteTheGreat/horcrux/blob/main/"
+
+
+def proof_cell(proofs):
+    """Each proof: what it shows, an optional repo path (a link) and an optional CI run of a workflow on main."""
+    out = []
+    for x in proofs:
+        t = x["what"]
+        if "path" in x:
+            t = f"[{t}]({REPO_BLOB}{x['path']})"
+        if "run" in x:
+            t += f" (run {x['run']} of {x['workflow']})"
+        out.append(t)
+    return "<br>".join(out)
+
+
 def qubes_md():
-    rows = "\n".join(f"| {a} | {b} | {c} |" for a, b, c in Q["rows"])
+    rows = "\n".join(f"| {a} | {b} | {c} | {proof_cell(pr)} |" for a, b, c, pr in Q["rows"])
     li = lambda xs: "\n".join(f"- {x}" for x in xs)
     return "\n".join([
         f"# {Q['title']}", "", GEN, "",
         f"Last reviewed {P['reviewed']}.", "",
         Q["intro"], "",
         "## Side by side, today", "",
-        "| Area | Qubes OS | Horcrux |", "|---|---|---|", rows, "",
+        "| Area | Qubes OS | Horcrux | Shown by |", "|---|---|---|---|", rows, "", Q["proof_note"], "",
         "## The trusted base", "", Q["trusted_base_note"], "",
         "## Where Qubes OS is better today", "", li(Q["better_today"]), "",
         "## Where Horcrux differs", "", li(Q["differs"]), "",
