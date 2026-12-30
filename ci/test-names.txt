@@ -58,8 +58,6 @@ it alerts_tests::test_remove_alert_rule
 it alerts_tests::test_syslog_channel_serialization
 it alerts_tests::test_webhook_channel_serialization
 it allow_deny_default_and_unknown_peer
-it an_emerge_inside_a_container_or_of_another_job_on_the_host_does_not_hold_the_first_boot
-it an_own_emerge_that_never_ends_holds_the_sync_only_until_the_limit
 it api::backup::tests::bytes
 it api::backup::tests::prune_request_flattens_policy
 it api::backup::tests::retention_fields_and_summary
