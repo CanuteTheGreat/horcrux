@@ -89,7 +89,13 @@ def define(args):
             have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             if have != f"app-emulation/horcrux-bin-{old_pv}":
                 # an image older than the newest published package: the normal way there is sync + emerge of that version
-                n.succeed(f"emaint sync -r horcrux >/dev/null 2>&1; emerge -1 --quiet-build =app-emulation/horcrux-bin-{old_pv}", timeout=3000)
+                # A new install follows the STABLE track, in-series (docs/UPDATE-POLICY.md): the policy masks every daily build, so it would never see
+                # a payload. The hosts this update is for follow the daily track (migrated systems: All + Daily), so the VM is put on it the supported way.
+                n.succeed("horcrux-api update-policy set --track daily --updates all 2>&1 || horcrux updates set --track daily --updates all 2>&1", timeout=300)
+                n.succeed("emaint sync -r horcrux >/root/old-sync.log 2>&1; horcrux-update-policy apply >/root/old-policy.log 2>&1; true", timeout=900)
+                rc, out = n.execute(f"emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv} >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1800)
+                open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
+                m.check("old-package-emerged", "rc=0" in str(out), str(out)[-600:])
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             m.check("newest-published-installed-before", have == f"app-emulation/horcrux-bin-{old_pv}", f"have {have}, want {old_pv}")
             n.succeed("rc-service horcrux-api restart 2>/dev/null || systemctl restart horcrux-api", timeout=300)
