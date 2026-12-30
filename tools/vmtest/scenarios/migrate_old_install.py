@@ -311,10 +311,11 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             sid = next((x.get("id") for x in snap_list(after["snapshots"].get(g0)) if x.get("name") == "before-migrate"), None)
             p0 = n.succeed(f"{env}python3 /root/hx_node.py api GET /vms/{g0} | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())[\"body\"][\"disks\"][0][\"path\"])'").strip()
             n.succeed(f"qemu-io -f $(qemu-img info --output=json {p0} | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"format\"])') -c 'write -P 0x5a 0 1M' {p0}", timeout=120)
-            ruined = n.succeed(f"{env}/root/sig.sh {g0}", timeout=300).strip().splitlines()
+            # the ruined image has no file system any more: sig.sh cannot mount it (runs 69779, mount: fuseblk 'noload'), so only the disk bytes are compared
+            ruined = ["disk " + n.succeed(f"sha256sum {p0} | cut -d' ' -f1").strip()]
             r = hx("POST", f"/vms/{g0}/snapshots/{sid}/restore", {}, ok=False)
             restored = n.succeed(f"{env}/root/sig.sh {g0}", timeout=300).strip().splitlines()
-            m.check("snapshot-restore-after-update", sid is not None and r["status"] < 300 and ruined != orig["data"][g0] and restored[1:] == orig["data"][g0][1:],
+            m.check("snapshot-restore-after-update", sid is not None and r["status"] < 300 and ruined[0] != orig["data"][g0][0] and restored[1:] == orig["data"][g0][1:],
                     f"snapshot {sid} restore status {r['status']} {json.dumps(r['body'])[:200]} | files before {orig['data'][g0][1:]} | after ruin {ruined[1:]} | after restore {restored[1:]}")
             orig = after
         else:
