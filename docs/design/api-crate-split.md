@@ -3,7 +3,7 @@
 ## Why
 `horcrux_api` is one crate of ~108k lines (86k of them HTTP handlers). rustc needs its memory for the type check and the LLVM
 codegen of ~245k monomorphized axum/serde items, and that grows with every feature: 4.9 GB at 2723454c (2026-12-29), 5.4 GB (dev) to
-5.8 GB (release, Build-1) on the rw-man x86 runners after the storage/network helper landed, 6.5 GiB on a HOGSMEADE guest, in job
+5.8 GB (release, Build-1) on the rw-man x86 runners after the storage/network helper landed, 6.5 GiB on a lab CI guest, in job
 containers of 6-7 GiB (main run 69561, Build-1: "job memory limit: horcrux_api, 6.5 GiB"). The job memory is not raised; the crate is cut.
 
 What was measured (arm64, 2 CPUs, `ci/rustc-peak.py`, rustc process tree; x86 is ~14 % higher for the same code):

@@ -267,8 +267,14 @@ const DYNAMIC: &[(&str, &str)] = &[
 
 /// Files that must keep their memory guard: (file, text that proves it).
 const NEEDLES: &[(&str, &str)] = &[
-    ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "helper_guard::admit"),
-    ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "ScanStatus::Skipped"),
+    (
+        "crates/horcrux-api-handlers/src/handlers/security/mod.rs",
+        "helper_guard::admit",
+    ),
+    (
+        "crates/horcrux-api-handlers/src/handlers/security/mod.rs",
+        "ScanStatus::Skipped",
+    ),
     (
         "crates/horcrux-api-handlers/src/handlers/security/ids_api.rs",
         "helper_guard::admit",
@@ -277,12 +283,18 @@ const NEEDLES: &[(&str, &str)] = &[
         "crates/horcrux-api-handlers/src/handlers/security/pentest.rs",
         "helper_guard::limit_only",
     ),
-    ("crates/horcrux-api-handlers/src/handlers/security/runtime.rs", "memory.max"),
+    (
+        "crates/horcrux-api-handlers/src/handlers/security/runtime.rs",
+        "memory.max",
+    ),
     (
         "crates/horcrux-backup/src/backup/archive.rs",
         "helper_guard::limit_only",
     ),
-    ("crates/horcrux-api-handlers/src/handlers/node_memory.rs", "limit_own_cgroup"),
+    (
+        "crates/horcrux-api-handlers/src/handlers/node_memory.rs",
+        "limit_own_cgroup",
+    ),
 ];
 
 fn root() -> PathBuf {

@@ -1,7 +1,7 @@
 //! HTTP handler modules split out of `horcrux-api` (2026-12-30).
 //!
 //! Why a second crate: rustc needed 5.4 GB (dev) to 5.8 GB (release, Build-1) for the single `horcrux_api` crate of ~108k lines
-//! and ~245k monomorphized axum/serde items, 6.5 GiB on the HOGSMEADE guests, in job containers of 6-7 GiB; every crate-level
+//! and ~245k monomorphized axum/serde items, 6.5 GiB on a lab CI guest, in job containers of 6-7 GiB; every crate-level
 //! cut lowers the compile peak of each job. `ci/rustc-peak.py` fails a job above 6 GB (check `rustc-peak-budget`).
 //! The modules here keep their code unchanged: `crate::vm`, `crate::db`, `crate::error`, `crate::AppState` ... resolve through the
 //! same re-exports as in `horcrux-api`, and `horcrux_api::api::<module>` re-exports each of them (api/mod.rs).
