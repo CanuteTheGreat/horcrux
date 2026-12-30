@@ -33,11 +33,8 @@ OVERLAY_URL=${OVERLAY_URL:-https://github.com/CanuteTheGreat/horcrux-overlay.git
 RELTAG=${RELTAG:-daily}
 MAX_AGE_H=${MAX_AGE_H:-20}
 KEEP=${KEEP:-5}
-# what the horcrux-bin tarball is made of: a change outside these (docs, CI, tests, other packages) is not a reason to publish
-PRODUCT_PATHS=(Cargo.toml Cargo.lock horcrux-api horcrux-cli crates deploy
-  build/live-iso/project/Dockerfile.app build/live-iso/project/overlay/etc/init.d/horcrux-api build/live-iso/project/overlay/etc/conf.d/horcrux-api
-  gentoo/app-emulation/horcrux-bin/files gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild gentoo/app-emulation/horcrux/files)
-PRODUCT_EXCLUDES=(':(exclude)*/tests/*' ':(exclude)*.md' ':(exclude)horcrux-mobile' ':(exclude)horcrux-desktop' ':(exclude)crates/horcrux-viewer' ':(exclude)crates/horcrux-console-*')
+# what the horcrux-bin tarball is made of (one list, shared with ci/payload-alarm.py): a change outside it is not a reason to publish
+mapfile -t PRODUCT_SPECS < <(grep -vE '^[[:space:]]*(#|$)' ci/payload-paths.txt)
 
 api=https://api.github.com/repos/$GH_REPO
 gh_init() {
@@ -145,7 +142,7 @@ m=re.search(r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"(\d+\.\d+\.\d+)", 
   fi
   go=yes; why="first payload"
   if [ -n "$last" ] && git cat-file -e "$last^{commit}" 2>/dev/null; then
-    if git diff --quiet "$last" "$sha" -- "${PRODUCT_PATHS[@]}" "${PRODUCT_EXCLUDES[@]}"; then
+    if git diff --quiet "$last" "$sha" -- "${PRODUCT_SPECS[@]}"; then
       go=no; why="nothing the package ships changed since the last payload ($lastpv, source ${last:0:10})"
     else
       sec=$(git log --format=%B "$last..$sha" | grep -ciE '^Security-Fix:[[:space:]]*yes[[:space:]]*$' || true)

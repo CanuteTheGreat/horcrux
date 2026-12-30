@@ -1,0 +1,21 @@
+# What the horcrux-bin tarball is made of. ci/payload-publish.sh (gate: is a payload due?) and ci/payload-alarm.py (is the published package behind main?)
+# read this one list: a change outside it (docs, CI, tests, other packages) is not a reason to publish and never counts as "behind".
+# One git pathspec per line.
+Cargo.toml
+Cargo.lock
+horcrux-api
+horcrux-cli
+crates
+deploy
+build/live-iso/project/Dockerfile.app
+build/live-iso/project/overlay/etc/init.d/horcrux-api
+build/live-iso/project/overlay/etc/conf.d/horcrux-api
+gentoo/app-emulation/horcrux-bin/files
+gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild
+gentoo/app-emulation/horcrux/files
+:(exclude)*/tests/*
+:(exclude)*.md
+:(exclude)horcrux-mobile
+:(exclude)horcrux-desktop
+:(exclude)crates/horcrux-viewer
+:(exclude)crates/horcrux-console-*
