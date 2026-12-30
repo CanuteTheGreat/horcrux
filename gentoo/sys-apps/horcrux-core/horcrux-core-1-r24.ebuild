@@ -97,6 +97,11 @@ KEYWORDS="amd64 arm64"
 #   and the ones our own binhost publishes: a binary the binhost cannot deliver at run time (it lags the tree, its index changed, a 5xx) is compiled, and on the
 #   slimmed gnome-light/XFCE images that died in configure: sys-auth/polkit-128-r1 "Can't find expat.h" (2026-12-18 baseline image). `--build CAT/PF` restores what
 #   one package needs. (A hook right before the build cannot do it: an emerge inside a running emerge never finishes.)
+# /usr/sbin/horcrux-fix-modes (-r24): the image build copied a git checkout's directory modes (umask 002) onto /etc, /usr, /usr/bin, /usr/lib ... (Docker
+#   `COPY dir/ /`), so installed systems had them 0775 (sshd refuses certificate logins with a group-writable /etc; found on an installed owner machine 2026-12-30). The image
+#   build is fixed (common/normalize-fs-perms.sh); pkg_postinst repairs the installed systems, so a normal package update does it: the modes of /, /etc,
+#   /etc/ssh, /usr (group/other write off, nothing else), /root only when writable, and the packaged root:root regular files and directories under /etc and /usr
+#   that are group-writable (group write off). Unpackaged paths are never touched; /etc/horcrux/modes-keep lists packaged paths to leave alone.
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage
@@ -163,7 +168,7 @@ src_install() {
 	insinto /usr/lib/udev/rules.d
 	doins "${FILESDIR}"/80-horcrux-udisks-hide.rules
 	dosbin "${FILESDIR}"/horcrux-admin-groups "${FILESDIR}"/horcrux-vm-host
-	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev "${FILESDIR}"/horcrux-libcheck
+	dosbin "${FILESDIR}"/horcrux-doctor "${FILESDIR}"/horcrux-restore-dev "${FILESDIR}"/horcrux-libcheck "${FILESDIR}"/horcrux-fix-modes
 	exeinto /etc/portage/postsync.d
 	newexe "${FILESDIR}"/postsync-admin-groups 60-horcrux-admin-groups
 	newexe "${FILESDIR}"/postsync-doctor 60-horcrux-doctor
@@ -185,6 +190,14 @@ pkg_postinst() {
 			mkdir -p "${EROOT%/}/var/lib/horcrux" &&
 				touch "${EROOT%/}/var/lib/horcrux/watchdog-openrc-enabled"
 		fi
+	fi
+
+	# directory and packaged-path modes the older image builds left group-writable (never on an image build: ROOT is set there and the build normalises itself)
+	if [[ -z ${ROOT} ]]; then
+		local fm
+		while IFS= read -r fm; do
+			[[ -n ${fm} ]] && elog "${fm}"
+		done < <("${EROOT%/}"/usr/sbin/horcrux-fix-modes 2>&1)
 	fi
 
 	elog "Horcrux core installed. Check the clock rules: horcrux-time-config check; enable at boot: rc-update add chronyd default; rc-update add horcrux-timesync default;"

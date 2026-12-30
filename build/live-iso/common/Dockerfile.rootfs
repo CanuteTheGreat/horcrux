@@ -159,6 +159,7 @@ COPY --from=app /out/ /
 COPY project/overlay/ /
 COPY common/overlay/ /
 
+COPY common/normalize-fs-perms.sh /tmp/normalize-fs-perms.sh
 COPY common/setup-rootfs.sh /tmp/setup-rootfs.sh
 COPY common/mk-portage-meta.py /tmp/mk-portage-meta.py
 COPY common/vdb-prune.py /tmp/vdb-prune.py
@@ -167,4 +168,4 @@ COPY project/setup.sh /tmp/project-setup.sh
 RUN --mount=type=cache,id=${BINPKG_ID},target=/var/cache/binpkgs,sharing=locked \
     --mount=type=cache,id=distfiles-${ARCH},target=/var/cache/distfiles,sharing=locked \
     PROJECT="${PROJECT}" ISO_LABEL="${ISO_LABEL}" PROJECT_TITLE="${PROJECT_TITLE}" INIT="${INIT}" \
-    sh /tmp/setup-rootfs.sh && INIT="${INIT}" sh /tmp/project-setup.sh && rm -f /tmp/*.sh /tmp/packages*.txt /tmp/vdb-prune.py /usr/local/sbin/live-pkglist
+    sh /tmp/normalize-fs-perms.sh / && sh /tmp/setup-rootfs.sh && INIT="${INIT}" sh /tmp/project-setup.sh && rm -f /tmp/*.sh /tmp/packages*.txt /tmp/vdb-prune.py /usr/local/sbin/live-pkglist

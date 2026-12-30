@@ -29,6 +29,8 @@ if grep -qE '^[0-9.]+[[:space:]]+[0-9a-f]{12}$' "$ROOT/etc/hosts" 2>/dev/null; t
 
 # /etc/portage must stay readable for every user (administrators run emerge -p / equery / eix themselves): see the script
 /usr/local/bin/normalize-portage-perms.sh "$ROOT"
+# /, /etc, /usr and what the overlay COPYs put under them are never group-writable (a git checkout under umask 002 gives 0775): see the script; fails the build if one is left
+/usr/local/bin/normalize-fs-perms.sh "$ROOT"
 
 echo "== squashfs"
 # Desktop image: 1 MiB blocks (xz sees 4x the context: ~4-6 % smaller) so it fits below the 2 GiB release-asset limit; slower random reads, fine for a live ISO

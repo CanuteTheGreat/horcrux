@@ -1,0 +1,143 @@
+#!/usr/bin/env python3
+"""horcrux-fix-modes: take group (and other) write permission off the directories and packaged paths an image build left writable.
+
+Cause (2026-12-30, found on an installed owner machine): the image build copied the directory modes of a git checkout built under umask 002 onto /etc, /usr,
+/usr/bin ... (Docker `COPY dir/ /`), so installed systems carry 0775 there; sshd refuses certificate logins when /etc is group-writable.
+The image build is fixed (build/live-iso/common/normalize-fs-perms.sh); this repairs the systems installed from the older images, from
+sys-apps/horcrux-core's pkg_postinst (so a normal package update does it).
+
+It changes ONLY modes, ONLY of
+  1. the directories every login depends on: /, /etc, /etc/ssh, /usr: group/other write removed when set (never any other bit); /root is
+     made 0700 only when group or others can write to it.
+  2. paths a package owns (listed in /var/db/pkg/*/*/CONTENTS) under /etc and /usr that are root:root, regular files or directories,
+     without setuid/setgid/sticky bit, and group-writable: group write removed. Unpackaged paths are never touched: they are the
+     administrator's (or the image's, listed by --report).
+and ONLY when the mode is wrong. Nothing below a directory is walked. A path (or a directory prefix ending in "/") listed in
+/etc/horcrux/modes-keep is left as it is (packaged paths only; the login directories of 1. are not negotiable).
+
+  horcrux-fix-modes [--root DIR] [--check] [--report]
+    --check   change nothing, exit 1 when something would change
+    --report  also list unpackaged group-writable entries under /etc and /usr (read-only, never changed)
+"""
+import argparse
+import glob
+import os
+import stat
+import sys
+
+LOGIN_DIRS = ["/", "/etc", "/etc/ssh", "/usr"]
+KEEP_FILE = "/etc/horcrux/modes-keep"
+OWNER = (0, 0)  # (uid, gid) of what the packages install; tests override
+
+
+def real(root, p):
+    return os.path.join(root, p.lstrip("/")) if root != "/" else p
+
+
+def read_keep(root):
+    keep = []
+    try:
+        with open(real(root, KEEP_FILE)) as f:
+            for line in f:
+                line = line.split("#", 1)[0].strip()
+                if line:
+                    keep.append(line)
+    except OSError:
+        pass
+    return keep
+
+
+def kept(path, keep):
+    for k in keep:
+        if path == k.rstrip("/") or (k.endswith("/") and path.startswith(k)):
+            return True
+    return False
+
+
+def packaged(root):
+    """(kind, path) for every dir/obj entry of the installed packages under /etc and /usr"""
+    seen = set()
+    for c in glob.glob(real(root, "/var/db/pkg/*/*/CONTENTS")):
+        try:
+            with open(c, errors="replace") as f:
+                for line in f:
+                    line = line.rstrip("\n")
+                    if line.startswith("dir "):
+                        kind, path = "dir", line[4:]
+                    elif line.startswith("obj "):
+                        kind, path = "obj", line[4:].rsplit(" ", 2)[0]  # path may contain blanks; md5 and mtime follow
+                    else:
+                        continue
+                    if (path == "/etc" or path.startswith("/etc/") or path == "/usr" or path.startswith("/usr/")) and path not in seen:
+                        seen.add(path)
+                        yield kind, path
+        except OSError:
+            continue
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--root", default="/")
+    ap.add_argument("--check", action="store_true")
+    ap.add_argument("--report", action="store_true")
+    a = ap.parse_args(argv)
+    root = a.root
+    changes = []
+
+    def chmod(path, new, why):
+        changes.append("%s %o -> %o (%s)" % (path, stat.S_IMODE(os.lstat(real(root, path)).st_mode), new, why))
+        if not a.check:
+            os.chmod(real(root, path), new)
+
+    for d in LOGIN_DIRS:
+        try:
+            st = os.lstat(real(root, d))
+        except OSError:
+            continue
+        if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o022:
+            chmod(d, stat.S_IMODE(st.st_mode) & ~0o022, "login directory writable by group/others")
+    try:
+        st = os.lstat(real(root, "/root"))
+        if stat.S_ISDIR(st.st_mode) and st.st_mode & 0o022:
+            chmod("/root", 0o700, "home of root writable by group/others")
+    except OSError:
+        pass
+
+    keep = read_keep(root)
+    done = set(LOGIN_DIRS)
+    for kind, path in packaged(root):
+        if path in done or kept(path, keep):
+            continue
+        try:
+            st = os.lstat(real(root, path))
+        except OSError:
+            continue
+        isdir, isreg = stat.S_ISDIR(st.st_mode), stat.S_ISREG(st.st_mode)
+        if not (isdir or isreg) or (st.st_uid, st.st_gid) != OWNER:
+            continue
+        if st.st_mode & 0o7000 or not st.st_mode & 0o020:
+            continue
+        chmod(path, stat.S_IMODE(st.st_mode) & ~0o020, "packaged path writable by group")
+
+    for c in changes:
+        print("horcrux-fix-modes: %s%s" % ("would change " if a.check else "", c))
+    if a.report:
+        pk = {p for _, p in packaged(root)}
+        for top in ("/etc", "/usr"):
+            for dp, dns, fns in os.walk(real(root, top)):
+                for n in dns + fns:
+                    f = os.path.join(dp, n)
+                    rel = "/" + os.path.relpath(f, root) if root != "/" else f
+                    try:
+                        st = os.lstat(f)
+                    except OSError:
+                        continue
+                    if (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) and st.st_mode & 0o022 and not st.st_mode & 0o7000 and rel not in pk:
+                        print("horcrux-fix-modes: unpackaged, left alone: %s %o" % (rel, stat.S_IMODE(st.st_mode)))
+    if not changes:
+        print("horcrux-fix-modes: nothing to change")
+    return 1 if (a.check and changes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

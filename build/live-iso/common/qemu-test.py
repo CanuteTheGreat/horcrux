@@ -2753,6 +2753,10 @@ class Runner:
             sh.append(f'grep -rIiE -A2 "{self.DB_ERR}" {logs} 2>/dev/null | head -8 | sed "s/^/BAD db error in log: /"')
             if self.a.init == "systemd":     # services log to the journal (no syslog daemon on the systemd images)
                 sh.append(f'journalctl -b -q --no-pager 2>/dev/null | grep -iE -A2 "{self.DB_ERR}" | head -8 | sed "s/^/BAD db error in journal: /"')
+        # directory modes (2026-12-30): a git checkout under umask 002 put 0775 on /etc, /usr, /usr/bin ... through `COPY dir/ /`; sshd then refuses certificate logins.
+        # Same rule as normalize-fs-perms.sh: nothing under / (top level), /etc, /usr (two levels) is group/other-writable unless sticky or setgid.
+        sh.append('for d in / /etc /etc/ssh /usr; do [ -d "$d" ] || continue; m=$(stat -c %a "$d"); [ "$m" = 755 ] || echo "BAD directory mode: $d is $m, must be 755"; done; '
+                  'find /etc /usr -xdev -maxdepth 2 -type d -perm /022 ! -perm -1000 ! -perm -2000 2>/dev/null | head -8 | while read -r d; do echo "BAD directory mode: $d is $(stat -c %a "$d"), group/other-writable"; done')
         sh.append('dmesg 2>/dev/null | grep -iE "invalid opcode|traps: .*(trap|ip:)" | head -3 | sed "s/^/BAD cpu fault: /"')
         sh.append("echo HEALTH-DONE")
         return "\n".join(sh)
