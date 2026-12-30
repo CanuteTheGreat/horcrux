@@ -3,8 +3,8 @@ name: Occlumency net VM image (Patronus packages, signed, published as a package
 # Builds the net VM image from Patronus' PUBLISHED packages (net-firewall/patronus and what the net VM needs, binary packages from the ctg binhost,
 # nothing compiled), signs its manifest with the RELEASE KEY'S PROCESS (build/live-iso/common/sign-artifacts.sh; the key is a Forgejo secret that only
 # a main push can read, it never enters a script, a file of the repo or a branch), checks the result with the same code the host uses, refuses
-# older / changed / wrong-key / unsigned variants of it with the real reason, and (main, once the repo variable NETVM_IMAGE_CUT is "true") publishes the
-# archive and cuts the sys-apps/horcrux-netvm-image ebuild that the binhost builds like every other package.
+# older / changed / wrong-key / unsigned variants of it with the real reason, and (main, once the repo variable NETVM_IMAGE_CUT is "publish") publishes the
+# archive; the binhost lane cuts the sys-apps/horcrux-netvm-image ebuild from it (scripts/cut-netvm-image.sh there) and builds it like every other package.
 # A branch run (workflow_dispatch) does everything EXCEPT the real key and the publish: it signs with a throw-away key made in the job.
 on:
   push:
@@ -13,10 +13,13 @@ on:
       - 'tools/netvm/patronus-image/**'
       - 'crates/horcrux-netvm/src/image.rs'
       - 'ci/netvm-image-refusals.sh'
+      - 'ci/netvm-image-stale.py'
       - 'ci/publish-netvm-image.sh'
       - 'ci/bump-netvm-image.sh'
       - 'ci/netvm-image.ebuild.in'
       - '.forgejo/workflows/occlumency-netvm-image.yml'
+  schedule:
+    - cron: '23 */6 * * *'   # a security fix in Patronus (or any package in the image) must reach the image: nothing in this repo changes when it publishes, so ask every 6 h
   workflow_dispatch:
 
 permissions:
@@ -34,14 +37,23 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
         env:
           JOB_STALL_MIN: "45"
+      - name: Is a rebuild needed? (a scheduled run rebuilds only when a package in the published image has a newer published version)
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+            rc=0; python3 -I ci/netvm-image-stale.py || rc=$?
+            case "$rc" in 0) echo "SKIP=0" >> "$GITHUB_ENV";; 1) echo "SKIP=1" >> "$GITHUB_ENV"; echo "nothing to rebuild";; *) exit "$rc";; esac
+          fi
       - name: Install Rust toolchain
+        if: env.SKIP != '1'
         run: bash ci/install-rust.sh
       - name: Build tools
+        if: env.SKIP != '1'
         run: |
           sudo apt-get update -qq
           sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang libvirt-dev libpam0g-dev gnupg python3 curl >/dev/null
           cargo build -p horcrux-cli
       - name: Build the image from the published Patronus packages (stage3 container, binary packages only)
+        if: env.SKIP != '1'
         run: |
           set -eu
           ver="$(python3 -I ci/relkit.py format image-pv "$(python3 -I ci/relkit.py cargo-version)" "$(date -u +%Y%m%d%H%M)")"
@@ -56,11 +68,12 @@ jobs:
           # the packages the image was assembled from, as signed in the manifest
           python3 -c "import json;m=json.load(open('/tmp/img/manifest.json'));print('\n'.join(m['packages']))" | grep -E '^net-firewall/patronus-' 
       - name: Sign the manifest, release key process on main, throw-away key on a branch
+        if: env.SKIP != '1'
         env:
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         run: |
           set -eu
-          if [ "${GITHUB_EVENT_NAME}" = push ] && [ "${GITHUB_REF}" = refs/heads/main ]; then
+          if { [ "${GITHUB_EVENT_NAME}" = push ] || [ "${GITHUB_EVENT_NAME}" = schedule ]; } && [ "${GITHUB_REF}" = refs/heads/main ]; then
             bash build/live-iso/common/sign-artifacts.sh /tmp/img/manifest.json
             cp keys/release-signing.asc /tmp/trust.asc; echo "signed with the release key" > /tmp/signed-how
           else
@@ -72,6 +85,7 @@ jobs:
           fi
           cat /tmp/signed-how; ls -l /tmp/img
       - name: The host's check on the real signed image, and the four refusals with their real reasons
+        if: env.SKIP != '1'
         run: |
           set -eu
           export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
@@ -79,9 +93,10 @@ jobs:
           gpg --batch --export > /tmp/other.asc
           bash ci/netvm-image-refusals.sh /tmp/img /tmp/trust.asc /tmp/other.asc "$GITHUB_WORKSPACE/target/debug/horcrux" | tee /tmp/refusals.log
       - name: The package installs it like any other (real Portage, digest enforced, upgrade in place)
+        if: env.SKIP != '1'
         run: bash ci/test-netvm-image-ebuild.sh /tmp/img
-      - name: Publish the signed image (main only, after every check above passed; NETVM_IMAGE_CUT = publish or true)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && (vars.NETVM_IMAGE_CUT == 'publish' || vars.NETVM_IMAGE_CUT == 'true')
+      - name: Publish the signed image (main only, after every check above passed; repo variable NETVM_IMAGE_CUT = publish)
+        if: env.SKIP != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.NETVM_IMAGE_CUT == 'publish'
         env:
           GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
@@ -89,26 +104,6 @@ jobs:
           set -eu
           ver=$(cat /tmp/image-version)
           IMAGE_VERSION=$ver bash ci/publish-netvm-image.sh /tmp/img | tee /tmp/publish.log
-      - name: Cut the ebuild and let the bot push it (needs the main-guard path; NETVM_IMAGE_CUT = true)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.NETVM_IMAGE_CUT == 'true'
-        env:
-          BUMP_KEY: ${{ secrets.HORCRUX_BUMP_DEPLOY_KEY }}
-        run: |
-          set -eu
-          ver=$(cat /tmp/image-version)
-          bash ci/bump-netvm-image.sh --version "$ver"
-          git config user.name "Horcrux CI"; git config user.email "ci@horcrux.invalid"
-          git add -A gentoo/sys-apps/horcrux-netvm-image
-          git commit -q -m "gentoo: horcrux-netvm-image $ver for the published net VM image [skip ci]; no version bump"
-          w=$(mktemp -d); umask 077; printf '%s\n' "${BUMP_KEY:?secret HORCRUX_BUMP_DEPLOY_KEY is empty}" > $w/key; umask 022
-          export GIT_SSH_COMMAND="ssh -i $w/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=$w/kh"
-          url=ssh://git@git.canutethegreat.com/CanuteTheGreat/horcrux.git
-          rc=1
-          for i in 1 2 3 4 5 6; do
-            if git fetch -q "$url" main && git rebase -q FETCH_HEAD && git push -q "$url" HEAD:main; then rc=0; break; fi
-            git rebase --abort 2>/dev/null || true; echo "push to main raced (attempt $i); retrying"; sleep $((i * 3))
-          done
-          shred -u $w/key; exit $rc
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

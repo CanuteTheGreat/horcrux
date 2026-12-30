@@ -76,6 +76,8 @@ pub enum BundleError {
     Magic,
     #[error("manifest or signature length over the cap")]
     TooLong,
+    #[error("missing signature: the bundle carries none")]
+    NoSignature,
     #[error("signature: {0}")]
     Signature(String),
     #[error("manifest: {0}")]
@@ -238,7 +240,10 @@ pub fn receive_at<R: Read>(
     read_exact_deadline(r, &mut manifest, t0, lim)?;
     read_exact_deadline(r, &mut l2, t0, lim)?;
     let slen = u16::from_be_bytes(l2) as usize;
-    if slen == 0 || slen > MAX_SIG {
+    if slen == 0 {
+        return Err(BundleError::NoSignature);
+    }
+    if slen > MAX_SIG {
         return Err(BundleError::TooLong);
     }
     let mut sig = vec![0u8; slen];
@@ -589,6 +594,18 @@ mod tests {
             !spool.path().join("incoming").exists(),
             "nothing was written for an unsigned bundle"
         );
+        assert!(!spool.path().join("verified").exists());
+    }
+
+    #[test]
+    fn a_bundle_without_a_signature_is_refused_with_that_reason() {
+        let m = man(1, &[("a", b"x")]);
+        let spool = tempfile::tempdir().unwrap();
+        let wire = encode(&m, &[], &[b"x"]);
+        let e = receive_at(&mut Cursor::new(wire), spool.path(), &keys(), &lim(), 5).unwrap_err();
+        assert!(matches!(e, BundleError::NoSignature), "{e}");
+        assert!(e.to_string().contains("missing signature"), "{e}");
+        assert!(!spool.path().join("incoming").exists());
         assert!(!spool.path().join("verified").exists());
     }
 

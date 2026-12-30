@@ -9,7 +9,12 @@ mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>
 mkdir -p /var/lib/patronus /etc/patronus /var/run
 echo "netvm: starting (patronus image $(cat /etc/hx-image-version 2>/dev/null))"
 ZONES=""
-for w in $(cat /proc/cmdline); do case "$w" in hx_zones=*) ZONES=${w#hx_zones=} ;; esac; done
+for w in $(cat /proc/cmdline); do case "$w" in
+	hx_zones=*) ZONES=${w#hx_zones=} ;;
+	# an extra root CA (PEM, base64) for the agent's downloads: given by the HOST on the command line (the lab's update feed has a self-made certificate).
+	# Only the host can set it; without it the system CA bundle is all the agent trusts.
+	hx_feed_ca=*) mkdir -p /etc/ssl; echo "${w#hx_feed_ca=}" | base64 -d > /etc/ssl/lab-feed.pem 2>/dev/null ;;
+esac; done
 ifmac() { for d in /sys/class/net/*; do [ "$(cat $d/address 2>/dev/null)" = "$1" ] && basename $d; done; }
 ip link set lo up
 UPLINK=""
@@ -28,7 +33,7 @@ fi
 i=0; LANS=""; DEVS=""
 OLDIFS=$IFS; IFS=';'
 : > /tmp/dnsmasq.conf
-printf 'bind-interfaces\nport=0\nleasefile-ro\ndhcp-leasefile=/tmp/dnsmasq.leases\nno-resolv\n' >> /tmp/dnsmasq.conf
+printf 'bind-interfaces\nport=0\nuser=nobody\ngroup=nobody\nleasefile-ro\ndhcp-leasefile=/tmp/dnsmasq.leases\nno-resolv\n' >> /tmp/dnsmasq.conf
 for z in $ZONES; do
 	i=$((i+1)); mac=${z#*:}
 	dev=$(ifmac $mac); [ -z "$dev" ] && continue

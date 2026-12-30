@@ -40,19 +40,35 @@ pub fn dearmor(data: &[u8]) -> Result<Vec<u8>, PgpError> {
     if data.first().map(|b| b & 0x80 != 0).unwrap_or(false) {
         return Ok(data.to_vec());
     }
+    use base64::Engine;
+    let dec = |b64: &str| {
+        base64::engine::general_purpose::STANDARD
+            .decode(b64.as_bytes())
+            .map_err(|e| PgpError::Armor(e.to_string()))
+    };
     let text = std::str::from_utf8(data).map_err(|_| PgpError::Armor("not UTF-8".into()))?;
     let mut in_body = false;
     let mut seen_begin = false;
     let mut b64 = String::new();
+    // EVERY armored block of the file counts: a trust file of two keys (the old and the new one during a key change) may be two concatenated
+    // `gpg --export --armor` outputs, and reading only the first would silently drop the other key
+    let mut out = Vec::new();
     for line in text.lines() {
         let l = line.trim_end();
         if l.starts_with("-----BEGIN PGP") {
             seen_begin = true;
             in_body = false;
+            b64.clear();
             continue;
         }
         if l.starts_with("-----END PGP") {
-            break;
+            if seen_begin && !b64.is_empty() {
+                out.extend(dec(&b64)?);
+            }
+            seen_begin = false;
+            in_body = false;
+            b64.clear();
+            continue;
         }
         if !seen_begin {
             continue;
@@ -69,13 +85,13 @@ pub fn dearmor(data: &[u8]) -> Result<Vec<u8>, PgpError> {
         }
         b64.push_str(l);
     }
-    if !seen_begin || b64.is_empty() {
+    if seen_begin && !b64.is_empty() {
+        out.extend(dec(&b64)?); // a block without its END line
+    }
+    if out.is_empty() {
         return Err(PgpError::Armor("no armored block".into()));
     }
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(b64.as_bytes())
-        .map_err(|e| PgpError::Armor(e.to_string()))
+    Ok(out)
 }
 
 struct Packet<'a> {
@@ -316,6 +332,21 @@ mod tests {
         assert_eq!(k.len(), 1);
         // SECURITY.md: 5439 3549 39B9 C055 2A68  E9BB E323 A6A3 AC0A 6506
         assert_eq!(k[0].fingerprint, "5439354939B9C0552A68E9BBE323A6A3AC0A6506");
+    }
+
+    #[test]
+    fn a_trust_file_of_two_concatenated_armored_keys_pins_both() {
+        // the old and the new key during a key change, as two `gpg --export --armor` outputs one after the other: BOTH are pinned
+        let mut both = RELEASE.to_vec();
+        both.extend_from_slice(b"\n");
+        both.extend_from_slice(KEY_ASC);
+        let k = parse_keys(&both).unwrap();
+        assert_eq!(k.len(), 2, "the second armored block must not be dropped");
+        assert_eq!(k[0].fingerprint, "5439354939B9C0552A68E9BBE323A6A3AC0A6506");
+        assert_eq!(k[1], parse_keys(KEY_ASC).unwrap()[0]);
+        // a signature of the second key verifies against the pair, and against the first key alone it does not
+        assert!(verify_detached(DOC, SIG_ASC, &k).is_ok());
+        assert!(verify_detached(DOC, SIG_ASC, &k[..1]).is_err());
     }
 
     #[test]

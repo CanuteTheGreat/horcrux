@@ -21,19 +21,27 @@ emerge --getbinpkg --usepkgonly --autounmask-continue --noreplace --quiet $PKGS
 # build-time tools only (not in the image): the archive writer
 emerge --getbinpkg --autounmask-continue --noreplace --quiet app-arch/cpio
 R=$T/rootfs; mkdir -p "$R"/{bin,sbin,usr/bin,usr/sbin,proc,sys,dev,tmp,run,etc/ssl/certs,lib64,var/lib/patronus,etc/patronus}
+copylibs() { # the libraries of a binary: at their own path AND flat in /lib64 (the image has no ld.so.cache or ld.so.conf, so a library that lives in e.g. /usr/lib/gcc/... is found only there)
+	local l
+	for l in $(ldd "$1" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do
+		mkdir -p "$R$(dirname "$l")"; cp -L "$l" "$R$l"
+		case "$l" in /lib64/*|/lib/*) ;; *) ln -sf "$l" "$R/lib64/$(basename "$l")" ;; esac
+	done
+}
 copybin() { # binary -> /bin with its libraries (dlopen'd NSS and friends are not needed: no name service, no users)
 	local p; p=$(command -v "$1") || { echo "missing $1" >&2; exit 1; }
-	cp -L "$p" "$R/bin/$(basename "$p")"
-	for l in $(ldd "$p" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$R$(dirname "$l")"; cp -L "$l" "$R$l"; done
+	cp -L "$p" "$R/bin/$(basename "$p")"; copylibs "$p"
 }
 for b in patronus-cli nft ip curl dnsmasq; do copybin $b; done
-cp -L /bin/busybox "$R/bin/busybox"; for a in sh ash mount umount sleep cat echo printf tr cut sed grep head tail ls kill ps date uname dmesg poweroff reboot timeout basename dirname udhcpc awk; do ln -sf busybox "$R/bin/$a"; done
-for l in $(ldd /bin/busybox 2>/dev/null | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$R$(dirname "$l")"; cp -L "$l" "$R$l"; done
+cp -L /bin/busybox "$R/bin/busybox"; for a in sh ash mount umount sleep cat echo printf tr cut sed grep head tail ls kill ps date uname dmesg poweroff reboot timeout basename dirname udhcpc awk base64; do ln -sf busybox "$R/bin/$a"; done
+copylibs /bin/busybox
 cp -L /etc/ssl/certs/ca-certificates.crt "$R/etc/ssl/certs/" 2>/dev/null || true
 gcc -O2 -o "$R/bin/hx-netvm-agent" "$HX_SRC/tools/netvm/agent.c"
-for l in $(ldd "$R/bin/hx-netvm-agent" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$R$(dirname "$l")"; cp -L "$l" "$R$l"; done
+copylibs "$R/bin/hx-netvm-agent"
 cp "$HX_SRC/tools/netvm/udhcpc.script" "$R/udhcpc.script"; chmod 755 "$R/udhcpc.script"
 cp "$HX_SRC/tools/netvm/patronus-image/init.sh" "$R/init"; chmod 755 "$R/init"
+# no login of any kind: the only account is `nobody` (no shell), which dnsmasq drops to; no password, no shadow
+printf 'nobody:x:65534:65534:nobody:/:/bin/false\n' > "$R/etc/passwd"; printf 'nobody:x:65534:\n' > "$R/etc/group"
 echo "$VER" > "$R/etc/hx-image-version"
 # what went in, by package version (signed with the manifest)
 qlist -ICv $PKGS | sort > "$OUT/packages.txt"
