@@ -4329,9 +4329,17 @@ mod tests {
             let r = root.path();
             std::fs::create_dir(r.join("net")).unwrap();
             std::fs::create_dir(r.join("dev")).unwrap();
-            let script = r#"d=$(dirname "$0")
-echo "$(basename "$0") $*" >> "$d/calls"
-if [ -f "$d/fail" ] && [ "$*" = "$(cat "$d/fail")" ]; then echo "RTNETLINK answers: busy" >&2; exit 2; fi
+            // The decision to fail uses shell builtins only (no dirname, basename, cat, no subshell): a program that cannot be started
+            // (the shard runs hundreds of tests in parallel inside a container with a process limit: "Cannot fork") must never turn
+            // "fail on this call" into "succeed". Run 70058: the call was not failed, `setup_taps` returned Ok, and the test
+            // died in unwrap_err(). Only the effects below (mkdir, rm) use programs, and a missing effect shows in the test.
+            let script = r#"d=${0%/*}
+n=${0##*/}
+echo "$n $*" >> "$d/calls"
+if [ -f "$d/fail" ]; then
+  read -r want < "$d/fail"
+  if [ "$*" = "$want" ]; then echo "RTNETLINK answers: busy" >&2; exit 2; fi
+fi
 case "$*" in
   "tuntap add dev "*" mode tap") mkdir "$d/net/$4" ;;
   "link add link "*" type macvtap mode bridge") mkdir "$d/net/$6"; if [ -f "$d/racer" ]; then echo 96:ba:38:df:23:ae > "$d/net/$6/address"; else echo "$8" > "$d/net/$6/address"; fi ;;
@@ -4868,6 +4876,35 @@ esac
         let t0 = tap_name(&v.id, 0);
         assert_eq!(f.calls().last(), Some(&format!("ip link del {t0}")));
         assert!(!f.has_dev(&t0));
+    }
+
+    /// The fake's "fail on this call" must not depend on any program being startable (see `FakeNet::new`): with an empty PATH, as
+    /// when `dirname`/`cat` cannot be forked, the call still fails and is still logged.
+    #[test]
+    fn the_fake_fails_a_call_even_when_no_program_can_be_started() {
+        let f = FakeNet::new();
+        f.fail_on("vlan add dev t1 vid 5 pvid untagged");
+        let script = f.root.path().join("bridge");
+        let run = |args: &[&str]| {
+            std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .args(args)
+                .env_clear()
+                .env("PATH", "")
+                .output()
+                .unwrap()
+        };
+        let out = run(&["vlan", "add", "dev", "t1", "vid", "5", "pvid", "untagged"]);
+        assert_eq!(out.status.code(), Some(2), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("RTNETLINK answers: busy"));
+        assert_eq!(f.calls(), ["bridge vlan add dev t1 vid 5 pvid untagged"]);
+        // any other call goes through (and a failing one is exactly that one)
+        assert_eq!(
+            run(&["vlan", "add", "dev", "t2", "vid", "5", "pvid", "untagged"])
+                .status
+                .code(),
+            Some(0)
+        );
     }
 
     #[tokio::test]

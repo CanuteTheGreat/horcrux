@@ -2218,6 +2218,7 @@ it vm::qemu::tests::stop_vm_kills_a_stopped_qemu
 it vm::qemu::tests::stop_vm_waits_for_qemu_to_exit
 it vm::qemu::tests::stop_vm_with_nothing_running_cleans_up_and_succeeds
 it vm::qemu::tests::tap_names_fit_linux_interface_names_and_are_stable
+it vm::qemu::tests::the_fake_fails_a_call_even_when_no_program_can_be_started
 it vm::qemu::tests::tpm_state_is_checked_except_for_an_incoming_migration
 it vm::qemu::tests::vfio_vm_guest_width_is_capped_on_the_cpu_argument
 it vm::qemu::tests::vm_from_config_keeps_a_local_first_disk_and_anchors_an_rbd_one
