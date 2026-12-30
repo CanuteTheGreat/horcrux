@@ -1305,6 +1305,35 @@ def best_visible(atom, runner=None):
     return v
 
 
+def kernel_warning(runner, vdb=None):
+    """Explain a skipped Gentoo dist kernel without switching kernel providers."""
+    root = vdb or VDB
+    for provider in ("gentoo-kernel-bin", "gentoo-kernel"):
+        atom = "sys-kernel/" + provider
+        if glob.glob(os.path.join(root, atom + "-[0-9]*")):
+            break
+    else:
+        return ""
+    candidate = best_visible(atom, runner)
+    if not candidate.startswith(atom + "-"):
+        return ""
+    # Use Portage ordering, including patch levels and revisions.
+    rc, _ = runner(["portageq", "has_version", "/", ">=" + candidate], None)
+    if rc != 1:
+        return ""
+    rc, lines = runner(["emerge", "--pretend", "--color=n", "--getbinpkgonly",
+                        "--nospinner", "=" + candidate], None, full=True, timeout=180)
+    if not rc:
+        return f"newer kernel {candidate} was skipped by @world despite a resolvable binary plan; check world selection and slot pins"
+    detail = next((s.strip() for s in lines if "HTTP Error" in s or "HTTP error" in s), "")
+    if not detail:
+        detail = next((s.strip() for s in lines if "!!!" in s or "emerge:" in s or "masked by:" in s),
+                      "the exact binary-only plan failed (exit %s)" % rc)
+    if provider == "gentoo-kernel" and "no binary packages" in detail:
+        detail = "no matching binary for gentoo-kernel; gentoo-kernel-bin is a separate package"
+    return f"a newer kernel exists ({candidate}) but cannot be installed from binaries because {detail[:300]}"
+
+
 def version_tuple(cpv):
     m = re.search(r"-(\d+(?:\.\d+)*)", cpv or "")
     return tuple(int(x) for x in m.group(1).split(".")) if m else ()
@@ -1518,6 +1547,10 @@ def _do_run(conf, reason="manual", runner=None):
             rc, lines = runner(prio(["emerge", "--ask=n", "--color=n", "--nospinner", "--pretend"] + resolve_opts(conf) + ["@world"]), None, full=True)
             if rc == 0:
                 st["pending"] = len(parse_pending("\n".join(lines)))
+            warning = kernel_warning(runner)
+            if warning:
+                st["kernel_warning"] = warning
+                log.write(warning + "\n")
         log.write(f"result: {'failed ' + failed_step if failed_step else 'ok'}\n")
     finished = now()
     st.update({"finished": finished, "finished_iso": iso(finished), "duration": finished - started})
@@ -1708,6 +1741,9 @@ def cmd_run(a, only_if_due):
 def check_result(conf, st, rb=None, drift=None):
     """(code, text) for `check`; drift: findings of drift_findings() (a stale incusd / lxcfs), they raise the level and add to the text"""
     code, text = update_result(conf, st, rb)
+    if st and st.get("kernel_warning"):
+        code = max(code, 1)
+        text += "; " + st["kernel_warning"]
     for sev, msg in drift or []:
         code = max(code, sev)
         text += "; " + msg

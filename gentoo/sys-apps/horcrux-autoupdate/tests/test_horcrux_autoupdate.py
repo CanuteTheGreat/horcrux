@@ -1399,3 +1399,34 @@ class PolicyIntegration(Base):
         self.assertEqual(self.m.cmd_run(None, True), 1)
         self.assertEqual(ran, [])
         self.assertEqual(self.m.read_status()["failed_step"], "policy")
+
+
+class KernelWarningTests(unittest.TestCase):
+    def test_kernel_plans(self):
+        m = load()
+        with tempfile.TemporaryDirectory() as root:
+            def runner(cmd, log, **kwargs):
+                if cmd[1] == "best_visible":
+                    return 0, [cmd[-1] + "-6.18.71_p1"]
+                if cmd[1] == "has_version":
+                    return installed, []
+                self.assertIn("--getbinpkgonly", cmd)
+                return plan, lines
+
+            installed, plan, lines = 1, 1, ["emerge: there are no binary packages"]
+            self.assertEqual(m.kernel_warning(runner, root), "")
+            os.makedirs(root + "/sys-kernel/gentoo-kernel-6.18.62")
+            self.assertIn("separate package", m.kernel_warning(runner, root))
+            os.makedirs(root + "/sys-kernel/gentoo-kernel-bin-6.18.65")
+            lines.append("!!! HTTP Error 403")
+            warning = m.kernel_warning(runner, root)
+            self.assertIn("gentoo-kernel-bin-6.18.71_p1", warning)
+            self.assertIn("403", warning)
+            st = dict(result="ok", last_success=time.time(), kernel_warning=warning)
+            code, msg = m.check_result(dict(ENABLED="yes", STALE_DAYS="3"), st)
+            self.assertEqual(code, 1)
+            self.assertIn(warning, msg)
+            plan = 0
+            self.assertIn("skipped", m.kernel_warning(runner, root))
+            installed = 0
+            self.assertEqual(m.kernel_warning(runner, root), "")
