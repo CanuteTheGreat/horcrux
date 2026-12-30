@@ -716,6 +716,40 @@ mod occlumency_role {
     }
 
     #[test]
+    fn emerge_names_plain_atoms_never_a_set_file() {
+        // the set @horcrux-occlumency is a file of the repository that nothing installs on a host: portage said "There are no sets to satisfy" (whole-path lane, 2026-12-30)
+        let d = tempfile::tempdir().unwrap();
+        host(d.path());
+        let rec = Recorder::default();
+        let log = rec.0.clone();
+        let mut e = Engine::new(
+            d.path().join("state"),
+            FreshInstall::new(d.path(), cfg(), rec, true),
+            Probe::new(d.path()),
+        );
+        let r = e.plan().unwrap();
+        assert!(
+            r.changes
+                .iter()
+                .any(|c| c.kind == "package" && c.target.contains("sys-apps/horcrux-occlumency")),
+            "{:?}",
+            r.changes
+        );
+        e.apply(&r.id).unwrap();
+        let cmds = log.lock().unwrap().clone();
+        let em = cmds
+            .iter()
+            .find(|c| c.starts_with("emerge "))
+            .unwrap_or_else(|| panic!("no emerge: {cmds:?}"));
+        assert!(
+            em.starts_with("emerge --usepkgonly --noreplace --quiet sys-apps/horcrux-occlumency"),
+            "{em}"
+        );
+        assert!(!em.contains('@'), "a set name in {em}");
+        assert!(em.contains("sys-kernel/horcrux-occlumency-kconfig"), "{em}");
+    }
+
+    #[test]
     fn apply_writes_files_stops_at_reboot_and_rollback_restores() {
         let d = tempfile::tempdir().unwrap();
         host(d.path());

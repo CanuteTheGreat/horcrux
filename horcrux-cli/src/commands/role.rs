@@ -73,7 +73,7 @@ pub enum RoleCommands {
         /// Required: this machine has no guests of its own (in-place conversion of an installed host arrives with M3)
         #[arg(long)]
         fresh_install: bool,
-        /// Install the role packages first (emerge --usepkgonly @horcrux-occlumency)
+        /// Install the role packages first (emerge --usepkgonly sys-apps/horcrux-occlumency and its kernel fragment)
         #[arg(long)]
         emerge: bool,
         #[command(flatten)]

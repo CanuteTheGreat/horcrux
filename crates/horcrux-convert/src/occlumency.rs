@@ -53,12 +53,21 @@ impl Runner for Recorder {
     }
 }
 
+/// The packages `--emerge` installs, as plain atoms: `emerge --usepkgonly` of the set `@horcrux-occlumency` failed on every host ("There are no sets to satisfy
+/// 'horcrux-occlumency'"), because the set file lives in the repository and nothing installs it where Portage reads sets (found by the whole-path lane).
+/// `horcrux-occlumency` pulls in the kernel fragment and the boot-environment tool; they are named anyway so the command does not depend on that.
+pub const ROLE_PACKAGES: [&str; 3] = [
+    "sys-apps/horcrux-occlumency",
+    "sys-kernel/horcrux-occlumency-kconfig",
+    "sys-apps/horcrux-be",
+];
+
 pub struct FreshInstall<R: Runner> {
     pub cfg: RoleConfig,
     pub runner: R,
     /// `pre-role-<ts>`
     pub snap: String,
-    /// Install the role packages with `emerge --usepkgonly @horcrux-occlumency` in the `stage` step (otherwise they must be installed).
+    /// Install the role packages (`ROLE_PACKAGES`, `emerge --usepkgonly`) in the `stage` step (otherwise they must be installed).
     pub emerge: bool,
     root: PathBuf,
 }
@@ -128,8 +137,8 @@ impl<R: Runner> Adapter for FreshInstall<R> {
         if self.emerge {
             v.push(Change::new(
                 "package",
-                "@horcrux-occlumency",
-                "emerge --usepkgonly (role meta package, kernel fragment)",
+                ROLE_PACKAGES.join(" "),
+                "emerge --usepkgonly (role meta package, kernel fragment, boot-environment tool)",
             ));
         }
         for d in &role::plan_claims(&p, &self.cfg).device {
@@ -197,17 +206,13 @@ impl<R: Runner> Adapter for FreshInstall<R> {
 
     fn stage(&mut self, _ctx: &mut StageCtx) -> Result<(), String> {
         if self.emerge {
-            self.runner.run(&[
-                "emerge",
-                "--usepkgonly",
-                "--noreplace",
-                "--quiet",
-                "@horcrux-occlumency",
-            ])?;
+            let mut argv = vec!["emerge", "--usepkgonly", "--noreplace", "--quiet"];
+            argv.extend(ROLE_PACKAGES);
+            self.runner.run(&argv)?;
         }
         if !self.probe().exists(role::DRACUT_MODULE) {
             return Err(format!(
-                "{} is missing: install the role first (emerge --usepkgonly @horcrux-occlumency)",
+                "{} is missing: install the role first (emerge --usepkgonly sys-apps/horcrux-occlumency)",
                 role::DRACUT_MODULE
             ));
         }
