@@ -3245,6 +3245,7 @@ dependencies = [
  "horcrux-common",
  "horcrux-container",
  "horcrux-core",
+ "horcrux-helper",
  "horcrux-storage",
  "horcrux-vm",
  "nix 0.29.0",
@@ -3631,6 +3632,7 @@ version = "0.2.0-dev"
 dependencies = [
  "base64 0.22.1",
  "hex",
+ "horcrux-helper",
  "horcrux-vm",
  "libc",
  "ring",
@@ -3698,6 +3700,7 @@ dependencies = [
  "horcrux-core",
  "horcrux-helper",
  "nix 0.29.0",
+ "pwhash",
  "reqwest",
  "serde",
  "serde_json",
