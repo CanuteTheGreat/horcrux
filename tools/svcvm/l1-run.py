@@ -51,31 +51,21 @@ def chk(name, ok, detail=""): checks.append({"name": name, "ok": bool(ok), "deta
 def phase(n): return steps == "all" or n in steps.split(",")
 def states(): return [l.split("OCCU|state|", 1)[1] for l in txt.splitlines() if "OCCU|state|" in l]  # only for diagnostics
 
-# ---- what L0's codec wrote: tone amplitude per 0.1 s block, Goertzel
-RAWMAX = 0
-def tones(path, freqs):
-    try: raw = open(path, "rb").read()
-    except OSError: return {f: 0.0 for f in freqs}, 0, 0.0
-    pcm = raw[44:]; pcm = pcm[: len(pcm) // 4 * 4]
-    a = array.array("h"); a.frombytes(pcm)
-    if sys.byteorder == "big": a.byteswap()
-    mono = a[0::2]; N = 4800
-    global RAWMAX; RAWMAX = max(max(mono), -min(mono)) if len(mono) else 0
-    peak = {f: 0.0 for f in freqs}; blocks = {f: 0 for f in freqs}
-    for b in range(len(mono) // N):
-        seg = mono[b * N:(b + 1) * N]
-        if max(seg) - min(seg) < 20: continue
-        for f in freqs:
-            w = 2 * math.pi * f / 48000; c = 2 * math.cos(w); s1 = s2 = 0.0
-            for x in seg:
-                s0 = x + c * s1 - s2; s2, s1 = s1, s0
-            amp = 2 * math.sqrt(max(s1 * s1 + s2 * s2 - c * s1 * s2, 0.0)) / N
-            peak[f] = max(peak[f], amp)
-            if amp > 500: blocks[f] += 1
-    return peak, blocks, len(mono) / 48000
-# a muted tone is judged against the loud tone (5 %): tone onsets leak ~1 % of it into other frequencies of an unwindowed filter, real sound would be 100 %
+# ---- what L0's codec wrote: tone amplitude per 0.1 s block, Goertzel with a Hann window, judged against the floor of the same block (audio_check.py)
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import audio_check
 FREQ = {"work1": 440, "bad1_muted": 977, "unknown": 2711, "bad1_unmuted": 1531}
-peak, blocks, secs = tones(wav, list(FREQ.values())) if phase("audio") else ({}, {}, 0)
+RAWMAX = 0; peak = {}; blocks = {}; secs = 0; ASUM = {}
+if phase("audio"):
+    try: mono = audio_check.read_mono(wav)
+    except OSError: mono = []
+    ares = audio_check.analyze(mono, list(FREQ.values())); secs = ares["secs"]; RAWMAX = ares["rawmax"]
+    LOUD = audio_check.loud_level(ares, 440)
+    peak = {f: max(v, default=0.0) for f, v in ares["amp"].items()}
+    # blocks[f]: blocks in which f stands out of its own block's noise floor by 12 dB and is >= 1 % of the loud tone (a leak of 2 to 5 % is found, a dropout block is not)
+    blocks = {f: audio_check.present(ares, f, LOUD) for f in ares["amp"]}
+    ASUM = audio_check.summary(ares, list(FREQ.values()), 440)
+    print("AUDIO-SUMMARY " + json.dumps(ASUM), flush=True)
 
 chk("l1-finished", g("done") == "all", g("done"))
 # ---- the host has no USB and no sound
@@ -133,16 +123,16 @@ if phase("audio"):
     chk("audio_rules_default_muted_for_untrusted", "bad1" in (g("audio-rules") or "") and "work1" in (g("audio-rules") or ""), g("audio-rules"))
     chk("domain_audio.domain-sent-its-stream", "done" in (g("dom-a1") or "") and "done" in (g("dom-b1") or ""), f"{g('dom-a1')} / {g('dom-b1')}")
     chk("domain_audio.unmuted-domain-tone-reaches-the-emulated-codec-output", blocks.get(440, 0) >= 5 and peak.get(440, 0) > 1000, f"440Hz peak={peak.get(440)} blocks={blocks.get(440)} wav={secs:.1f}s max-sample={RAWMAX}")
-    chk("domain_audio.muted-domain-tone-does-not-reach-it", peak.get(977, 1) < 0.05 * peak.get(440, 1e9) and blocks.get(977, 1) == 0, f"977Hz peak={peak.get(977)} wav={secs:.1f}s")
-    chk("domain_audio.unknown-domain-refused", peak.get(2711, 1) < 0.05 * peak.get(440, 1e9) and blocks.get(2711, 1) == 0, f"2711Hz peak={peak.get(2711)}")
-    chk("domain_audio.muted-stream-never-reached-the-audio-vm", "bad1" in (g("audio-audit") or "") and "muted=" in (g("audio-audit") or "") and "fwd=0" in (g("audio-audit") or ""), g("audio-audit"))
+    chk("domain_audio.muted-domain-tone-does-not-reach-it", blocks.get(977, 1) < audio_check.MIN_BLOCKS, f"977Hz blocks standing out of the floor={blocks.get(977)} (need < {audio_check.MIN_BLOCKS}) peak={peak.get(977)} wav={secs:.1f}s {json.dumps(ASUM.get('tones', {}).get('977'))}")
+    chk("domain_audio.unknown-domain-refused", blocks.get(2711, 1) < audio_check.MIN_BLOCKS, f"2711Hz blocks standing out of the floor={blocks.get(2711)} (need < {audio_check.MIN_BLOCKS}) peak={peak.get(2711)} {json.dumps(ASUM.get('tones', {}).get('2711'))}")
+    chk("domain_audio.muted-stream-never-reached-the-audio-vm", audio_check.muted_stream_not_forwarded(g("audio-audit")), g("audio-audit"))
     chk("domain_audio.unmute-takes-effect", g("unmute-bad1") == "0" and blocks.get(1531, 0) >= 5 and peak.get(1531, 0) > 1000, f"1531Hz peak={peak.get(1531)} blocks={blocks.get(1531)}")
     chk("no_capture.port-4312-closed-by-host", "closed-by-host" in (g("dom-a1") or "") or "reset-by-host" in (g("dom-a1") or ""), g("dom-a1"))
     chk("no_capture.owner-cannot-allow-capture", rc("refuse-capture-via-cli") != 0 or "capture" in (g("refuse-capture-via-cli") or "").lower(), g("refuse-capture-via-cli"))
     chk("audio_vm_crash_contained", g("audio-crash-restarted") == "yes" and g("audio-crash-usbvm-untouched") == "yes" and g("audio-crash-domain-untouched") == "yes",
         f"{g('audio-crash-restarted')} {g('audio-crash-usbvm-untouched')} {g('audio-crash-domain-untouched')}")
 ok = all(c["ok"] for c in checks)
-json.dump({"ok": ok, "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs}, open(os.path.join(out, "result.json"), "w"), indent=1)
+json.dump({"ok": ok, "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs, "audio": ASUM}, open(os.path.join(out, "result.json"), "w"), indent=1)
 for c in checks: print(("PASS " if c["ok"] else "FAIL ") + c["name"] + (f"  [{c['detail']}]" if not c["ok"] or len(sys.argv) > 6 else ""))
 print("RESULT", "PASS" if ok else "FAIL", f"({sum(c['ok'] for c in checks)}/{len(checks)})")
 sys.exit(0 if ok else 1)

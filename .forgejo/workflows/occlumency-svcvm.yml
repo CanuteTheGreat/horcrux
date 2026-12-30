@@ -109,6 +109,8 @@ jobs:
           path: /tmp/hk
       - name: Package text test (inert units, nothing enabled)
         run: python3 -I tools/svcvm/test_package.py
+      - name: Audio judgement (noise floor of the same recording, a leak of a few percent is found)
+        run: python3 -I tools/svcvm/test_audio_check.py
       - name: Unit tests (USB policy engine, audio policy, protocol parsers, store)
         run: cargo test -p horcrux-svcvm --features supervisor
       - name: Build the horcrux CLI
