@@ -47,11 +47,14 @@ class T(unittest.TestCase):
         self.assertEqual(s.count("@world"), 3)
         self.assertNotIn("--usepkg ", s)
 
-    def test_one_package_update_is_binary_only_and_has_no_world_pass(self):
+    def test_one_package_update_is_binary_first_and_has_no_world_pass(self):
         # mgmt-redundancy (run 69261): the published image carries netguard -r1; the package update must be what the scenario tests, in minutes
         s = packages.script(("sys-apps/horcrux-netguard",))
         self.assertNotIn("@world", s)
-        self.assertIn("--usepkgonly", s)
+        self.assertNotIn("--usepkgonly", s)       # overlay packages are mostly not in the binhost: the ebuild is the fallback, as in horcrux-autoupdate
+        self.assertIn("--usepkg ", s)
+        self.assertIn("--getbinpkg", s)
+        self.assertIn("emaint sync -r horcrux", s)
         self.assertNotIn("--deep", s.split("named packages")[1])
         self.assertTrue(s.split("named packages")[1].split(";")[1].endswith("--oneshot sys-apps/horcrux-netguard"))
         self.assertIn("sys-apps/horcrux-repo-config", s)

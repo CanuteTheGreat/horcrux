@@ -32,10 +32,13 @@ def script(only=None):
     cfg = " ".join(CONFIG_FIRST[:1] if only else CONFIG_FIRST)
     mark = lambda w: f"echo \"== $(date +%T) {w}\"; "          # where the time went (run 67193 had no timestamps at all)
     if only:
+        # what horcrux-autoupdate does for a package of the OVERLAY (sys-apps/horcrux-*: the binhost lanes carry almost none of them, run of
+        # 2026-12-30: no horcrux-netguard-1-r3 in the amd64/systemd index): binary when there is one, else the ebuild (it installs files, no compile)
+        em = EMERGE.replace(" --deep", "").replace("--usepkgonly", "--usepkg")
         pk = " ".join(only)
-        return (mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); " + mark("config packages") +
-                f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
-                + mark("named packages") + f"{EMERGE.replace(' --deep', '')} --oneshot {pk}; rc=$?; " + mark("end") + "exit $rc")
+        return (mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); (emaint sync -r horcrux || true); " + mark("config packages") +
+                f"for p in {cfg}; do portageq has_version / $p && {em} --oneshot $p; done; "
+                + mark("named packages") + f"{em} --oneshot {pk}; rc=$?; " + mark("end") + "exit $rc")
     return (UNCLAIM + mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); " + mark("config packages") +
             f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
             + mark("world pass 1") + f"{EMERGE} @world; " + mark("world pass 2") + f"{EMERGE} @world; " + mark("world pass 3") + f"{EMERGE} @world; " + mark("end"))
