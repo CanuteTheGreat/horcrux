@@ -26,16 +26,28 @@ emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world
 
 Nothing is compiled on your machine. If Portage says a package has no binary, that is a bug of ours: please report it with the package name.
 
-## 3. Switch the role on (a fresh install only; an installed host with guests uses [MIGRATE-TO-OCCLUMENCY.md](MIGRATE-TO-OCCLUMENCY.md))
+## 3. Turn the IOMMU on in the kernel, then switch the role on (a fresh install only; an installed host with guests uses [MIGRATE-TO-OCCLUMENCY.md](MIGRATE-TO-OCCLUMENCY.md))
+
+The firmware setting is not enough: the **running kernel** must have the IOMMU on, or `horcrux role preflight` says `NO-GO` (`iommu.enabled`) and `apply` refuses. On Intel add
+`intel_iommu=on iommu.strict=1` to the kernel command line (AMD: `amd_iommu=force_isolation`), regenerate the boot menu and reboot:
+
+```sh
+sed -i 's|^CMDLINE="\(.*\)"|CMDLINE="\1 intel_iommu=on iommu.strict=1"|' /etc/horcrux/be.conf
+horcrux-be grubcfg
+reboot
+```
+
+After the reboot, ask the machine and read the answer. A `Warn` (no TPM, no Secure Boot) is fine; a `Block` is not:
 
 ```sh step
 horcrux role preflight
 horcrux role plan
-horcrux role apply --fresh-install --emerge --claim net,usb,audio --host-owned 0000:00:03.0
+horcrux role apply --fresh-install --emerge --claim net,usb,audio --accept-network-loss --host-owned 0000:00:03.0
 ```
 
 `apply` installs the role packages, writes the claim list for **this** machine, rebuilds the initramfs and **stops without rebooting**. See
-[OCCLUMENCY.md](OCCLUMENCY.md). Replace the PCI address with the card, USB controller or sound chip you want to keep on the host (`lspci -nn`). Reboot, then:
+[OCCLUMENCY.md](OCCLUMENCY.md). Replace the PCI address with the card you keep on the host to reach it (`lspci -nn`): `--accept-network-loss` says that every other card
+leaves the host, and without it the network cards are **not** claimed. The role also turns sshd off at boot: you reach the host on its console. Reboot, then:
 
 ```sh step
 horcrux role resume
@@ -47,7 +59,7 @@ horcrux role status
 ## 4. The net VM
 
 ```sh step
-emerge --getbinpkg --usepkgonly sys-apps/horcrux-netvm-image
+emerge --getbinpkg --usepkgonly sys-apps/horcrux-netvm sys-apps/horcrux-netvm-image
 horcrux netvm setup --nic 0000:00:04.0 --zone work --zone personal --update-proxy
 horcrux netvm image adopt
 ```
@@ -64,6 +76,7 @@ The host checks the image's signature against the key pinned on the host before 
 ## 5. The USB VM and the audio VM
 
 ```sh step
+emerge --getbinpkg --usepkgonly sys-apps/horcrux-svcvm
 horcrux svcvm setup --usb 0000:00:05.0 --audio 0000:00:06.0
 ```
 
@@ -94,7 +107,7 @@ A vault has no network device. A disposable domain is deleted, with everything i
 
 ## 7. Policy between the domains
 
-Write `/etc/horcrux/occlumency/policy.toml` as shown in [OCCLUMENCY-POLICY.md](OCCLUMENCY-POLICY.md). Nothing is allowed that the file does not name.
+Install the policy package (`emerge --getbinpkg --usepkgonly sys-apps/horcrux-occlumency-policy`), then write `/etc/horcrux/occlumency/policy.toml` as shown in [OCCLUMENCY-POLICY.md](OCCLUMENCY-POLICY.md). Nothing is allowed that the file does not name.
 
 ```sh step
 horcrux policy check /etc/horcrux/occlumency/policy.toml
