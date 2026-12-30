@@ -233,11 +233,20 @@ mod cli_tests {
                 n += 1;
             }
         }
-        assert!(n >= 20, "only {n} command lines found: did the markers change?");
+        assert!(
+            n >= 20,
+            "only {n} command lines found: did the markers change?"
+        );
         // what a user cannot guess (found by the whole-path lane): the kernel needs the IOMMU on before `role preflight` says GO, and `apply` claims
         // no network card without --accept-network-loss
-        assert!(doc.contains("intel_iommu=on"), "the guide must say how to turn the IOMMU on in the kernel");
-        assert!(doc.contains("--accept-network-loss"), "the guide must say that network cards are claimed only with --accept-network-loss");
+        assert!(
+            doc.contains("intel_iommu=on"),
+            "the guide must say how to turn the IOMMU on in the kernel"
+        );
+        assert!(
+            doc.contains("--accept-network-loss"),
+            "the guide must say that network cards are claimed only with --accept-network-loss"
+        );
     }
 
     /// The registry (build.rs over commands/*.rs) lists every top-level command, in the
