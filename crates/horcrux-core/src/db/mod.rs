@@ -115,12 +115,17 @@ impl Database {
         let err = |e: sqlx::Error| horcrux_common::Error::System(format!("database scrub: {e}"));
         if full {
             // the mark lives in the `settings` table (a row nobody edits), so no table is created here
-            let done: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM settings WHERE key = 'internal.db_scrub_vacuum_done'")
-                .fetch_one(&self.pool)
-                .await
-                .map_err(err)?;
+            let done: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM settings WHERE key = 'internal.db_scrub_vacuum_done'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(err)?;
             if done == 0 {
-                sqlx::query("VACUUM").execute(&self.pool).await.map_err(err)?;
+                sqlx::query("VACUUM")
+                    .execute(&self.pool)
+                    .await
+                    .map_err(err)?;
                 sqlx::query(
                     "INSERT OR REPLACE INTO settings (key, value, updated_by, updated_at) \
                      VALUES ('internal.db_scrub_vacuum_done', '1', 'system', strftime('%s','now'))",
