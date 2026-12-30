@@ -20,7 +20,7 @@ $SUDO install -m 0755 "$ART/horcrux" "$R/usr/local/bin/horcrux"
 for f in guest.bzImage initrd-netvm-hostile.gz initrd-domain.gz; do $SUDO install -m 0644 "$ART/$f" "$R/opt/l2/$f"; done
 $SUDO install -m 0644 "$ART/trust-all.asc" "$R/usr/share/horcrux/keys/release-signing.asc"
 # the PACKAGE: where `emerge sys-apps/horcrux-netvm-image` puts the image; the host verifies it before it boots it
-$SUDO install -d "$R/usr/share/horcrux/netvm"; for f in initrd.img manifest.json manifest.json.asc; do $SUDO install -m 0644 "$ART/image/$f" "$R/usr/share/horcrux/netvm/$f"; done
+$SUDO install -d "$R/usr/share/horcrux/netvm"; for f in initrd.img manifest.json manifest.json.asc vmlinuz; do [ -f "$ART/image/$f" ] && $SUDO install -m 0644 "$ART/image/$f" "$R/usr/share/horcrux/netvm/$f"; done; true
 $SUDO install -m 0644 "$ART/lab-feed-cert.pem" "$R/opt/l2/lab-feed.pem"
 $SUDO install -d "$R/opt/bundles"; for f in "$ART"/*.hxub; do [ -f "$f" ] && $SUDO install -m 0644 "$f" "$R/opt/bundles/"; done
 $SUDO install -m 0755 "$HERE/l1-init.sh" "$R/l1-init"

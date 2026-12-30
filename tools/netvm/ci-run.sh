@@ -14,7 +14,7 @@ if [ ! -s "$W/art/guest.bzImage" ]; then
 fi
 python3 -I "$HERE/make-bundles.py" "$W/art"   # first: it also makes the feed certificate the net VM image trusts
 for r in netvm-hostile domain; do bash "$HERE/build-initramfs.sh" "$r" "$W/art/initrd-$r.gz"; done
-rm -rf "$W/art/image"; mkdir -p "$W/art/image"; cp "$IMG/initrd.img" "$IMG/manifest.json" "$IMG/manifest.json.asc" "$W/art/image/"
+rm -rf "$W/art/image"; mkdir -p "$W/art/image"; cp "$IMG/initrd.img" "$IMG/manifest.json" "$IMG/manifest.json.asc" "$W/art/image/"; [ ! -f "$IMG/vmlinuz" ] || cp "$IMG/vmlinuz" "$W/art/image/"   # the package's own kernel, when it has one
 # the host trusts the RELEASE key (the packaged image is signed with it) and the lab's throw-away key (the test bundles)
 cat "$T/../keys/release-signing.asc" "$W/art/trust.asc" ${LAB_EXTRA_TRUST:+"$LAB_EXTRA_TRUST"} > "$W/art/trust-all.asc"   # LAB_EXTRA_TRUST: lab iteration only, with a hand-built image signed by a key of the developer's own
 bash "$HERE/make-l1.sh" "$W/l1.img" "$W/art"

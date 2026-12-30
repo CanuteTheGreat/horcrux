@@ -12,7 +12,7 @@ for f in initrd.img manifest.json manifest.json.asc; do [ -s "$IMG/$f" ] || { ec
 ver="0.0.1_p$(date -u +%Y%m%d%H%M)"; ver2="0.0.2_p$(date -u +%Y%m%d%H%M)"
 w=$(mktemp -d); trap 'rm -rf "$w"; [ -z "${id:-}" ] || docker rm -f "$id" >/dev/null 2>&1' EXIT
 pkg=$w/horcrux-netvm-image; mkdir -p "$pkg" "$w/img"
-tar -C "$IMG" --owner=0 --group=0 --numeric-owner --sort=name -cf "$w/a1.tar" initrd.img manifest.json manifest.json.asc
+tar -C "$IMG" --owner=0 --group=0 --numeric-owner --sort=name -cf "$w/a1.tar" initrd.img $([ -s "$IMG/vmlinuz" ] && echo vmlinuz) manifest.json manifest.json.asc
 cp "$w/a1.tar" "$w/a2.tar"
 cp -r "$IMG/." "$w/img/"
 bash ci/bump-netvm-image.sh --version "$ver" --file "$w/a1.tar" --dir "$pkg" >/dev/null || { echo "FAIL - bump script" >&2; exit 1; }
@@ -38,7 +38,7 @@ test ! -e \$D/initrd.img || { echo 'FAIL - refused emerge still left the image';
 rm -f /var/cache/distfiles/\$P1.tar
 put a1.tar \$P1
 emerge --oneshot --nodeps --usepkg=n --color=n =sys-apps/\$P1
-for f in initrd.img manifest.json manifest.json.asc; do cmp \$D/\$f /t/img/\$f || { echo "FAIL - \$f differs from the built one"; exit 1; }; done
+for f in initrd.img vmlinuz manifest.json manifest.json.asc; do [ -f /t/img/\$f ] || continue; cmp \$D/\$f /t/img/\$f || { echo "FAIL - \$f differs from the built one"; exit 1; }; done
 qfile -C \$D/manifest.json.asc | grep -q 'sys-apps/horcrux-netvm-image' || { echo 'FAIL - the signature file is not owned by the package'; exit 1; }
 # a normal upgrade replaces it in place (the host keeps its own verified copy of the old image for the way back)
 put a2.tar \$P2

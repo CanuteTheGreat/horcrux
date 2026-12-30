@@ -12,11 +12,12 @@ dir=${1:?image directory}
 repo=${GH_REPO:-CanuteTheGreat/horcrux}; tag=${RELEASE_TAG:-daily}; keep=${KEEP:-4}
 api=https://api.github.com/repos/$repo; upl=https://uploads.github.com/repos/$repo
 H=(-H "Authorization: Bearer $GH_RELEASE_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
-for f in initrd.img manifest.json manifest.json.asc; do [ -s "$dir/$f" ] || { echo "$dir/$f is missing: nothing published" >&2; exit 66; }; done
+# the image's own kernel is part of the published archive (and of the signed manifest): an image without it is not published
+for f in initrd.img vmlinuz manifest.json manifest.json.asc; do [ -s "$dir/$f" ] || { echo "$dir/$f is missing: nothing published" >&2; exit 66; }; done
 IMAGE_VERSION=${IMAGE_VERSION:-$(python3 -I ci/relkit.py format image-pv "$(python3 -I ci/relkit.py cargo-version)" "$(date -u +%Y%m%d%H%M)")}   # _pre<stamp> for a -dev version
 name=horcrux-netvm-image-$IMAGE_VERSION.tar
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
-tar -C "$dir" --owner=0 --group=0 --numeric-owner --sort=name -cf "$tmp/$name" initrd.img manifest.json manifest.json.asc
+tar -C "$dir" --owner=0 --group=0 --numeric-owner --sort=name -cf "$tmp/$name" initrd.img vmlinuz manifest.json manifest.json.asc
 ( cd "$tmp" && sha256sum "$name" > "$name.sha256" )
 bash build/live-iso/common/sign-artifacts.sh "$tmp/$name" "$tmp/$name.sha256"
 id=$(curl -fsS "${H[@]}" "$api/releases/tags/$tag" | python3 -c 'import json,sys;print(json.load(sys.stdin)["id"])') \
