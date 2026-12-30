@@ -31,7 +31,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PKG = os.path.join(HERE, "..", "..", "..", "gentoo", "sys-apps", "horcrux-svcvm", "files")
 
 FINGERPRINT = r"""
-echo "modules $(cut -d' ' -f1 /proc/modules | sort | sha256sum | cut -c1-16)"
+# only the modules that decide who owns USB and sound (a host loads unrelated modules lazily, so the whole list differs between two boots: run 68508)
+echo "modules $(cut -d' ' -f1 /proc/modules | grep -E '^(vfio|usbcore|usb_common|usbhid|usb_storage|uas|xhci|ehci|ohci|uhci|snd|soundcore|hid)' | sort | sha256sum | cut -c1-16)"
 echo "usb $(ls /sys/bus/usb/devices 2>/dev/null | sort | sha256sum | cut -c1-16)"
 echo "snd $(cat /proc/asound/cards 2>/dev/null | sha256sum | cut -c1-16)"
 echo "pcidrv $(for d in /sys/bus/pci/devices/*; do echo $(basename $d) $(basename $(readlink $d/driver 2>/dev/null) 2>/dev/null); done | sha256sum | cut -c1-16)"
@@ -133,8 +134,10 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
                 except Timeout:
                     rc, log = 124, n.execute(f"tail -c 600 {LOGDIR}/{name}.log", 30)[1]
                     n.execute("pkill -x emaint; pkill -x rsync; sleep 2; pkill -9 -x emaint; pkill -9 -x rsync; true", 60)
-                if rc == 0:
+                if rc == 0 and n.execute("test -e /etc/portage/make.profile", 30)[0] == 0:
                     break
+                if rc == 0:
+                    rc = 1  # the sync said ok but left no profile (dangling make.profile, run 68508 baseline leg): try again
                 n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
                 time.sleep(120)
             m.check("emaint-sync-ok", rc == 0, log[-600:])
