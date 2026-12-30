@@ -32,6 +32,8 @@ ProtectSystem=full
 ReadWritePaths=-/etc/conf.d -/etc/init.d -/etc/runlevels -/etc/systemd/network -/etc/systemd/system -/etc/NetworkManager -/etc/dhcpcd.conf -/etc/horcrux -/etc/audit/rules.d
 ProtectHome=read-only
 PrivateTmp=yes
+# ceph-volume (lvm create) and the LVM tools of the OSD operations keep their metadata backups below /etc/lvm; /etc is read-only for the unit otherwise.
+ReadWritePaths=-/etc/lvm
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectClock=yes

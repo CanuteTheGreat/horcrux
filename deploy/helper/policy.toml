@@ -42,6 +42,11 @@ api_user = "horcrux"
 # ceph_conf    = "/etc/ceph/ceph.conf"
 # ceph_id      = "horcrux"
 # ceph_keyring = "/etc/ceph/ceph.client.horcrux.keyring"
+# Ceph administration (flags, OSD in/out/purge, recovery throttles, CRUSH rules, pool create/delete for pools in ceph_pools, and the OSDs of
+# this node: stop, start, remove). Off by default; reads of the cluster are always allowed.
+# ceph_admin = true
+# Whole disks of this node that may become an OSD (ceph-volume lvm create), on top of the disk guard (no holder, mount, swap, VM, ZFS or signature).
+# ceph_osd_devices = ["/dev/nvme1n1", "/dev/sdb"]
 # SAN. All empty by default: without an entry the operation is refused.
 # iscsi_portals      = ["10.0.0.5"]                       # initiator: portals (host or host:port; "*" = any)
 # iscsi_iqns         = ["iqn.2024-01.com.example:*"]      # initiator: target names (exact, or a prefix ending in *)

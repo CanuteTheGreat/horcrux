@@ -2947,8 +2947,6 @@ unit handlers::ceph_admin::tests::osd_device_path_rules
 unit handlers::ceph_admin::tests::osd_device_path_rules
 unit handlers::ceph_admin::tests::osd_disk_only_when_blank
 unit handlers::ceph_admin::tests::osd_disk_only_when_blank
-unit handlers::ceph_admin::tests::osd_stop_covers_both_inits
-unit handlers::ceph_admin::tests::osd_stop_covers_both_inits
 unit handlers::ceph_admin::tests::osd_tree_gives_each_osd_its_host_and_state
 unit handlers::ceph_admin::tests::osd_tree_gives_each_osd_its_host_and_state
 unit handlers::ceph_admin::tests::pool_min_size_and_rule_are_validated

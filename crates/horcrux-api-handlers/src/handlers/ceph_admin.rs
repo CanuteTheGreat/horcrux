@@ -18,6 +18,7 @@
 //! ever wiped) on a node whose role allows OSDs; an OSD is destroyed only on the
 //! node that holds it, only when the cluster says it is safe, and deploying monitors is not done here.
 use crate::error::ApiError;
+use crate::handlers::ceph_cmd::{self, CmdError};
 use crate::handlers::system_admin::{run_secs, which};
 use crate::handlers::tasks;
 use crate::AppState;
@@ -25,6 +26,10 @@ use axum::{
     extract::{Path, Query, State},
     routing::{get, post},
     Extension, Json, Router,
+};
+use horcrux_helper::proto::{
+    CephAct, CephFlag as HxFlag, CephName, CephRead, Code, FailureDomain, OsdCheck, OsdLocal,
+    OsdMark, PoolApp, RecoveryKey, TuneValue,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -67,31 +72,43 @@ const FLAGS: &[&str] = &[
     "pause",
 ];
 
-async fn ceph(args: &[&str]) -> Result<Value, ApiError> {
+fn need_ceph() -> Result<(), ApiError> {
     if which("ceph").is_none() {
         return Err(ApiError::ServiceUnavailable(
             "Ceph is not installed on this node (the `ceph` command is missing)".into(),
         ));
     }
-    let mut a: Vec<&str> = args.to_vec();
-    a.extend(["--connect-timeout", "8", "-f", "json"]);
-    let out = run_secs("ceph", &a, 30)
-        .await
-        .map_err(ApiError::ServiceUnavailable)?;
-    serde_json::from_str(&out)
-        .map_err(|e| ApiError::Internal(format!("ceph {}: unreadable JSON: {e}", args.join(" "))))
+    Ok(())
 }
 
-async fn ceph_do(args: &[&str]) -> Result<String, ApiError> {
-    if which("ceph").is_none() {
-        return Err(ApiError::ServiceUnavailable(
-            "Ceph is not installed on this node (the `ceph` command is missing)".into(),
-        ));
+/// A refusal of the helper's policy is a 403; anything else keeps the old status of the call.
+fn refused(e: CmdError, other: fn(String) -> ApiError) -> ApiError {
+    if e.code == Code::Refused {
+        ApiError::Forbidden(e.message)
+    } else {
+        other(e.message)
     }
-    let mut a: Vec<&str> = args.to_vec();
-    a.extend(["--connect-timeout", "8"]);
-    // a mon that is busy electing or peering a fresh cluster answers a pool create after a minute or more
-    run_secs("ceph", &a, 180).await.map_err(ApiError::Conflict)
+}
+
+async fn ceph(verb: CephRead) -> Result<Value, ApiError> {
+    need_ceph()?;
+    ceph_cmd::read(verb)
+        .await
+        .map_err(|e| refused(e, ApiError::ServiceUnavailable))
+}
+
+async fn ceph_do(act: CephAct) -> Result<String, ApiError> {
+    need_ceph()?;
+    ceph_cmd::act(act)
+        .await
+        .map_err(|e| refused(e, ApiError::Conflict))
+}
+
+fn osd_id(osd: u64) -> Result<u16, ApiError> {
+    u16::try_from(osd)
+        .ok()
+        .filter(|o| *o <= 9999)
+        .ok_or_else(|| ApiError::BadRequest(format!("'{osd}' is not an OSD id")))
 }
 
 fn n(v: &Value) -> u64 {
@@ -195,7 +212,7 @@ async fn status() -> Json<CephStatus> {
             ..Default::default()
         });
     }
-    match ceph(&["status"]).await {
+    match ceph(CephRead::Status).await {
         Ok(v) => Json(parse_status(&v)),
         Err(e) => Json(CephStatus {
             available: true,
@@ -253,7 +270,7 @@ pub fn parse_monitors(v: &Value) -> Vec<Monitor> {
 }
 
 async fn monitors() -> Res<Vec<Monitor>> {
-    Ok(Json(parse_monitors(&ceph(&["mon", "dump"]).await?)))
+    Ok(Json(parse_monitors(&ceph(CephRead::MonDump).await?)))
 }
 
 // ------------------------------------------------------------ placement
@@ -378,6 +395,18 @@ pub fn recovery_tuning_cmds(link_mbps: u64) -> Vec<Vec<String>> {
     ]
 }
 
+/// The typed change behind one `config set osd KEY VALUE` list of [`recovery_tuning_cmds`].
+fn tune_act(c: &[String]) -> Result<CephAct, ApiError> {
+    let bad = || ApiError::Internal(format!("not a recovery throttle: {}", c.join(" ")));
+    match c {
+        [a, b, o, k, v] if a == "config" && b == "set" && o == "osd" => Ok(CephAct::Tune {
+            key: RecoveryKey::parse(k).ok_or_else(bad)?,
+            value: TuneValue::new(v).map_err(|_| bad())?,
+        }),
+        _ => Err(bad()),
+    }
+}
+
 /// `POST /api/ceph/recovery-tuning` -- scale OSD backfill/recovery throttles
 /// to the cluster-network link speed so a rebuild cannot saturate it.
 async fn recovery_tuning(u: AuthExt, Query(q): Query<TuningQ>) -> Res<serde_json::Value> {
@@ -393,8 +422,7 @@ async fn recovery_tuning(u: AuthExt, Query(q): Query<TuningQ>) -> Res<serde_json
     let dry = q.dry_run.unwrap_or(false);
     if !dry {
         for c in &cmds {
-            let a: Vec<&str> = c.iter().map(String::as_str).collect();
-            let r = ceph_do(&a).await;
+            let r = ceph_do(tune_act(c)?).await;
             tasks::record_done(
                 "ceph-tuning",
                 &c[3..].join("="),
@@ -463,7 +491,7 @@ pub fn parse_osd_tree(v: &Value) -> Vec<Osd> {
 }
 
 async fn osds() -> Res<Vec<Osd>> {
-    Ok(Json(parse_osd_tree(&ceph(&["osd", "tree"]).await?)))
+    Ok(Json(parse_osd_tree(&ceph(CephRead::OsdTree).await?)))
 }
 
 async fn osd_action(
@@ -477,7 +505,7 @@ async fn osd_action(
         return Err(ApiError::BadRequest("action must be in or out".into()));
     }
     // an OSD that does not exist is a 404, not a silent no-op
-    if !parse_osd_tree(&ceph(&["osd", "tree"]).await?)
+    if !parse_osd_tree(&ceph(CephRead::OsdTree).await?)
         .iter()
         .any(|o| o.id == osd)
     {
@@ -485,7 +513,16 @@ async fn osd_action(
             "osd.{osd} is not in this cluster"
         )));
     }
-    let r = ceph_do(&["osd", &action, &osd.to_string()]).await;
+    let mark = if action == "in" {
+        OsdMark::In
+    } else {
+        OsdMark::Out
+    };
+    let r = ceph_do(CephAct::OsdMark {
+        osd: osd_id(osd)?,
+        mark,
+    })
+    .await;
     tasks::record_done(
         "ceph-osd",
         &format!("osd.{osd}:{action}"),
@@ -509,13 +546,6 @@ struct RemoveOsdQuery {
     allow_degraded: bool,
 }
 
-/// The shell line that stops the daemon of an OSD on either init system.
-pub fn osd_stop_command(id: u64) -> String {
-    format!(
-        "if [ -d /run/systemd/system ]; then systemctl stop ceph-osd@{id}.service; else rc-service ceph-osd.{id} stop; fi"
-    )
-}
-
 /// Replacing a disk: out, (safe to destroy?), stop, purge, wipe. Each step is checked before the next one runs.
 async fn remove_osd(
     u: AuthExt,
@@ -531,60 +561,56 @@ async fn remove_osd(
             "this destroys {name} and wipes its disk: repeat \"{name}\" as confirm"
         )));
     }
-    if !parse_osd_tree(&ceph(&["osd", "tree"]).await?)
+    if !parse_osd_tree(&ceph(CephRead::OsdTree).await?)
         .iter()
         .any(|o| o.id == osd)
     {
         return Err(ApiError::NotFound(format!("{name} is not in this cluster")));
     }
-    if !std::path::Path::new(&format!("/var/lib/ceph/osd/ceph-{osd}")).is_dir() {
+    let osd16 = osd_id(osd)?;
+    // the data directory is in /var/lib/ceph, closed to the API account: the helper looks
+    if !ceph_cmd::osd_here(osd16)
+        .await
+        .map_err(|e| refused(e, ApiError::Conflict))?
+    {
         return Err(ApiError::Conflict(format!(
             "{name} is not on this node: ask the node whose disk it is"
         )));
     }
     let who = super::system_admin::user_of(&u);
-    let systemd = std::path::Path::new("/run/systemd/system").exists();
-    // the LVM volume behind the OSD, read before the OSD directory goes away
-    let lv = std::fs::read_link(format!("/var/lib/ceph/osd/ceph-{osd}/block")).ok();
-    let lv = lv.map(|p| p.to_string_lossy().to_string());
+    let local = |act: OsdLocal| async move {
+        ceph_cmd::local(act)
+            .await
+            .map(|_| ())
+            .map_err(|e| refused(e, ApiError::Conflict))
+    };
     let r = async {
-        ceph_do(&["osd", "ok-to-stop", &osd.to_string()]).await?;
-        ceph_do(&["osd", "out", &osd.to_string()]).await?;
+        ceph_do(CephAct::OsdCheck {
+            osd: osd16,
+            check: OsdCheck::OkToStop,
+        })
+        .await?;
+        ceph_do(CephAct::OsdMark {
+            osd: osd16,
+            mark: OsdMark::Out,
+        })
+        .await?;
         if !q.allow_degraded {
-            ceph_do(&["osd", "safe-to-destroy", &osd.to_string()])
-                .await
-                .map_err(|e| {
-                    ApiError::Conflict(format!(
-                        "{name} is out, but its data is not on other disks yet ({e:?}): wait for the rebalance, or repeat with allow_degraded=true"
-                    ))
-                })?;
-        }
-        run_secs("sh", &["-c", &osd_stop_command(osd)], 120)
+            ceph_do(CephAct::OsdCheck {
+                osd: osd16,
+                check: OsdCheck::SafeToDestroy,
+            })
             .await
-            .map_err(ApiError::Conflict)?;
-        ceph_do(&["osd", "purge", &osd.to_string(), "--yes-i-really-mean-it"]).await?;
-        if systemd {
-            run_secs(
-                "ceph-volume",
-                &["lvm", "zap", "--osd-id", &osd.to_string(), "--destroy"],
-                300,
-            )
-            .await
-            .map_err(ApiError::Conflict)?;
-            // zap wipes the disk but leaves the OSD's tmpfs directory mounted and its units enabled: the node would still list the OSD
-            // (and activate a volume that no longer exists at the next boot)
-            run_secs("sh", &["-c", &osd_systemd_cleanup_command(osd)], 120)
-                .await
-                .map_err(ApiError::Conflict)
-        } else {
-            // `ceph-volume lvm zap` crashes on OpenRC nodes (NameError: systemctl): take the LVM volume apart and wipe the disk here
-            let lv = lv.ok_or_else(|| {
-                ApiError::Conflict(format!("{name}: its block device link is missing, the disk cannot be found"))
+            .map_err(|e| {
+                ApiError::Conflict(format!(
+                    "{name} is out, but its data is not on other disks yet ({e:?}): wait for the rebalance, or repeat with allow_degraded=true"
+                ))
             })?;
-            run_secs("sh", &["-c", &osd_wipe_command(osd, &lv)], 300)
-                .await
-                .map_err(ApiError::Conflict)
         }
+        local(OsdLocal::Stop { osd: osd16 }).await?;
+        ceph_do(CephAct::OsdPurge { osd: osd16 }).await?;
+        // wipes the OSD's disk (zap on systemd, the volume taken apart on OpenRC) and its directory and units
+        local(OsdLocal::Remove { osd: osd16 }).await
     }
     .await;
     tasks::record_done(
@@ -607,66 +633,6 @@ struct NewOsd {
     device: String,
     /// Must repeat `device`: the disk becomes an OSD.
     confirm: Option<String>,
-}
-
-/// Boot script of an OpenRC node: the OSD data directories are tmpfs that `ceph-volume lvm activate` fills, and without systemd
-/// nothing does that after a reboot (the OSD service then fails and the OSD stays down). OpenRC's `local` service runs it after the
-/// default runlevel started; it activates every OSD volume of the node and starts the OSD services again.
-pub const OPENRC_OSD_BOOT_SCRIPT: &str = "#!/bin/sh\n\
-# Written by Horcrux (Storage > Ceph): bring the OSDs of this node back after a boot.\n\
-ceph-volume lvm activate --all --no-systemd >/dev/null 2>&1\n\
-for d in /var/lib/ceph/osd/ceph-*; do\n\
-  [ -d \"$d\" ] || continue\n\
-  id=${d##*/ceph-}\n\
-  [ -e /etc/init.d/ceph-osd.$id ] || ln -s ceph /etc/init.d/ceph-osd.$id\n\
-  rc-service ceph-osd.$id status >/dev/null 2>&1 || rc-service ceph-osd.$id start\n\
-done\n\
-exit 0\n";
-
-const OPENRC_OSD_BOOT_PATH: &str = "/etc/local.d/50-horcrux-ceph-osd.start";
-
-/// Shell that finishes the removal of an OSD on a systemd node after `ceph-volume lvm zap`: unmount and remove its data directory (a tmpfs that
-/// `ceph-volume lvm activate` filled) and disable the units that would bring it back (`ceph-osd@N`, `ceph-volume@lvm-N-<fsid>`).
-pub fn osd_systemd_cleanup_command(osd: u64) -> String {
-    format!(
-        "umount /var/lib/ceph/osd/ceph-{osd} 2>/dev/null || true; rm -rf /var/lib/ceph/osd/ceph-{osd}; \
-         systemctl disable ceph-osd@{osd}.service >/dev/null 2>&1 || true; \
-         for u in $(systemctl list-unit-files 'ceph-volume@lvm-{osd}-*' --no-legend 2>/dev/null | awk '{{print $1}}'); do systemctl disable \"$u\" >/dev/null 2>&1 || true; done; \
-         systemctl reset-failed 'ceph-osd@{osd}.service' >/dev/null 2>&1 || true; test ! -e /var/lib/ceph/osd/ceph-{osd}"
-    )
-}
-
-/// Shell that takes the LVM volume of a removed OSD apart (logical volume, volume group, physical volume) and wipes the disk.
-pub fn osd_wipe_command(osd: u64, lv: &str) -> String {
-    format!(
-        "set -e; lv='{lv}'; vg=$(lvs --noheadings -o vg_name \"$lv\" | tr -d ' '); \
-         pv=$(pvs --noheadings -o pv_name -S \"vg_name=$vg\" | tr -d ' ' | head -1); \
-         umount /var/lib/ceph/osd/ceph-{osd} 2>/dev/null || true; \
-         lvremove -f \"$lv\"; vgremove -f \"$vg\"; pvremove -f \"$pv\"; wipefs -a \"$pv\"; \
-         rm -rf /var/lib/ceph/osd/ceph-{osd}; rm -f /etc/init.d/ceph-osd.{osd}; rc-update del ceph-osd.{osd} default >/dev/null 2>&1 || true"
-    )
-}
-
-/// Shell that enables and starts one `ceph-osd.N` OpenRC service for every OSD directory of this node.
-pub fn openrc_osd_start_command() -> String {
-    "for d in /var/lib/ceph/osd/ceph-*; do [ -d \"$d\" ] || continue; id=${d##*/ceph-}; \
-     [ -e /etc/init.d/ceph-osd.$id ] || ln -s ceph /etc/init.d/ceph-osd.$id; \
-     rc-update add ceph-osd.$id default >/dev/null 2>&1; rc-service ceph-osd.$id start || \
-     rc-service ceph-osd.$id status >/dev/null 2>&1 || exit 1; done"
-        .to_string()
-}
-
-async fn start_openrc_osds() -> Result<String, String> {
-    if let Err(e) = std::fs::create_dir_all("/etc/local.d")
-        .and_then(|_| std::fs::write(OPENRC_OSD_BOOT_PATH, OPENRC_OSD_BOOT_SCRIPT))
-        .and_then(|_| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(OPENRC_OSD_BOOT_PATH, std::fs::Permissions::from_mode(0o755))
-        })
-    {
-        return Err(format!("{OPENRC_OSD_BOOT_PATH}: {e}"));
-    }
-    run_secs("sh", &["-c", &openrc_osd_start_command()], 120).await
 }
 
 /// A device path we are willing to hand to ceph-volume: /dev/<name>, plain
@@ -765,6 +731,7 @@ async fn create_osd(
                 ))
             })?;
     }
+    // lsblk reads what the kernel and udev publish: it runs as the API account
     let out = run_secs(
         "lsblk",
         &[
@@ -781,17 +748,13 @@ async fn create_osd(
     let j: Value = serde_json::from_str(&out)
         .map_err(|e| ApiError::Internal(format!("lsblk: unreadable JSON: {e}")))?;
     check_osd_disk(&b.device, &j).map_err(ApiError::Conflict)?;
-    // ceph-volume's systemd hooks crash on OpenRC nodes (NameError: systemctl): there it only prepares the
-    // OSD and Horcrux enables and starts the OpenRC service itself.
-    let systemd = std::path::Path::new("/run/systemd/system").exists();
-    let mut cv: Vec<&str> = vec!["lvm", "create", "--data", &b.device];
-    if !systemd {
-        cv.push("--no-systemd");
-    }
-    let mut r = run_secs("ceph-volume", &cv, 600).await;
-    if r.is_ok() && !systemd {
-        r = start_openrc_osds().await;
-    }
+    // the helper checks the disk again (its own guard) and runs ceph-volume; on OpenRC it also starts the OSD services itself
+    let device = horcrux_helper::proto::AbsPath::new(&b.device)
+        .map_err(|e| ApiError::ValidationError(e.to_string()))?;
+    let r = ceph_cmd::local(OsdLocal::Create { device })
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string());
     tasks::record_done(
         "ceph-osd",
         &format!("create:{}", b.device),
@@ -858,8 +821,8 @@ pub fn parse_pools(detail: &Value, df: &Value) -> Vec<Pool> {
 }
 
 async fn pools() -> Res<Vec<Pool>> {
-    let detail = ceph(&["osd", "pool", "ls", "detail"]).await?;
-    let df = ceph(&["df"]).await.unwrap_or(Value::Null);
+    let detail = ceph(CephRead::PoolLsDetail).await?;
+    let df = ceph(CephRead::Df).await.unwrap_or(Value::Null);
     Ok(Json(parse_pools(&detail, &df)))
 }
 
@@ -919,7 +882,7 @@ pub fn validate_pool(p: &NewPool) -> Result<(), String> {
 
 async fn create_pool(u: AuthExt, Json(p): Json<NewPool>) -> Res<serde_json::Value> {
     validate_pool(&p).map_err(ApiError::ValidationError)?;
-    let existing = parse_pools(&ceph(&["osd", "pool", "ls", "detail"]).await?, &Value::Null);
+    let existing = parse_pools(&ceph(CephRead::PoolLsDetail).await?, &Value::Null);
     if existing.iter().any(|x| x.name == p.name) {
         return Err(ApiError::Conflict(format!(
             "pool {} already exists",
@@ -927,7 +890,7 @@ async fn create_pool(u: AuthExt, Json(p): Json<NewPool>) -> Res<serde_json::Valu
         )));
     }
     if let Some(r) = &p.crush_rule {
-        let rules = parse_crush_rules(&ceph(&["osd", "crush", "rule", "dump"]).await?);
+        let rules = parse_crush_rules(&ceph(CephRead::CrushRuleDump).await?);
         if !rules.iter().any(|x| &x.name == r) {
             return Err(ApiError::ValidationError(format!(
                 "CRUSH rule {r} does not exist (create it first, or omit crush_rule)"
@@ -935,60 +898,35 @@ async fn create_pool(u: AuthExt, Json(p): Json<NewPool>) -> Res<serde_json::Valu
         }
     }
     let who = super::system_admin::user_of(&u);
-    let steps: Vec<Vec<String>> = {
-        let mut s = vec![vec![
-            "osd".into(),
-            "pool".into(),
-            "create".into(),
-            p.name.clone(),
-            p.pg_num.to_string(),
-        ]];
-        s.push(vec![
-            "osd".into(),
-            "pool".into(),
-            "set".into(),
-            p.name.clone(),
-            "size".into(),
-            p.size.to_string(),
-        ]);
-        if let Some(r) = &p.crush_rule {
-            s.push(vec![
-                "osd".into(),
-                "pool".into(),
-                "set".into(),
-                p.name.clone(),
-                "crush_rule".into(),
-                r.clone(),
-            ]);
-        }
-        if let Some(m) = p.min_size {
-            s.push(vec![
-                "osd".into(),
-                "pool".into(),
-                "set".into(),
-                p.name.clone(),
-                "min_size".into(),
-                m.to_string(),
-            ]);
-        }
-        if let Some(a) = &p.application {
-            s.push(vec![
-                "osd".into(),
-                "pool".into(),
-                "application".into(),
-                "enable".into(),
-                p.name.clone(),
-                a.clone(),
-            ]);
-        }
-        s
+    // the helper runs the steps (create, size, crush_rule, min_size, application) for a pool the policy lists
+    let name = CephName::new(&p.name).map_err(|e| ApiError::ValidationError(e.to_string()))?;
+    let crush_rule = p
+        .crush_rule
+        .as_deref()
+        .map(CephName::new)
+        .transpose()
+        .map_err(|e| ApiError::ValidationError(e.to_string()))?;
+    let application = match p.application.as_deref() {
+        None => None,
+        Some(a) => Some(PoolApp::parse(a).ok_or_else(|| {
+            ApiError::ValidationError("application must be rbd, cephfs or rgw".into())
+        })?),
     };
-    for step in &steps {
-        let refs: Vec<&str> = step.iter().map(|x| x.as_str()).collect();
-        if let Err(e) = ceph_do(&refs).await {
-            tasks::record_done("ceph-pool", &p.name, &who, &Err(format!("{e:?}")));
-            return Err(e);
-        }
+    let act = CephAct::PoolCreate {
+        pool: name,
+        pg_num: p.pg_num,
+        size: u8::try_from(p.size).map_err(|_| ApiError::ValidationError("size".into()))?,
+        min_size: p
+            .min_size
+            .map(u8::try_from)
+            .transpose()
+            .map_err(|_| ApiError::ValidationError("min_size".into()))?,
+        crush_rule,
+        application,
+    };
+    if let Err(e) = ceph_do(act).await {
+        tasks::record_done("ceph-pool", &p.name, &who, &Err(format!("{e:?}")));
+        return Err(e);
     }
     tasks::record_done(
         "ceph-pool",
@@ -1019,18 +957,13 @@ async fn delete_pool(
             "refusing to delete a system pool or an invalid name".into(),
         ));
     }
-    let existing = parse_pools(&ceph(&["osd", "pool", "ls", "detail"]).await?, &Value::Null);
+    let existing = parse_pools(&ceph(CephRead::PoolLsDetail).await?, &Value::Null);
     if !existing.iter().any(|x| x.name == name) {
         return Err(ApiError::NotFound(format!("pool {name} not found")));
     }
-    let r = ceph_do(&[
-        "osd",
-        "pool",
-        "delete",
-        &name,
-        &name,
-        "--yes-i-really-really-mean-it",
-    ])
+    let r = ceph_do(CephAct::PoolDelete {
+        pool: CephName::new(&name).map_err(|e| ApiError::BadRequest(e.to_string()))?,
+    })
     .await;
     tasks::record_done(
         "ceph-pool",
@@ -1080,7 +1013,7 @@ pub fn parse_crush_rules(v: &Value) -> Vec<CrushRule> {
 
 async fn crush_rules() -> Res<Vec<CrushRule>> {
     Ok(Json(parse_crush_rules(
-        &ceph(&["osd", "crush", "rule", "dump"]).await?,
+        &ceph(CephRead::CrushRuleDump).await?,
     )))
 }
 
@@ -1162,16 +1095,26 @@ pub fn crush_rule_cmd(r: &NewCrushRule) -> Vec<String> {
 
 async fn create_crush_rule(u: AuthExt, Json(r): Json<NewCrushRule>) -> Res<serde_json::Value> {
     validate_crush_rule(&r).map_err(ApiError::ValidationError)?;
-    let existing = parse_crush_rules(&ceph(&["osd", "crush", "rule", "dump"]).await?);
+    let existing = parse_crush_rules(&ceph(CephRead::CrushRuleDump).await?);
     if existing.iter().any(|x| x.name == r.name) {
         return Err(ApiError::Conflict(format!(
             "CRUSH rule {} already exists",
             r.name
         )));
     }
-    let cmd = crush_rule_cmd(&r);
-    let refs: Vec<&str> = cmd.iter().map(|x| x.as_str()).collect();
-    let res = ceph_do(&refs).await;
+    let res = ceph_do(CephAct::CrushRule {
+        name: CephName::new(&r.name).map_err(|e| ApiError::ValidationError(e.to_string()))?,
+        root: CephName::new(&r.root).map_err(|e| ApiError::ValidationError(e.to_string()))?,
+        failure_domain: FailureDomain::parse(&r.failure_domain)
+            .ok_or_else(|| ApiError::ValidationError("failure_domain".into()))?,
+        device_class: r
+            .device_class
+            .as_deref()
+            .map(CephName::new)
+            .transpose()
+            .map_err(|e| ApiError::ValidationError(e.to_string()))?,
+    })
+    .await;
     tasks::record_done(
         "ceph-crush-rule",
         &r.name,
@@ -1212,7 +1155,7 @@ pub fn parse_flags(dump: &Value) -> Vec<CephFlag> {
 }
 
 async fn flags() -> Res<Vec<CephFlag>> {
-    Ok(Json(parse_flags(&ceph(&["osd", "dump"]).await?)))
+    Ok(Json(parse_flags(&ceph(CephRead::OsdDump).await?)))
 }
 
 #[derive(Deserialize)]
@@ -1231,7 +1174,13 @@ async fn set_flag(
             FLAGS.join(", ")
         )));
     }
-    let r = ceph_do(&["osd", if b.set { "set" } else { "unset" }, &flag]).await;
+    let hx = HxFlag::parse(&flag)
+        .ok_or_else(|| ApiError::BadRequest(format!("flag must be one of {}", FLAGS.join(", "))))?;
+    let r = ceph_do(CephAct::Flag {
+        flag: hx,
+        set: b.set,
+    })
+    .await;
     tasks::record_done(
         "ceph-flag",
         &format!("{flag}:{}", if b.set { "set" } else { "unset" }),
@@ -1249,42 +1198,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn openrc_osds_are_started_by_horcrux() {
-        let c = openrc_osd_start_command();
-        assert!(c.contains("ln -s ceph /etc/init.d/ceph-osd.$id"), "{c}");
-        assert!(c.contains("rc-service ceph-osd.$id start"), "{c}");
-        // after a reboot the volumes are activated again before the services start
-        assert!(OPENRC_OSD_BOOT_SCRIPT.starts_with("#!/bin/sh\n"));
-        assert!(OPENRC_OSD_BOOT_SCRIPT.contains("ceph-volume lvm activate --all --no-systemd"));
-        assert!(OPENRC_OSD_BOOT_SCRIPT.contains("rc-service ceph-osd.$id start"));
+    fn recovery_throttles_become_typed_changes() {
+        for m in [1_000, 10_000, 100_000] {
+            for c in recovery_tuning_cmds(m) {
+                match tune_act(&c).unwrap() {
+                    CephAct::Tune { key, value } => {
+                        assert_eq!(c[3], key.as_str());
+                        assert_eq!(c[4], value.as_str());
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+        }
+        for bad in [
+            vec!["config", "set", "mon", "osd_max_backfills", "1"],
+            vec!["config", "set", "osd", "mon_allow_pool_delete", "1"],
+            vec!["config", "set", "osd", "osd_max_backfills", "1;2"],
+            vec!["osd", "purge", "3", "x", "y"],
+        ] {
+            let v: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
+            assert!(tune_act(&v).is_err(), "{bad:?}");
+        }
     }
 
     #[test]
-    fn osd_wipe_takes_the_volume_apart() {
-        let c = osd_wipe_command(7, "/dev/ceph-aa/osd-block-bb");
-        assert!(c.contains("lvremove -f \"$lv\""), "{c}");
-        assert!(
-            c.contains("vgremove -f") && c.contains("pvremove -f") && c.contains("wipefs -a"),
-            "{c}"
-        );
-        assert!(c.contains("rm -f /etc/init.d/ceph-osd.7"), "{c}");
-    }
-
-    #[test]
-    fn osd_stop_covers_both_inits() {
-        let c = osd_stop_command(7);
-        assert!(c.contains("systemctl stop ceph-osd@7.service"), "{c}");
-        let k = osd_systemd_cleanup_command(7);
-        assert!(
-            k.contains("umount /var/lib/ceph/osd/ceph-7")
-                && k.contains("rm -rf /var/lib/ceph/osd/ceph-7"),
-            "{k}"
-        );
-        assert!(
-            k.contains("systemctl disable ceph-osd@7.service") && k.contains("ceph-volume@lvm-7-*"),
-            "{k}"
-        );
-        assert!(c.contains("rc-service ceph-osd.7 stop"), "{c}");
+    fn osd_ids_that_do_not_fit_are_refused() {
+        assert_eq!(osd_id(3).unwrap(), 3);
+        assert_eq!(osd_id(9999).unwrap(), 9999);
+        assert!(osd_id(10_000).is_err());
+        assert!(osd_id(70_000).is_err());
     }
 
     #[test]

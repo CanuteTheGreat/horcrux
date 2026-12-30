@@ -403,15 +403,25 @@ fn names_of(ctx: &Ctx, name: &str) -> Vec<String> {
 
 /// Why `dev` must not be written, or `None`.
 pub fn disk_guard(ctx: &Ctx, dev: &AbsPath) -> Result<PathBuf, OpError> {
+    disk_guard_in(ctx, dev, &ctx.policy.san_devices, "san_devices")
+}
+
+/// The same guard against another policy list of devices (`list_name` is what a refusal calls it).
+pub fn disk_guard_in(
+    ctx: &Ctx,
+    dev: &AbsPath,
+    list: &[String],
+    list_name: &str,
+) -> Result<PathBuf, OpError> {
     use std::os::unix::fs::FileTypeExt;
     let given = Path::new(dev.as_str());
     crate::paths::plain(given).map_err(OpError::refused)?;
     let real = canon(given);
-    let ls: Vec<&str> = ctx.policy.san_devices.iter().map(String::as_str).collect();
+    let ls: Vec<&str> = list.iter().map(String::as_str).collect();
     let listed_path = |p: &Path| ls.iter().any(|g| glob_match(g, &p.to_string_lossy()));
     if !listed_path(given) || !listed_path(&real) {
         return Err(OpError::refused(format!(
-            "{} is not a device the policy allows (san_devices)",
+            "{} is not a device the policy allows ({list_name})",
             dev.as_str()
         )));
     }

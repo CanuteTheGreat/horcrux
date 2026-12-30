@@ -14,7 +14,7 @@ use std::path::Path;
 
 const MARK_KEY: &str = "horcrux.managed";
 
-fn tool(ctx: &Ctx, rbd: bool) -> Vec<String> {
+pub(super) fn tool(ctx: &Ctx, rbd: bool) -> Vec<String> {
     let (v, var, def) = if rbd {
         (&ctx.store.rbd_tool, "HORCRUX_RBD_BIN", "rbd")
     } else {
@@ -41,7 +41,7 @@ fn root_file(p: &Path) -> Result<String, OpError> {
 }
 
 /// The identity arguments: from the policy, root-owned files only. Nothing in direct mode (today's behaviour).
-fn ident(ctx: &Ctx) -> Result<Vec<String>, OpError> {
+pub(super) fn ident(ctx: &Ctx) -> Result<Vec<String>, OpError> {
     let mut a = vec![];
     if !ctx.enforce {
         // the switch is off: the cluster and client id the node's environment names (as the VM code always passed them)

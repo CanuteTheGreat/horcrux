@@ -558,6 +558,12 @@ pub fn interfaces_from_ip(
     out
 }
 
+/// A change of a link, address or route: typed helper operations when the API runs as its own account (they only take bridges, VLAN
+/// and VXLAN links, see `host_net::network_command`), the same `ip` call in this process otherwise.
+async fn net_edit(args: &[&str]) -> Result<String, String> {
+    crate::handlers::host_net::network_command("ip", args).await
+}
+
 async fn ip_json(args: &[&str]) -> serde_json::Value {
     let mut a = vec!["-j", "-d"];
     a.extend_from_slice(args);
@@ -666,7 +672,7 @@ async fn apply_iface(
     let mut done = Vec::new();
     if let Some(m) = i.mtu {
         if Some(m) != cur.mtu {
-            e(run("ip", &["link", "set", "dev", n, "mtu", &m.to_string()]).await)?;
+            e(net_edit(&["link", "set", n, "mtu", &m.to_string()]).await)?;
             done.push(format!("mtu {m}"));
         }
     }
@@ -675,14 +681,14 @@ async fn apply_iface(
             let p = netmask_to_prefix(i.netmask.as_deref().unwrap_or("")).unwrap_or(24);
             let cidr = format!("{}/{p}", i.address.clone().unwrap_or_default());
             if !carries_default {
-                e(run("ip", &["-4", "addr", "flush", "dev", n]).await)?;
-                e(run("ip", &["addr", "add", &cidr, "dev", n]).await)?;
+                e(net_edit(&["-4", "addr", "flush", "dev", n]).await)?;
+                e(net_edit(&["addr", "add", &cidr, "dev", n]).await)?;
                 done.push(format!("address {cidr}"));
             }
         }
         "manual" => {
             if !carries_default {
-                e(run("ip", &["-4", "addr", "flush", "dev", n]).await)?;
+                e(net_edit(&["-4", "addr", "flush", "dev", n]).await)?;
                 done.push("addresses cleared".into());
             }
         }
@@ -696,7 +702,7 @@ async fn apply_iface(
                     )
                 })?;
             if !carries_default {
-                e(run("ip", &["-4", "addr", "flush", "dev", n]).await)?;
+                e(net_edit(&["-4", "addr", "flush", "dev", n]).await)?;
             }
             let args: Vec<String> = match client {
                 "dhcpcd" => vec!["-n".into(), n.into()],
@@ -710,7 +716,7 @@ async fn apply_iface(
     if i.method == "static" {
         if let Some(g) = i.gateway.as_deref().filter(|g| !g.is_empty()) {
             if !carries_default {
-                e(run("ip", &["route", "replace", "default", "via", g, "dev", n]).await)?;
+                e(net_edit(&["route", "replace", "default", "via", g, "dev", n]).await)?;
                 done.push(format!("default via {g}"));
             }
         }
@@ -718,7 +724,7 @@ async fn apply_iface(
     // Bring the link up/down last so a down link isn't re-addressed in vain.
     if i.auto != cur.auto || i.method != "manual" {
         let st = if i.auto { "up" } else { "down" };
-        e(run("ip", &["link", "set", "dev", n, st]).await)?;
+        e(net_edit(&["link", "set", n, st]).await)?;
         done.push(format!("link {st}"));
     }
     Ok(done.join(", "))

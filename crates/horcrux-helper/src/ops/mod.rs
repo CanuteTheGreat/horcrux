@@ -5,8 +5,10 @@ pub mod backup;
 pub mod btrfs;
 pub mod ceph;
 pub mod directory;
+pub mod cephadm;
 pub mod dnsmasq;
 pub mod fence;
+pub mod ifcfg;
 pub mod image;
 pub mod iscsi;
 pub mod lvm;
@@ -104,6 +106,11 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         .as_ref()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
     let r = match &req.call {
+        Op::LinkMtu { name, mtu } => ifcfg::link_mtu(ctx, name, *mtu),
+        Op::AddrFlush { dev } => ifcfg::addr_flush(ctx, dev),
+        Op::CephAdminRead { verb } => cephadm::read(ctx, *verb),
+        Op::CephAdmin { act } => cephadm::act(ctx, act),
+        Op::CephOsdLocal { act } => cephadm::local(ctx, act),
         Op::ServiceControl { unit, verb } => services::control(ctx, *unit, *verb),
         Op::HostPower { action } => services::power(ctx, *action),
         Op::DirectoryJoin {

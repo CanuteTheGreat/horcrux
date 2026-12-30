@@ -92,6 +92,14 @@ pub struct PolicyFile {
     pub ceph_id: Option<String>,
     #[serde(default)]
     pub ceph_keyring: Option<PathBuf>,
+    /// May the helper administer the Ceph cluster (flags, OSD in/out/purge, recovery throttles, CRUSH rules, pools in `ceph_pools`) and the
+    /// OSDs of this node (stop, start, remove)? Off by default. Reads are always allowed.
+    #[serde(default)]
+    pub ceph_admin: bool,
+    /// Whole disks of this node that may become an OSD (`ceph-volume lvm create`); `*` matches within one path component. Empty: none.
+    /// The disk guard still applies to each.
+    #[serde(default)]
+    pub ceph_osd_devices: Vec<String>,
     /// Directories network file systems may be mounted below (one new directory per mount, made by the helper).
     #[serde(default = "d_mount_roots")]
     pub mount_roots: Vec<PathBuf>,
@@ -280,6 +288,8 @@ pub struct Policy {
     pub ceph_conf: Option<PathBuf>,
     pub ceph_id: Option<String>,
     pub ceph_keyring: Option<PathBuf>,
+    pub ceph_admin: bool,
+    pub ceph_osd_devices: Vec<String>,
     pub disk_owner: DiskOwnerMode,
     pub mount_roots: Vec<PathBuf>,
     pub mount_servers: Vec<String>,
@@ -426,6 +436,8 @@ impl Policy {
             ceph_conf: f.ceph_conf,
             ceph_id: f.ceph_id,
             ceph_keyring: f.ceph_keyring,
+            ceph_admin: f.ceph_admin,
+            ceph_osd_devices: f.ceph_osd_devices,
             disk_owner: f.disk_owner,
             mount_roots: f.mount_roots,
             mount_servers: f.mount_servers,

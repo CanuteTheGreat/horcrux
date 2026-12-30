@@ -1128,11 +1128,10 @@ pub struct UpgradeStatus {
     pub error: Option<String>,
 }
 
-async fn ceph_json(args: &[&str]) -> Result<serde_json::Value, String> {
-    let mut a = args.to_vec();
-    a.extend(["--connect-timeout", "8", "-f", "json"]);
-    let out = crate::handlers::system_admin::run_secs("ceph", &a, 30).await?;
-    serde_json::from_str(&out).map_err(|e| e.to_string())
+async fn ceph_json(verb: horcrux_helper::proto::CephRead) -> Result<serde_json::Value, String> {
+    crate::handlers::ceph_cmd::read(verb)
+        .await
+        .map_err(|e| e.message)
 }
 
 /// `ceph osd dump`: is the end of an upgrade still due? The `packages` step sets `noout`, and `finish` clears it and requires the new release on
@@ -1152,7 +1151,7 @@ pub fn finish_pending(dump: &serde_json::Value, major: u64) -> bool {
 async fn upgrade_status() -> Json<UpgradeStatus> {
     let cat = catalog(&sysroot(), pt::portage_arch());
     let (daemons, error) = if which("ceph").is_some() {
-        match ceph_json(&["versions"]).await {
+        match ceph_json(horcrux_helper::proto::CephRead::Versions).await {
             Ok(v) => (Some(parse_versions(&v)), None),
             Err(e) => (None, Some(e)),
         }
@@ -1184,7 +1183,7 @@ async fn upgrade_status() -> Json<UpgradeStatus> {
     }
     // every daemon runs the installed release: `finish` (require-osd-release, noout cleared) may still be due
     let finish_due = match (target, cat.installed_major, &daemons) {
-        (None, Some(im), Some(_)) => ceph_json(&["osd", "dump"])
+        (None, Some(im), Some(_)) => ceph_json(horcrux_helper::proto::CephRead::OsdDump)
             .await
             .map(|v| finish_pending(&v, im))
             .unwrap_or(false),
@@ -1321,7 +1320,7 @@ async fn upgrade(u: AuthExt, Json(r): Json<UpgradeReq>) -> Res<serde_json::Value
     let rel = check_upgrade(&cat, major, &r.steps)?;
     if r.steps.iter().any(|s| s == "finish") || r.steps.is_empty() {
         // finishing while daemons still run the old release would lock them out
-        if let Ok(v) = ceph_json(&["versions"]).await {
+        if let Ok(v) = ceph_json(horcrux_helper::proto::CephRead::Versions).await {
             let d = parse_versions(&v);
             let n = next_step(&d, Some(major), major);
             if !r.steps.is_empty() && n != "finish" {

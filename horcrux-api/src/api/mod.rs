@@ -4,6 +4,7 @@
 // Handler modules compiled in their own crate (rustc peak memory per crate): same paths as before.
 pub use horcrux_api_handlers::handlers::auth;
 pub use horcrux_api_handlers::handlers::ceph_admin;
+pub use horcrux_api_handlers::handlers::ceph_cmd;
 pub use horcrux_api_handlers::handlers::ceph_install;
 pub use horcrux_api_handlers::handlers::config_merge;
 pub use horcrux_api_handlers::handlers::metric_servers;

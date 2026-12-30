@@ -593,3 +593,75 @@ For local copies, `image_flatten` converts a readable source to a new qcow2
 image under a write root. `image_compare` checks raw or qcow2 against a
 readable qcow2. The helper refuses other import formats and direct RBD
 overwrites. ZFS mountpoint queries are restricted to readable datasets.
+
+## Ceph administration, and every caller of the system-admin runner
+
+`system_admin::run` / `run_secs` (`horcrux-api/src/api/system_admin/mod.rs`) is one function that starts any program as the API's account.
+The ratchet counts it as one site (`Command::new` in `run_secs`), so none of the changes of this section lowers the ratchet number. **Moving a caller behind it is not a conversion**, and neither is deleting a caller from the ratchet
+list: the number of root-needing callers behind it is what the table below keeps honest.
+
+### Ceph: three typed operations
+
+| Operation | What it is | Gate |
+|---|---|---|
+| `ceph_admin_read` | one verb of `status`, `mon_dump`, `osd_tree`, `osd_dump`, `pool_ls_detail`, `df`, `crush_rule_dump`, `versions`: `ceph VERB --connect-timeout 8 -f json` with the policy's cephx identity | none (a read); the answer must fit one reply, `osd_tree`, `pool_ls_detail` and `osd_dump` are cut down to what the console reads first |
+| `ceph_admin` | one typed change: `flag` (ten fixed names), `osd_mark` in/out, `osd_check` ok-to-stop / safe-to-destroy, `osd_purge`, `tune` (four recovery throttles, a number), `pool_create`, `pool_delete`, `crush_rule` | `ceph_admin = true` (default **false**, also after an upgrade). Pool changes also need the pool name in `ceph_pools`; `pool_create` refuses an existing pool; `pool_delete` refuses a pool a kernel RBD mapping on this node holds; `osd_purge` only takes an OSD the cluster shows **down and out** |
+| `ceph_osd_local` | the OSDs of this node: `present`, `stop`, `start_all_openrc`, `create`, `remove` | `ceph_admin = true` (not for `present`, a read: the API account cannot look into `/var/lib/ceph`) |
+
+Names (pool, rule, root, class) are `[A-Za-z0-9_.-]{1,64}` not starting with `.` or `-`; OSD ids are 0 to 9999; no request carries an option, a
+path of a tool, a shell string or a free argument list. Nothing runs through a shell: the old `sh -c` lines for stopping, wiping and
+restarting OSDs are now fixed command lists the helper builds.
+
+**Disks.** `ceph_osd_local create` turns a whole disk into an OSD (`ceph-volume lvm create --data`), which writes the disk, so it passes the
+**disk guard** of the SAN `vgcreate` first (`san::disk_guard_in`): the device is listed in `ceph_osd_devices` (by the path given and the path it
+resolves to; an empty list refuses everything), is a block device known to sysfs, has no holder on the disk or its partitions, no mounted
+partition (this covers the boot and root disk), is not swap, not held by a running VM, not a ZFS pool member, and `blkid -p` finds no
+signature (no `blkid` = refusal). `ceph_osd_local remove` wipes a disk, but never one the request names: after `osd_purge` it reads the OSD's own
+`block` link, and goes on only if the cluster no longer lists the OSD, the link names `/dev/ceph-*/osd-block-*` (ceph-volume's layout; on OpenRC
+that link is required), the volume group holds that one volume and nothing else, and the OSD directory is not still a mount. The
+disk-wipe path therefore needs facts only root can read and cannot be pointed at another disk.
+
+**Policy a node needs once the switch is on** (commented in `deploy/helper/policy.toml`): `ceph_admin = true`, `ceph_pools = [..]` for the pools the console may create
+and delete, `ceph_osd_devices = [..]` for the disks that may become OSDs. The unit gets `ReadWritePaths=-/etc/lvm` (LVM keeps its metadata
+backups there; `/etc` is read-only for the unit otherwise).
+
+**Switch off** (a root API, `Ctx::direct`): the same operations run in the API's process with no policy and no guard on the pool list, the disk list or the
+purge state, and with the same command lines as before; the API's own checks (OSD in the tree, blank disk by `lsblk`, `confirm`, node role) are unchanged.
+
+**What is not proven** (stated, not hidden): the tests use stand-in `ceph`, `ceph-volume` and LVM tools that log their arguments; a real cluster, a real
+OSD disk and a real `ceph-volume lvm create` were not available. `ceph-volume lvm list` has no operation because nothing calls it. The
+`osd_purge` wait for "down" (up to 20 s) is not exercised by a test. One request is limited to the client's 900 s.
+
+### Link edits of the node's network page
+
+`link_mtu` (576 to 9216) and `addr_flush` (`ip -4 addr flush`) join the link operations. Like `link_set_state` they take only bridges, VLAN and VXLAN
+links; `addr_flush` also needs the interface named in `interface_addresses`. `system_admin/host.rs` (`POST /api/system/network/interfaces/:name`) now sends its address,
+route, MTU and link-state edits through `host_net::network_command` (typed operations when the API is its own account, the same `ip` call in
+the API's process when it is root). A physical NIC is therefore refused in helper mode: edit it on the console of the node.
+
+### Every caller of `run` / `run_secs`, classified
+
+(a) = needs root: typed operation, or listed under "left". (b) = unprivileged by nature: stays, with the reason.
+
+| Caller | Program | Class |
+|---|---|---|
+| `ceph_admin.rs` (8 `run_secs` sites: the `ceph` read and change wrappers, four `sh -c` lines, `ceph-volume` zap and create; they were reached by 28 calls: status, monitors, OSD tree, pools, rules, flags, tuning, OSD in/out/remove, OSD create) | `ceph`, `ceph-volume`, `sh` | (a) **converted** to `ceph_admin_read`, `ceph_admin`, `ceph_osd_local` |
+| `ceph_install.rs` `ceph_json` (1 `run_secs` site, 3 calls: `versions`, `osd dump`) | `ceph` | (a) **converted** to `ceph_admin_read` |
+| `ceph_admin.rs` `create_osd` | `lsblk` | (b) reads what the kernel and udev publish; the helper repeats the check with its own guard |
+| `system_admin/host.rs` interface edits (7 sites) | `ip` | (a) **converted** (`link_mtu`, `addr_flush`, `interface_address`, `route_default_set`, `link_set_state`) |
+| `system_admin/host.rs` `ip -j -d addr/route show`, `timedatectl list-timezones`, `locale -a` | `ip`, `timedatectl`, `locale` | (b) netlink dumps and the tzdata and locale lists are world-readable |
+| `security/pentest.rs` `free_gb` | `df` | **now a real syscall**: `statvfs(2)` |
+| `security/pentest.rs` download side (`qemu-img info`, `qemu-img convert` of the unpacked image, ISO tools `xorriso`/`genisoimage`/`mkisofs` for the answers disc) | `qemu-img`, `xorriso`, ... | (b) the files are the API's own, in its pentest library and staging directory |
+| `security/pentest.rs` VM disk from the template (`qemu-img convert`, `qemu-img resize` into the VM's disk directory) | `qemu-img` | (a) **left**: `image_convert` and `image_resize` exist, but the call must run up to 4 h and the client's read limit is 900 s, and the library path must be a policy read root: moving it would make big pentest images fail in helper mode |
+| `system_admin/packages.rs` (`apt list`, `apt-cache search`, `dpkg-query`) | apt tools | (b) read the package database |
+| `system_admin/services.rs` (`rc-service -l`, `rc-update show`, `systemctl list-units`/`list-unit-files`, `ps`) | init tools | (b) listings, readable by any account; changes go through `service_control` |
+| `system_admin/logs/mod.rs` (`journalctl --list-boots`, `-F`) | `journalctl` | (b) needs the account to be in `systemd-journal`/`adm`, not root |
+| `system_admin/diagnostics.rs` (`ip route show default`, `PROGRAM --version`) | `ip`, tool names | (b) |
+| `security/mod.rs` `docker images` / `podman images` | container CLIs | (b) group access to the container socket, not root |
+| `sdn_zones.rs` (19 `run` sites; 15 change the host: the `ip()` wrapper that 7 more calls use, `ip link add/del`, `ip addr del`, `bridge fdb del/append`, `nft delete table`, `nft -f`) | `ip`, `bridge`, `nft` | (a) **left, unconverted**: VXLAN and QinQ carriers, `bridge fdb append` and a rendered `nft -f` of the SDN table have no typed operation yet; the reads in it (`ip -j ... show`, `bridge fdb show`) are (b) |
+
+The security group's branch (`helper-rest-sec-20261230`) converts the callers `ids_api.rs` (`auditctl`, 5), `boot_environments.rs` (`horcrux-be`, 2), `security/mod.rs`
+(`sshd -T`, `nft list tables`) and `diagnostics.rs` (`nft list ruleset`); they are counted here as the security group's, not mine.
+
+**Root-needing call sites left behind the runner after this change and the security branch: 17** (`sdn_zones.rs` 15, reaching about 22 calls through the `ip()` wrapper, plus the two `qemu-img`
+calls into a VM's disk directory in `pentest.rs`). The runner therefore stays a counted site, and the ratchet number does not fall for it: it falls only when those 17 become typed operations or syscalls.

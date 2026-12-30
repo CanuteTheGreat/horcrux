@@ -208,6 +208,8 @@ pub mod directory_types;
 pub mod san_types;
 pub use directory_types::*;
 pub use san_types::*;
+pub mod ceph_admin_types;
+pub use ceph_admin_types::*;
 
 checked_string!(
     /// An nftables table name: a letter, then letters, digits, `_`, `-`; at most 32.
@@ -1773,6 +1775,27 @@ pub enum Op {
     CephQuery {
         query: CephQuery,
     },
+    /// `ip link set dev NAME mtu N` on a bridge, VLAN or VXLAN link.
+    LinkMtu {
+        name: IfName,
+        mtu: u16,
+    },
+    /// `ip -4 addr flush dev DEV` on a bridge, VLAN or VXLAN link the policy's `interface_addresses` names.
+    AddrFlush {
+        dev: IfName,
+    },
+    /// One read of the cluster: `ceph VERB --connect-timeout 8 -f json`, the cephx identity from the policy.
+    CephAdminRead {
+        verb: CephRead,
+    },
+    /// One change of the cluster (flag, OSD in/out/purge, recovery throttle, pool, CRUSH rule); see [`CephAct`] for what each needs.
+    CephAdmin {
+        act: CephAct,
+    },
+    /// One change to an OSD on this node: stop its daemon, start the OpenRC ones, create it on a guarded blank disk, take a purged one apart.
+    CephOsdLocal {
+        act: OsdLocal,
+    },
     // -- family 2: Open vSwitch and VXLAN -----------------------------------------------------------------
     /// `ovs-vsctl add-br`, marked as the helper's own (`external_ids:horcrux-managed`); the name must match the policy's `ovs_bridges`.
     OvsBridgeCreate {
@@ -2200,6 +2223,11 @@ impl Op {
             Op::RbdMap { .. } => "rbd_map",
             Op::RbdUnmap { .. } => "rbd_unmap",
             Op::CephQuery { .. } => "ceph_query",
+            Op::LinkMtu { .. } => "link_mtu",
+            Op::AddrFlush { .. } => "addr_flush",
+            Op::CephAdminRead { .. } => "ceph_admin_read",
+            Op::CephAdmin { .. } => "ceph_admin",
+            Op::CephOsdLocal { .. } => "ceph_osd_local",
             Op::GlusterQuery { .. } => "gluster_query",
             Op::ImageSnapshot { .. } => "image_snapshot",
             Op::OvsBridgeCreate { .. } => "ovs_bridge_create",
@@ -2480,6 +2508,11 @@ impl Op {
             | Op::RbdMap { .. }
             | Op::RbdUnmap { .. }
             | Op::CephQuery { .. }
+            | Op::LinkMtu { .. }
+            | Op::AddrFlush { .. }
+            | Op::CephAdminRead { .. }
+            | Op::CephAdmin { .. }
+            | Op::CephOsdLocal { .. }
             | Op::GlusterQuery { .. }
             | Op::BtrfsSubvolCreate { .. }
             | Op::BtrfsSubvolDelete { .. }
@@ -2540,6 +2573,8 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         Op::UpdateEngine {
             setting: Some(s), ..
         } => s.check()?,
+        Op::CephAdmin { act } => act.check()?,
+        Op::CephOsdLocal { act } => act.check()?,
         Op::VmLaunch { args, .. } => {
             if args.is_empty() || args.len() > MAX_ARGS {
                 return Err(ProtoError::Refused(

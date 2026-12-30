@@ -1,6 +1,7 @@
 pub mod access_log;
 pub mod auth;
 pub mod ceph_admin;
+pub mod ceph_cmd;
 pub mod ceph_install;
 pub mod config_merge;
 pub mod host_net;

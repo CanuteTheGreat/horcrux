@@ -763,6 +763,15 @@ pub async fn network_command(program: &str, args: &[&str]) -> Result<String, Str
             up: *state == "up",
         },
         ("ip", ["link", "del", name]) => Op::LinkDelete { name: iface(name)? },
+        ("ip", ["link", "set", name, "mtu", mtu]) => Op::LinkMtu {
+            name: iface(name)?,
+            mtu: mtu.parse().map_err(|_| "invalid MTU")?,
+        },
+        ("ip", ["-4", "addr", "flush", "dev", dev]) => Op::AddrFlush { dev: iface(dev)? },
+        ("ip", ["route", "replace", "default", "via", gw, "dev", dev]) => Op::RouteDefaultSet {
+            via: gw.parse().map_err(|_| "invalid gateway")?,
+            dev: iface(dev)?,
+        },
         ("ip", ["addr", verb @ ("add" | "del"), cidr, "dev", dev, rest @ ..])
             if matches!(rest, [] | ["nodad"]) =>
         {

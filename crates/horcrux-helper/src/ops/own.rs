@@ -123,9 +123,13 @@ impl Raw {
 }
 
 fn cut(b: &[u8]) -> String {
+    cut_to(b, MAX_OUT)
+}
+
+fn cut_to(b: &[u8], limit: usize) -> String {
     let mut s = String::from_utf8_lossy(b).to_string();
-    if s.len() > MAX_OUT {
-        let mut c = MAX_OUT;
+    if s.len() > limit {
+        let mut c = limit;
         while !s.is_char_boundary(c) {
             c -= 1;
         }
@@ -162,6 +166,22 @@ pub(super) fn run_capture_env(
     secs: u32,
     firewall: bool,
     env: &[(&str, &str)],
+) -> Result<Raw, OpError> {
+    run_capture_limit(tool, args, secs, firewall, env, MAX_OUT)
+}
+
+/// As [`run_raw`], but the text is kept up to 1 MiB (an operation that shrinks a big answer itself, such as a cluster dump).
+pub fn run_raw_big(tool: &[String], args: &[&str], secs: u32) -> Result<Raw, OpError> {
+    run_capture_limit(tool, args, secs, false, &[], 1 << 20)
+}
+
+fn run_capture_limit(
+    tool: &[String],
+    args: &[&str],
+    secs: u32,
+    firewall: bool,
+    env: &[(&str, &str)],
+    limit: usize,
 ) -> Result<Raw, OpError> {
     use std::io::Read;
     let mut child = Command::new(&tool[0])
@@ -210,7 +230,7 @@ pub(super) fn run_capture_env(
     match status {
         Some(s) => Ok(Raw {
             ok: s.success(),
-            stdout: cut(&out),
+            stdout: cut_to(&out, limit),
             stderr: cut(&err),
         }),
         None => Err(OpError::failed(format!(
