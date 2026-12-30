@@ -2958,7 +2958,7 @@ sync
         # Hold the updater (the documented test-lab hold) and let a running emerge finish before the database is read.
         rc, q = ssh(FWD_SSH, self.key, QUIESCE_UPDATER, timeout=int(T(3000)))
         self.step("package-updater-held-and-idle-before-the-database-check", "QUIESCED" in q, re.sub(r"\s+", " ", q).strip()[:200])
-        rc, o = self._b64run("python3", CONTENTS_CHECK)
+        rc, o = self._b64run("python3", CONTENTS_CHECK, 1500)   # walks every CONTENTS file of the VDB: 20 min of emulated CPU on a loaded ARM host (run 68378: 900 s was too short)
         m = re.search(r"CONTENTS-MISSING (\d+) files", o)
         self.step("package-contents-complete-no-missing-files", bool(m) and m.group(1) == "0" and "CONTENTS-PACKAGES" in o and "MERGING-LEFT 0" in o, re.sub(r"\s+", " ", o).strip()[:400])
         rc, o = self._b64run("sh", GPU_CHECK, 120)
