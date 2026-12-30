@@ -635,22 +635,20 @@ impl Plan {
             && !crate::vm::QemuManager::backing_files(&src).await.is_empty()
         {
             let tmp = src.with_extension(format!("{job}.flat.qcow2"));
-            let out = tokio::process::Command::new("qemu-img")
-                .args(["convert", "-U", "-O", "qcow2"])
-                .arg(&src)
-                .arg(&tmp)
-                .kill_on_drop(true)
-                .output()
+            use horcrux_helper::proto::{AbsPath, Op};
+            let path = |p: &std::path::Path| {
+                AbsPath::new(&p.to_string_lossy()).map_err(|e| Error::System(e.to_string()))
+            };
+            let op = Op::ImageFlatten {
+                src: path(&src)?,
+                dst: path(&tmp)?,
+            };
+            tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op))
                 .await
-                .map_err(|e| Error::System(format!("qemu-img: {e}")))?;
-            if !out.status.success() {
-                let _ = tokio::fs::remove_file(&tmp).await;
-                return Err(Error::System(format!(
-                    "flattening {} for the copy: {}",
-                    src.display(),
-                    String::from_utf8_lossy(&out.stderr).trim()
-                )));
-            }
+                .map_err(|e| Error::System(e.to_string()))?
+                .map_err(|e| {
+                    Error::System(format!("flattening {} for the copy: {e}", src.display()))
+                })?;
             return Ok((tmp, true));
         }
         Ok((src, false))

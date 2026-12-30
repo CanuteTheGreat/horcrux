@@ -801,6 +801,10 @@ impl ZfsName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
 pub enum ZfsQuery {
+    MountInfo {
+        dataset: ZfsName,
+    },
+    Filesystems {},
     Encryption {
         dataset: ZfsName,
     },
@@ -1298,6 +1302,15 @@ service_names!(PowerAction, Reboot => "reboot");
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Ping {},
+    ImageCompare {
+        src: AbsPath,
+        dst: AbsPath,
+        format: ImageFormat,
+    },
+    ImageFlatten {
+        src: AbsPath,
+        dst: AbsPath,
+    },
     InterfaceAddress {
         dev: IfName,
         addr: std::net::IpAddr,
@@ -1989,6 +2002,8 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Ping {} => "ping",
+            Op::ImageCompare { .. } => "image_compare",
+            Op::ImageFlatten { .. } => "image_flatten",
             Op::InterfaceAddress { .. } => "interface_address",
             Op::PortVlans { .. } => "port_vlans",
             Op::ScanMount { .. } => "scan_mount",
@@ -2222,6 +2237,8 @@ impl Op {
     pub fn vm(&self) -> Option<&VmId> {
         match self {
             Op::Ping {}
+            | Op::ImageCompare { .. }
+            | Op::ImageFlatten { .. }
             | Op::InterfaceAddress { .. }
             | Op::PortVlans { .. }
             | Op::ScanMount { .. }

@@ -263,6 +263,45 @@ pub fn copy(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, vm: Option<&VmId>) -> OpRes
     Ok(serde_json::json!({"path": to.to_string_lossy()}))
 }
 
+pub fn compare(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, format: ImageFormat) -> OpResult {
+    let from = existing(ctx, src, Want::Ro)?;
+    let to = existing(ctx, dst, Want::Ro)?;
+    run(
+        &qemu_img(ctx),
+        &[
+            "compare",
+            "-U",
+            "-f",
+            format.as_str(),
+            "-F",
+            "qcow2",
+            &from.to_string_lossy(),
+            &to.to_string_lossy(),
+        ],
+    )?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn flatten(ctx: &Ctx, src: &AbsPath, dst: &AbsPath) -> OpResult {
+    let from = existing(ctx, src, Want::Ro)?;
+    let to = new_path(ctx, dst)?;
+    if let Err(e) = run(
+        &qemu_img(ctx),
+        &[
+            "convert",
+            "-U",
+            "-O",
+            "qcow2",
+            &from.to_string_lossy(),
+            &to.to_string_lossy(),
+        ],
+    ) {
+        let _ = std::fs::remove_file(to);
+        return Err(e);
+    }
+    Ok(serde_json::Value::Null)
+}
+
 pub fn info(ctx: &Ctx, path: &AbsPath) -> OpResult {
     // a read: a file below a write or read root (the API gets sizes of images it can no longer open itself)
     let real = existing(ctx, path, Want::Ro)?;

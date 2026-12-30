@@ -1143,16 +1143,8 @@ fn free_bytes(dir: &FsPath) -> u64 {
 
 /// A command at idle I/O and CPU priority (the owner works on this machine).
 fn low_priority(program: &str, args: &[&str]) -> Command {
-    let mut c = Command::new("nice");
-    c.args(["-n", "19"]);
-    if std::process::Command::new("ionice")
-        .arg("-h")
-        .output()
-        .is_ok()
-    {
-        c.args(["ionice", "-c", "3"]);
-    }
-    c.arg(program).args(args);
+    let mut c = super::proxmox_import::low_priority(program);
+    c.args(args);
     c
 }
 
@@ -1160,6 +1152,9 @@ fn low_priority(program: &str, args: &[&str]) -> Command {
 /// `qemu-img compare`, then sync it. `report(fraction 0..1)`.
 async fn copy_disk(src: &str, dst: &FsPath, report: &(dyn Fn(f32) + Sync)) -> Result<(), ApiError> {
     use tokio::io::AsyncReadExt;
+    if horcrux_helper::client::is_remote() {
+        return super::vm_import::verified_image(src, "qcow2", dst, report).await;
+    }
     let d = dst.to_string_lossy().to_string();
     let mut child = low_priority(
         "qemu-img",

@@ -128,6 +128,8 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             add,
             local,
         } => net::port_vlans(ctx, port, *first, *last, *add, *local),
+        Op::ImageCompare { src, dst, format } => image::compare(ctx, src, dst, *format),
+        Op::ImageFlatten { src, dst } => image::flatten(ctx, src, dst),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,

@@ -463,3 +463,8 @@ or its port. Bond creation remains unsupported in helper mode.
 Remote play loads its table through the checked nftables ruleset operation.
 The read probes also cover IP neighbors, findmnt and lsblk. ZFS encryption
 properties require a readable dataset. The zram service is policy-gated.
+
+For local copies, `image_flatten` converts a readable source to a new qcow2
+image under a write root. `image_compare` checks raw or qcow2 against a
+readable qcow2. The helper refuses other import formats and direct RBD
+overwrites. ZFS mountpoint queries are restricted to readable datasets.

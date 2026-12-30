@@ -887,7 +887,7 @@ fn free_bytes(dir: &Path) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-fn low_priority(program: &str) -> Command {
+pub(super) fn low_priority(program: &str) -> Command {
     let mut c = Command::new("nice");
     c.args(["-n", "19"]);
     if std::process::Command::new("ionice")
@@ -968,6 +968,9 @@ async fn convert_verified(
     report: &(dyn Fn(f32) + Sync),
 ) -> Result<(), ApiError> {
     use tokio::io::AsyncReadExt;
+    if horcrux_helper::client::is_remote() {
+        return super::vm_import::verified_image(src, fmt, dst, report).await;
+    }
     let d = dst.to_string_lossy().to_string();
     let mut child = low_priority("qemu-img")
         .args(["convert", "-p", "-f", fmt, "-O", "qcow2", src, &d])
@@ -2043,11 +2046,13 @@ fn zfs_dataset_for_dir(v: &conf::PlanVol) -> Option<String> {
     if r.kind != VolKind::Dir {
         return None;
     }
-    let out = std::process::Command::new("zfs")
-        .args(["list", "-H", "-o", "name,mountpoint", "-t", "filesystem"])
-        .output()
+    use horcrux_helper::proto::{Op, ZfsQuery};
+    let out = horcrux_helper::client::backend()
+        .call(Op::ZfsQuery {
+            query: ZfsQuery::Filesystems {},
+        })
         .ok()?;
-    String::from_utf8_lossy(&out.stdout).lines().find_map(|l| {
+    out["text"].as_str()?.lines().find_map(|l| {
         let (n, mp) = l.split_once('\t')?;
         (mp == r.path).then(|| n.to_string())
     })

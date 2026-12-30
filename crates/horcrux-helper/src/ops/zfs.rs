@@ -550,6 +550,34 @@ pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
                 ],
             )?
         }
+        ZfsQuery::MountInfo { dataset } => {
+            readable(ctx, dataset.as_str())?;
+            zfs(
+                ctx,
+                &[
+                    "get",
+                    "-H",
+                    "-o",
+                    "value",
+                    "mounted,mountpoint",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?
+        }
+        ZfsQuery::Filesystems {} => {
+            let all = zfs(
+                ctx,
+                &["list", "-H", "-o", "name,mountpoint", "-t", "filesystem"],
+            )?;
+            all.lines()
+                .filter(|line| {
+                    line.split_once('\t')
+                        .is_some_and(|(ds, _)| readable(ctx, ds).is_ok())
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        }
         ZfsQuery::Version {} => zfs(ctx, &["version"])?,
         ZfsQuery::Pools {} => zpool(
             ctx,

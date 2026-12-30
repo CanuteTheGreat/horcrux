@@ -502,14 +502,14 @@ fn format_of(path: &str) -> String {
 
 /// `(mounted, mountpoint)` of a dataset (None: no such dataset / no zfs).
 fn zfs_mount(ds: &str) -> Option<(bool, PathBuf)> {
-    let out = std::process::Command::new("zfs")
-        .args(["get", "-H", "-o", "value", "mounted,mountpoint", ds])
-        .output()
+    use horcrux_helper::proto::{Op, ZfsName, ZfsQuery};
+    let dataset = ZfsName::new(ds).ok()?;
+    let out = horcrux_helper::client::backend()
+        .call(Op::ZfsQuery {
+            query: ZfsQuery::MountInfo { dataset },
+        })
         .ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let text = out["text"].as_str()?;
     let mut l = text.lines().map(str::trim);
     let mounted = l.next()? == "yes";
     let mp = l.next()?.to_string();
