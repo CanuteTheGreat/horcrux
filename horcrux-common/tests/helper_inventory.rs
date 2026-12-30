@@ -209,11 +209,8 @@ const SERVICE: &[&str] = &[
 /// A new file with such a spawn must be added here with a reason.
 const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "GUARDED: grype/trivy via run_scanner (helper_guard::admit Scanner, cgroup limit, one at a time); scanner version query is QUERY"),
-    ("crates/horcrux-api-handlers/src/handlers/security/vmscan.rs", "STORAGE: lsblk, modprobe nbd, qemu-nbd and umount around a read-only mount of a stopped VM disk; the scanner itself runs through run_scanner"),
     ("crates/horcrux-api-handlers/src/handlers/security/pentest.rs", "GUARDED: 7z/xz unpack through helper_guard::limit_only(Archive); gpg is QUERY"),
-    ("crates/horcrux-api-handlers/src/handlers/security/ids_api.rs", "GUARDED: detection tools through run_low (helper_guard::admit Probe)"),
     ("crates/horcrux-api-handlers/src/handlers/security/runtime.rs", "GUARDED: falco in its own cgroup (memory.max, no swap); version query is QUERY"),
-    ("crates/horcrux-api-handlers/src/handlers/security/activity.rs", "QUERY"),
     ("crates/horcrux-backup/src/backup/archive.rs", "GUARDED: tar, compressors, qemu-img through command() (helper_guard::limit_only Archive)"),
     ("crates/horcrux-auth/src/auth/sysgroups.rs", "QUERY: group tools"),
     ("crates/horcrux-container/src/container/lxc.rs", "RUNTIME and STORAGE: lxc tools, e2fsck/resize2fs/cp/tar of a rootfs"),
@@ -250,6 +247,7 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-helper/src/ops/tap.rs", "QUERY: ip, bridge, tc from TapEnv (fixed names, tests substitute stand-ins), typed arguments from the helper, short-lived"),
     ("crates/horcrux-helper/src/ops/vm.rs", "RUNTIME: the launcher (setsid/setpriv, in a systemd-run scope on systemd hosts) and the QEMU binary, which must be one of the policy's listed binaries (resolved path executed); the workload is a guest whose memory is its configured size (-m, memlock from the scan), in its own scope; setfacl is QUERY"),
     ("crates/horcrux-helper/src/ops/own.rs", "STORAGE: the helper's own tool runner; the program is a fixed name chosen by the operation (zfs, zpool, lvm tools, mount, blkid, ...) or a test stand-in from StorageEnv, never from a request; the argv is built by the helper from typed fields, short-lived, output read in full"),
+    ("crates/horcrux-helper/src/ops/sec.rs", "GUARDED: audit event collection and AIDE through run_probe (helper_guard::admit Probe, cgroup limit, idle IO, deadline); auditctl, horcrux-be, nft, sshd, journalctl, smartctl and the update-policy tool are QUERY (fixed program from the policy, typed arguments built by the helper, short-lived, output bounded)"),
     ("crates/horcrux-helper/src/ops/zfs.rs", "STORAGE: zfs and zpool only (names after `--`), typed arguments, one request at a time per frame; send/receive stream to a file the helper opens, in fixed buffers"),
     ("crates/horcrux-helper/src/ops/backup.rs", "GUARDED: tar and the compressors (gzip, xz, zstd) piped by the helper, qemu-img convert; fixed layouts built from typed fields, written as `.partial` and renamed; same programs the archive code runs through helper_guard::limit_only(Archive) on the switch-off path"),
     ("crates/horcrux-helper/src/ops/ceph.rs", "STORAGE: rbd and ceph only (names after `--`), typed arguments; `rbd export | rbd import` is piped by the helper in fixed buffers, no shell"),
@@ -257,19 +255,17 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-api-handlers/src/handlers/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
     ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),
     ("horcrux-api/src/api/libvirt_import.rs", "STORAGE: qemu-img on the imported disks"),
-    ("horcrux-api/src/api/node_disks.rs", "QUERY: smartctl"),
     ("horcrux-api/src/api/node_shell.rs", "SERVICE: the operator's own shell session"),
     ("horcrux-api/src/api/proxmox_import/adopt.rs", "STORAGE"),
     ("crates/horcrux-api-handlers/src/handlers/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
-    ("crates/horcrux-api-handlers/src/handlers/system_admin/update_policy.rs", "QUERY"),
     ("crates/horcrux-api-handlers/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
 ];
 
 /// Files that must keep their memory guard: (file, text that proves it).
 const NEEDLES: &[(&str, &str)] = &[
     (
-        "crates/horcrux-api-handlers/src/handlers/security/mod.rs",
-        "helper_guard::admit",
+        "crates/horcrux-helper/src/ops/sec.rs",
+        "admit(Class::Probe, 0)",
     ),
     (
         "crates/horcrux-api-handlers/src/handlers/security/mod.rs",
