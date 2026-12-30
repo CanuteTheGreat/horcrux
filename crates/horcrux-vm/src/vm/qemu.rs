@@ -6109,8 +6109,7 @@ mod helper_path_tests {
         let nobody = Backend::Socket(d.path().join("no-helper.sock"));
         let e = QemuManager::launch_via_helper(&nobody, &vm, "/bin/sh", &[], &rt)
             .await
-            .err()
-            .expect("no helper, no start");
+            .expect_err("no helper, no start");
         assert!(!e.refusal, "an API fault is not a fact about the policy");
         assert!(e.message.contains("does not answer"), "{}", e.message);
     }
@@ -6123,8 +6122,7 @@ mod helper_path_tests {
         let h = stand_in(Code::Ok, "", serde_json::Value::Null);
         let e = QemuManager::launch_via_helper(&h.backend, &vm, "no-such-qemu-xyzzy", &[], &rt)
             .await
-            .err()
-            .expect("nothing to run");
+            .expect_err("nothing to run");
         assert!(!e.refusal);
         assert!(
             e.message.contains("no-such-qemu-xyzzy is not installed"),
@@ -6136,8 +6134,7 @@ mod helper_path_tests {
         let bad = vm_named("not a valid id", d.path());
         let e = QemuManager::launch_via_helper(&h.backend, &bad, "/bin/sh", &[], &rt)
             .await
-            .err()
-            .expect("bad id");
+            .expect_err("bad id");
         assert!(!e.refusal);
         assert!(h.seen.lock().unwrap().is_empty());
     }
@@ -6177,7 +6174,7 @@ mod helper_path_tests {
         let h = stand_in(Code::Ok, "", serde_json::json!({}));
         let r = QemuManager::launch_via_helper(&h.backend, &vm, "/bin/sh", &qemu_args(), &rt).await;
         killer.await.unwrap();
-        let e = r.err().expect("a QEMU that is gone is not a start");
+        let e = r.expect_err("a QEMU that is gone is not a start");
         assert!(!e.refusal);
         assert_eq!(e.message, "QEMU exited during start: qemu: vfio DMA error");
     }
