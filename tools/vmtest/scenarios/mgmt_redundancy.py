@@ -173,8 +173,10 @@ def define(args):
         if not enabled and not n.unit_active("horcrux-netguard"):
             diag = netguard_diag()
             print("== horcrux-netguard diagnostics\n" + diag, flush=True)
-        m.check("netguard-enabled-on-the-installed-system", enabled or n.unit_active("horcrux-netguard"),
-                "horcrux-netguard is installed but neither enabled nor running (" + n.init.name + ")" if not enabled else n.init.name)
+        running = n.unit_active("horcrux-netguard")
+        m.check("netguard-enabled-on-the-installed-system", enabled or running,
+                n.init.name if enabled else (f"running, started by the package's own link ({n.init.name}; `is-enabled` does not count a link under /usr/lib)" if running
+                                              else "horcrux-netguard is installed but neither enabled nor running (" + n.init.name + ")"))
         try:
             n.wait_for_unit("horcrux-netguard", 180)
         except Exception:
