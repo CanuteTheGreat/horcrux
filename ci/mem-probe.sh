@@ -37,12 +37,26 @@ start)
     if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then
         exit 0
     fi
-    nohup setsid "$0" _loop > /dev/null 2>&1 &
+    : > "$dir/forkfail"
+    : > "$dir/loop.err"
+    rm -f "$dir/pids-peak"
+    # the sampler's own stderr is kept: a shell whose fork is refused says so there ("fork: retry: Resource temporarily unavailable")
+    nohup setsid "$0" _loop > /dev/null 2> "$dir/loop.err" &
     echo $! > "$dir/pid"
     ;;
 _loop)
+    ppeak=0
     while :; do
         read_mem
+        # Process count of the job's cgroup (builtin read: no fork) and a fork canary: the sampler forks and starts `date` every second;
+        # a refused fork or exec shows up as an empty answer. Both end in `report`, which turns the job red (2026-12-30: a test fake
+        # answered without its own program, "basename" had not started; nothing in the job said why).
+        if [ -r "$cg/pids.current" ]; then
+            read -r pcur < "$cg/pids.current"
+            if [ "${pcur:-0}" -gt "$ppeak" ]; then ppeak=$pcur; echo "$ppeak" > "$dir/pids-peak"; fi
+        fi
+        stamp=$(date +%s)
+        [ -n "$stamp" ] || echo "sampler could not start date after ${SECONDS}s, pids.current ${pcur:-?}" >> "$dir/forkfail"
         # One ps per second. Line 1 of the output is the largest process (a rustc is named after its crate: rustc:horcrux_api);
         # the rest are the big rustc processes as "<crate>:<kind> <rss kB>" for the per-crate memory budget (ci/mem-budget.py).
         # kind = release|dev + -test (--test), -bin (a binary: the final link and any LTO) or -check (metadata only: cargo check / clippy)
@@ -66,7 +80,7 @@ _loop)
             }
             END { print top > "/dev/stdout" }' > "$dir/top"
         top=$(cat "$dir/top")
-        echo "$(date +%s) ${cur:-0} ${anon:-0} ${top:-0 ?}" >> "$dir/samples"
+        echo "${stamp:-0} ${cur:-0} ${anon:-0} ${top:-0 ?}" >> "$dir/samples"
         # The kernel killed something in this container (its own memory limit): the victim is the biggest process, so name the
         # largest one of the sample before the kill. `report` prints it as "job memory limit: PROGRAM, SIZE" (ci/host-oom.py reads it).
         if [ -r "$cg/memory.events" ]; then
@@ -141,6 +155,25 @@ EOF
     if [ -r "$cg/cpu.stat" ]; then
         awk '$1=="usage_usec"{u=$2} $1=="user_usec"{us=$2} $1=="system_usec"{sy=$2} END{printf "MEM-PROBE CPU-MIN %.2f (user %.2f + system %.2f)\n", u/6e7, us/6e7, sy/6e7}' "$cg/cpu.stat"
     fi
+    # Processes: the peak against the cgroup's limit, and the red result when a fork was refused. A refused fork makes a shell
+    # carry on with an empty answer (a test fake that logs nothing and exits 0), so it must stop the job with its own message.
+    failrc=0
+    if [ -r "$cg/pids.max" ]; then
+        pmax=$(cat "$cg/pids.max")
+        pk=""
+        [ -r "$cg/pids.peak" ] && pk=$(cat "$cg/pids.peak")
+        [ -z "$pk" ] && [ -r "$dir/pids-peak" ] && pk=$(cat "$dir/pids-peak")
+        echo "MEM-PROBE pids: peak ${pk:-?} of limit $pmax ($(tr '\n' ' ' < "$cg/pids.events" 2>/dev/null))"
+        refused=$(awk '$1=="max"{print $2}' "$cg/pids.events" 2>/dev/null)
+        if [ "${refused:-0}" -gt 0 ] 2>/dev/null; then
+            echo "::error::job process limit: $refused fork(s) were refused at the job container's limit of $pmax processes (peak ${pk:-?}); tests that ran meanwhile can give wrong answers, this is not a test failure"
+            failrc=1
+        fi
+    fi
+    if [ -s "$dir/forkfail" ] || grep -q -E 'fork: retry|Cannot fork|Resource temporarily unavailable' "$dir/loop.err" 2>/dev/null; then
+        echo "::error::job process limit: a process could not be started in this job ($(head -1 "$dir/forkfail" 2>/dev/null; head -1 "$dir/loop.err" 2>/dev/null | tr '\n' ' ')); tests that ran meanwhile can give wrong answers, this is not a test failure"
+        failrc=1
+    fi
     # A job the kernel cut down at its own memory limit says so in its own last lines, so nobody reads it as a flaky test
     # (the landing train looks for this exact text: "job memory limit: PROGRAM, SIZE").
     kills=""
@@ -160,6 +193,7 @@ EOF
         fi
         echo "::error::job memory limit: the kernel killed $kills process(es) of this job at its memory limit; this is not a test failure"
     fi
+    [ "$failrc" = 0 ] || exit 1
     ;;
 *)
     echo "usage: $0 start | mark <label> | report" >&2

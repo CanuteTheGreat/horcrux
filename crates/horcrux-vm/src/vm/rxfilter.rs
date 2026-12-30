@@ -423,7 +423,8 @@ mod tests {
 
     fn fake_host() -> (tempfile::TempDir, HostNet) {
         let d = tempfile::tempdir().unwrap();
-        let script = "echo \"$*\" >> \"$(dirname \"$0\")/calls\"\n";
+        // builtins only: a refused fork must not send the log to "/calls" (run 70257)
+        let script = "d=${0%/*}\necho \"$*\" >> \"$d/calls\"\n";
         std::fs::write(d.path().join("ip"), script).unwrap();
         let h = HostNet::with_ip(vec![
             "sh".into(),

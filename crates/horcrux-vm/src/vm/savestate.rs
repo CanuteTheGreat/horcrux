@@ -958,15 +958,17 @@ pub(crate) mod tests {
         std::fs::write(
             &bin,
             r#"#!/bin/sh
-st="$(dirname "$0")"
+# shell builtins only: a program that cannot be started (refused fork, run 70257) must not read as "no snapshot" or an empty answer
+st=${0%/*}
+show() { read -r v < "$1" 2>/dev/null || return 1; echo "$v"; }
 case "$1" in
- destroy) rm -f "$st/snap"; exit 0;;
+ destroy) rm -f "$st/snap" || exit 99; exit 0;;
  snapshot) echo 777 > "$st/snap"; echo 0 > "$st/written"; exit 0;;
  get) case "$5" in
-   guid) cat "$st/snap" 2>/dev/null || exit 1;;
-   written@*) cat "$st/written";;
+   guid) show "$st/snap" || exit 1;;
+   written@*) show "$st/written";;
    *) # the argument order is: get -Hp -o value <prop> <target>
-      case "$6" in *@hx-saved-state) cat "$st/snap" 2>/dev/null || exit 1;; esac;;
+      case "$6" in *@hx-saved-state) show "$st/snap" || exit 1;; esac;;
   esac;;
 esac
 "#,

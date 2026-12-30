@@ -27,4 +27,21 @@ printf '1 horcrux_api:dev %s\n' "$((5900 * 1024))" > "$t/crates-hi"; printf '1 h
 MEM_LIMIT_BYTES=6442450944 python3 "$here/mem-budget.py" "$t/crates-hi" | grep -q 'MEM-BUDGET YELLOW .*under the job limit' || { echo "FAIL: no headroom warning"; exit 1; }
 MEM_LIMIT_BYTES=6442450944 python3 "$here/mem-budget.py" "$t/crates-ok" | grep -q 'under the job limit' && { echo "FAIL: headroom warning at 1.4 GiB free"; exit 1; }
 MEM_LIMIT_BYTES=max python3 "$here/mem-budget.py" "$t/crates-hi" | grep -q 'under the job limit' && { echo "FAIL: headroom check without a limit"; exit 1; }
+# processes: the peak is reported; refused forks (pids.events max > 0) or a sampler that could not start a program turn `report` red with
+# the line "job process limit"; a quiet job stays green
+echo 34848 > "$t/cg/pids.max"; echo 28 > "$t/cg/pids.peak"; echo 5 > "$t/cg/pids.current"; printf 'max 0\n' > "$t/cg/pids.events"
+rm -f "$t/probe/oomkills"
+bash "$here/mem-probe.sh" start; sleep 1.5
+out="$(bash "$here/mem-probe.sh" report 2>&1)" || { echo "FAIL: report red on a job without refused forks"; exit 1; }
+echo "$out" | grep -q 'MEM-PROBE pids: peak 28 of limit 34848' || { echo "FAIL: no pids line"; exit 1; }
+echo "$out" | grep -q 'job process limit' && { echo "FAIL: process-limit error without a refused fork"; exit 1; }
+printf 'max 3\n' > "$t/cg/pids.events"
+bash "$here/mem-probe.sh" start; sleep 1.5
+if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although forks were refused"; exit 1; fi
+echo "$out" | grep -q '::error::job process limit: 3 fork(s) were refused' || { echo "FAIL: no process-limit message"; exit 1; }
+printf 'max 0\n' > "$t/cg/pids.events"
+bash "$here/mem-probe.sh" start; sleep 1.5
+echo "sampler could not start date after 7s" >> "$t/probe/forkfail"
+if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although the sampler could not start a program"; exit 1; fi
+echo "$out" | grep -q 'job process limit: a process could not be started' || { echo "FAIL: no start-failure message"; exit 1; }
 echo "mem-probe self-test ok"

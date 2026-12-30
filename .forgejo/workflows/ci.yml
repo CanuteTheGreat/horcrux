@@ -205,6 +205,10 @@ jobs:
         run: bash ci/lint-docker-cat-no-log.sh
       - name: Every binary the Test shards run travels in the hx-bins-api artifact
         run: python3 -I ci/check-shard-binaries.py
+      - name: A shell fake in a Rust test finds its own directory and name with builtins, not dirname/basename/cat (ci/check-test-fakes.py; run 70257)
+        run: |
+          python3 -I ci/check-test-fakes.py --selftest
+          python3 -I ci/check-test-fakes.py
       - name: No fixed CI time cap that can cut a healthy job (ci/check-job-caps.py) and the job stall guard self-test
         run: |
           python3 ci/check-job-caps.py

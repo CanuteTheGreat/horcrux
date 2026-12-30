@@ -49,7 +49,7 @@ fn lab() -> Lab {
     let iso = root.join("genisoimage");
     std::fs::write(
         &iso,
-        "#!/bin/sh\nout=; while [ $# -gt 1 ]; do [ \"$1\" = -output ] && out=$2; shift; done\ndir=$1\nfor f in \"$dir\"/*; do echo \"$(basename $f) $(wc -c < $f)\"; done > \"$out\"\n",
+        "#!/bin/sh\nout=; while [ $# -gt 1 ]; do [ \"$1\" = -output ] && out=$2; shift; done\ndir=$1\nfor f in \"$dir\"/*; do s=$(wc -c < \"$f\"); [ -n \"$s\" ] || { echo 'fake genisoimage: wc could not be started' >&2; exit 99; }; echo \"${f##*/} $s\"; done > \"$out\"\n",
     )
     .unwrap();
     std::fs::set_permissions(&iso, std::fs::Permissions::from_mode(0o755)).unwrap();

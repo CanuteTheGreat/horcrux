@@ -432,7 +432,7 @@ async fn ids_and_integrity_work_end_to_end() {
     write(
         &aide,
         &format!(
-            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'AIDE 0.19.1'; exit 0; }}\nconf=${{1#--config=}}\nd=$(dirname \"$conf\")\ncase \"$2\" in\n --init|--update) echo x > \"$d/aide.db.new\"; echo '{{}}'; exit 0;;\n --check) cat {}; exit 4;;\n --version) echo 'AIDE 0.19.1'; exit 0;;\nesac\n",
+            "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'AIDE 0.19.1'; exit 0; }}\nconf=${{1#--config=}}\nd=${{conf%/*}}\ncase \"$2\" in\n --init|--update) echo x > \"$d/aide.db.new\"; echo '{{}}'; exit 0;;\n --check) cat {}; exit 4;;\n --version) echo 'AIDE 0.19.1'; exit 0;;\nesac\n",
             json.display()
         ),
         0o755,

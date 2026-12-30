@@ -28,6 +28,34 @@ fn closed(p: &Path) {
     std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+// Shell builtins only, no command substitution: a program that cannot be started (a refused fork, run 70257) must not turn into an
+// empty image path (a mark written to ".meta") or an empty answer. The one external program left, rm, ends the fake with 99.
+fn fake_rbd_script(log: &Path, st: &Path) -> String {
+    r#"#!/bin/sh
+echo "$*" >> %LOG%
+while [ "$1" = --conf ] || [ "$1" = --id ] || [ "$1" = --keyring ]; do shift 2; done
+f() { n=$1; o=; while [ -n "$n" ]; do c=${n%"${n#?}"}; n=${n#?}; case $c in /|@) c=_;; esac; o=$o$c; done; F="%ST%/$o"; }
+case "$1" in
+ create) f "$4"; [ -e "$F" ] && { echo "rbd: image already exists" >&2; exit 17; }; echo "$3" > "$F";;
+ info) f "$4"; [ -e "$F" ] || exit 2; echo '{"size": 1073741824}';;
+ image-meta) f "$3"; case "$2" in
+   set) echo "$5" > "$F.meta";;
+   get) read -r v < "$F.meta" 2>/dev/null || exit 2; echo "$v";; esac;;
+ rm) f "$2"; rm -f "$F" "$F.meta" || exit 99;;
+ snap) echo "$2 $3" >> %ST%/snaps;;
+ clone) f "$3"; echo x > "$F";;
+ resize) :;;
+ map) echo /dev/rbd0;;
+ unmap) :;;
+ export) echo data;;
+ import) f "$3"; while IFS= read -r l; do echo "$l"; done > "$F";;
+ ls) for p in %ST%/*; do [ -e "$p" ] || continue; n=${p##*/}; case $n in *.meta|snaps) ;; *) echo "$n";; esac; done;;
+esac
+"#
+    .replace("%LOG%", &log.display().to_string())
+    .replace("%ST%", &st.display().to_string())
+}
+
 fn lab() -> Lab {
     let g = ENV.lock().unwrap_or_else(|e| e.into_inner());
     let d = tempfile::tempdir().unwrap();
@@ -50,27 +78,7 @@ fn lab() -> Lab {
     let st = root.join("state");
     std::fs::create_dir_all(&st).unwrap();
     let rbd = root.join("fake-rbd");
-    let script = r#"#!/bin/sh
-echo "$*" >> LOG
-while [ "$1" = --conf ] || [ "$1" = --id ] || [ "$1" = --keyring ]; do shift 2; done
-f() { echo "ST/$(echo "$1" | tr '/@' '__')"; }
-case "$1" in
- create) [ -e "$(f $4)" ] && { echo "rbd: image already exists" >&2; exit 17; }; echo "$3" > "$(f $4)";;
- info) [ -e "$(f $4)" ] || exit 2; echo '{"size": 1073741824}';;
- image-meta) case "$2" in
-   set) echo "$5" > "$(f $3).meta";;
-   get) cat "$(f $3).meta" 2>/dev/null || exit 2;; esac;;
- rm) rm -f "$(f $2)" "$(f $2).meta";;
- snap) echo "$2 $3" >> ST/snaps;;
- clone) echo x > "$(f $3)";;
- resize) :;;
- map) echo /dev/rbd0;;
- unmap) :;;
- export) echo data;;
- import) cat > "$(f $3)";;
- ls) ls ST | grep -v '[.]meta$' | grep -v snaps;;
-esac
-"#.replace("LOG", &log.display().to_string()).replace("ST", &st.display().to_string());
+    let script = fake_rbd_script(&log, &st);
     std::fs::write(&rbd, script).unwrap();
     std::fs::set_permissions(&rbd, std::fs::Permissions::from_mode(0o755)).unwrap();
     ctx.store.rbd_tool = vec![rbd.display().to_string()];
@@ -315,4 +323,52 @@ fn a_policy_with_a_bad_pool_or_relative_keyring_is_not_loaded() {
         std::fs::write(&f, format!("api_user = \"root\"\n{extra}\n")).unwrap();
         assert_eq!(Policy::load(&f, 0).is_ok(), ok, "{extra}");
     }
+}
+
+/// The fake runs with no program on PATH at all (what a refused fork looks like to a script): it still writes the mark where it belongs.
+#[test]
+fn the_fake_rbd_marks_an_image_even_when_no_program_can_be_started() {
+    let d = tempfile::tempdir().unwrap();
+    let (log, st) = (d.path().join("tool.log"), d.path().join("state"));
+    std::fs::create_dir_all(&st).unwrap();
+    let rbd = d.path().join("fake-rbd");
+    std::fs::write(&rbd, fake_rbd_script(&log, &st)).unwrap();
+    let run = |args: &[&str]| {
+        std::process::Command::new("/bin/sh")
+            .arg(&rbd)
+            .args(args)
+            .env_clear()
+            .env("PATH", "")
+            .output()
+            .unwrap()
+    };
+    assert_eq!(
+        run(&["create", "--size", "1G", "vmpool/vm-1-disk0"])
+            .status
+            .code(),
+        Some(0)
+    );
+    assert_eq!(
+        run(&[
+            "image-meta",
+            "set",
+            "vmpool/vm-1-disk0",
+            "horcrux.managed",
+            "1"
+        ])
+        .status
+        .code(),
+        Some(0)
+    );
+    let meta = st.join("vmpool_vm-1-disk0.meta");
+    assert_eq!(std::fs::read_to_string(&meta).unwrap(), "1\n");
+    let got = run(&["image-meta", "get", "vmpool/vm-1-disk0", "horcrux.managed"]);
+    assert_eq!(String::from_utf8_lossy(&got.stdout), "1\n");
+    // the same name again is the conflict the API names
+    assert_eq!(
+        run(&["create", "--size", "1G", "vmpool/vm-1-disk0"])
+            .status
+            .code(),
+        Some(17)
+    );
 }

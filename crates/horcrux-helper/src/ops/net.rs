@@ -504,7 +504,8 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let r = d.path();
         std::fs::create_dir(r.join("net")).unwrap();
-        let script = "#!/bin/sh\necho \"$(basename \"$0\") $*\" >> \"$(dirname \"$0\")/calls\"\n";
+        // shell builtins only (${0##*/}, ${0%/*}): a fork that is refused must not turn into an empty program name (run 70257)
+        let script = "#!/bin/sh\nn=${0##*/}\nd=${0%/*}\necho \"$n $*\" >> \"$d/calls\"\n";
         for n in ["ip", "nft", "bridge", "tc", "modprobe"] {
             std::fs::write(r.join(n), script).unwrap();
             std::fs::set_permissions(
