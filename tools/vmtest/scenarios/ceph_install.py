@@ -521,7 +521,13 @@ def define(args):
                 upgrade(n, ["packages", "restart-mon", "restart-mgr"])
                 ns[0].wait_until(lambda: len(json.loads(ns[0].succeed("ceph quorum_status -f json --connect-timeout 5"))["quorum"]) == 3, 300, 5, "three monitors in quorum")
                 vm_fine(f"after-{n.name}-mon-mgr")
-            mid = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+            # a restarted manager reports its new version only once it has registered again: give the status
+            # a short window to catch up; it must never stay on restart-mgr
+            for _ in range(36):
+                mid = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+                if mid.get("next_step") != "restart-mgr":
+                    break
+                time.sleep(5)
             m.check("upgrade-status-says-osds-next", mid.get("next_step") == "restart-osd", json.dumps(mid)[:300])
             for n in ns:       # then every OSD node in turn
                 upgrade(n, ["restart-osd"])
