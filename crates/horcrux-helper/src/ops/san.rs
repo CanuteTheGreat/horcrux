@@ -591,14 +591,17 @@ fn remove_owned(path: &Path) -> Result<bool, OpError> {
     }
 }
 
+fn render_lvmlocal(host_id: u16) -> String {
+    format!("{HEADER}\nglobal {{\n\tuse_lvmlockd = 1\n}}\nlocal {{\n\thost_id = {host_id}\n}}\n")
+}
+
 pub fn conf_write(ctx: &Ctx, c: &SanConf) -> OpResult {
     let p = conf_path(ctx, c);
     let changed = match c {
-        SanConf::Lvmlocal { host_id } => write_owned(
-            &p,
-            &format!("{HEADER}\nglobal {{\n\tuse_lvmlockd = 1\n}}\nlocal {{\n\thost_id = {host_id}\n}}\n"),
-        )?,
-        SanConf::Sanlock { watchdog: false } => write_owned(&p, &format!("{HEADER}\nuse_watchdog = 0\n"))?,
+        SanConf::Lvmlocal { host_id } => write_owned(&p, &render_lvmlocal(*host_id))?,
+        SanConf::Sanlock { watchdog: false } => {
+            write_owned(&p, &format!("{HEADER}\nuse_watchdog = 0\n"))?
+        }
         // with a watchdog, sanlock needs no file of ours
         SanConf::Sanlock { watchdog: true } => remove_owned(&p)?,
     };
@@ -615,6 +618,14 @@ fn _t(_: &Raw, _: &own::StorageEnv) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lvmlocal() {
+        let c = render_lvmlocal(7);
+        assert!(c.starts_with(HEADER));
+        assert!(c.contains("global {\n\tuse_lvmlockd = 1\n}\n"));
+        assert!(c.ends_with("local {\n\thost_id = 7\n}\n"));
+    }
 
     #[test]
     fn owned_files_keep_the_packaged_default_and_never_take_admin_settings() {

@@ -951,6 +951,15 @@ mod tests {
     use horcrux_common::VmStatus;
 
     #[test]
+    fn qemu_img_info_output_counts_only_when_qemu_img_succeeded() {
+        // a failed `qemu-img info` reaches here as an Err and counts as 0 (qcow2_snapshot_state_size); the JSON of a good one is read by name
+        let info = serde_json::json!({"snapshots": [{"name": "s", "vm-state-size": 4096}]});
+        assert_eq!(snapshot_state_size(&info, "s"), 4096);
+        assert_eq!(snapshot_state_size(&info, "other"), 0);
+        assert_eq!(snapshot_state_size(&serde_json::json!({}), "s"), 0);
+    }
+
+    #[test]
     fn a_snapshot_reports_its_own_vm_state_size_not_the_image_size() {
         let info = serde_json::json!({
             "virtual-size": 10737418240u64, "actual-size": 718274560u64,

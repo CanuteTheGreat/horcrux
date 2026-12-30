@@ -178,22 +178,46 @@ pub fn convert(
     let to = new_path(ctx, dst)?;
     let from_s = from.to_string_lossy().to_string();
     let to_s = to.to_string_lossy().to_string();
-    let snap_opt;
-    let mut args: Vec<&str> = vec!["convert"];
-    if let Some(snap) = from_snapshot {
-        // a snapshot lives in a qcow2; the file may be open in a running VM, so it is read with -U
-        snap_opt = format!("snapshot.name={}", snap.as_str());
-        args.extend(["-U", "-f", "qcow2", "-l", &snap_opt]);
-    } else if let Some(f) = src_format {
-        args.extend(["-f", f.as_str()]);
-    }
-    args.extend(["-O", format.as_str(), &from_s, &to_s]);
-    run(&qemu_img(ctx), &args)?;
+    let args = convert_argv(
+        from_snapshot.map(|s| s.as_str()),
+        src_format,
+        format,
+        &from_s,
+        &to_s,
+    );
+    run(
+        &qemu_img(ctx),
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    )?;
     if let Err(e) = record(ctx, &to, vm) {
         let _ = std::fs::remove_file(&to);
         return Err(e);
     }
     Ok(serde_json::json!({"path": to.to_string_lossy()}))
+}
+
+/// The `qemu-img convert` command line. A snapshot lives in a qcow2 and the file may be open in a running VM, so it is read with `-U`.
+fn convert_argv(
+    snap: Option<&str>,
+    src_format: Option<ImageFormat>,
+    format: ImageFormat,
+    from: &str,
+    to: &str,
+) -> Vec<String> {
+    let mut a: Vec<String> = vec!["convert".into()];
+    if let Some(snap) = snap {
+        a.extend(["-U", "-f", "qcow2", "-l"].map(String::from));
+        a.push(format!("snapshot.name={snap}"));
+    } else if let Some(f) = src_format {
+        a.extend(["-f".to_string(), f.as_str().to_string()]);
+    }
+    a.extend([
+        "-O".to_string(),
+        format.as_str().to_string(),
+        from.to_string(),
+        to.to_string(),
+    ]);
+    a
 }
 
 pub fn copy(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, vm: Option<&VmId>) -> OpResult {
@@ -347,4 +371,22 @@ pub fn cloud_init_iso(
         return Err(e);
     }
     Ok(serde_json::json!({"path": to.to_string_lossy()}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn snapshot_clone_reads_the_named_internal_snapshot() {
+        let a = super::convert_argv(
+            Some("snap-1"),
+            None,
+            super::ImageFormat::Qcow2,
+            "/v/a.qcow2",
+            "/v/b.qcow2",
+        );
+        assert_eq!(
+            a.join(" "),
+            "convert -U -f qcow2 -l snapshot.name=snap-1 -O qcow2 /v/a.qcow2 /v/b.qcow2"
+        );
+    }
 }

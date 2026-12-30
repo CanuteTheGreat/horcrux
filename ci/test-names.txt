@@ -1268,6 +1268,9 @@ it oidc_integration_tests::tests::test_invalid_token_structure
 it oidc_integration_tests::tests::test_nonce_in_token
 it oidc_integration_tests::tests::test_token_structure
 it only_one_active_conversion
+it ops::image::tests::snapshot_clone_reads_the_named_internal_snapshot
+it ops::san::tests::lvmlocal
+it ops::san::tests::owned_files_keep_the_packaged_default_and_never_take_admin_settings
 it os_type::tests::a_bus_or_card_the_user_picked_is_kept
 it os_type::tests::linux_is_virtio_and_other_changes_nothing
 it os_type::tests::too_little_memory_or_disk_says_what_to_do
@@ -1641,6 +1644,7 @@ it storage::cifs::tests::test_parse_cifs_path_no_creds
 it storage::glusterfs::tests::test_invalid_glusterfs_path
 it storage::glusterfs::tests::test_parse_glusterfs_path
 it storage::glusterfs::tests::test_parse_glusterfs_path_root
+it storage::helper::tests::run_tool_reports_what_failed_and_why
 it storage::iscsi::tests::list_luns_reads_only_this_targets_links
 it storage::iscsi::tests::lun_links_and_names
 it storage::iscsi::tests::test_invalid_iscsi_path
@@ -2274,6 +2278,7 @@ it vm::snapshot::tests::live_ram_snapshot_rolls_back_and_deletes_through_qmp
 it vm::snapshot::tests::only_running_qemu_vms_are_snapshotted_live
 it vm::snapshot::tests::qcow2_snapshot_rollback_delete_and_reload_for_real
 it vm::snapshot::tests::qcow2_snapshot_state_size_reads_the_image_for_real
+it vm::snapshot::tests::qemu_img_info_output_counts_only_when_qemu_img_succeeded
 it vm::snapshot::tests::qmp_errors_and_a_missing_socket_are_errors
 it vm::snapshot::tests::qmp_exec_returns_the_commands_own_reply
 it vm::snapshot::tests::snapshot_names_are_validated

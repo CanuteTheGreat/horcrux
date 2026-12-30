@@ -224,3 +224,37 @@ pub(crate) fn ceph_query_blocking(q: horcrux_helper::proto::CephQuery) -> Result
     let v = blocking(Op::CephQuery { query: q })?;
     Ok(v["text"].as_str().unwrap_or_default().to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What `run_tool` used to prove for the storage tools: a failure reaches the caller with the tool's own words.
+    #[test]
+    fn run_tool_reports_what_failed_and_why() {
+        let failed = map_err(HelperError {
+            code: Code::Failed,
+            message: "zfs snapshot: pool is busy".into(),
+            unreachable: false,
+        });
+        assert!(failed.to_string().contains("pool is busy"), "{failed}");
+        let refused = map_err(HelperError {
+            code: Code::Refused,
+            message: "hxsys is not below a ZFS root the policy allows".into(),
+            unreachable: false,
+        });
+        assert!(
+            refused.to_string().contains("not below a ZFS root"),
+            "{refused}"
+        );
+        let gone = map_err(HelperError {
+            code: Code::Failed,
+            message: "hx-no-such-storage-tool: not found".into(),
+            unreachable: true,
+        });
+        assert!(
+            gone.to_string().contains("hx-no-such-storage-tool"),
+            "{gone}"
+        );
+    }
+}
