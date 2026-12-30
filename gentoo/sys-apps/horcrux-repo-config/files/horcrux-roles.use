@@ -42,3 +42,6 @@ dev-python/setuptools-scm PYTHON_TARGETS: python3_13
 dev-python/trove-classifiers PYTHON_TARGETS: python3_13
 dev-python/vcs-versioning PYTHON_TARGETS: python3_13
 dev-python/wheel PYTHON_TARGETS: python3_13
+# The Occlumency net VM supervisor (sys-apps/horcrux-netvm) starts QEMU as the VM's own account with setpriv, which is util-linux[caps]. The server image's util-linux has no caps, so
+# `emerge sys-apps/horcrux-netvm` stopped with "Change USE: +caps" on every host (whole-path lane, 2026-12-30). The binhost builds util-linux with it (config/tier-use/06-occlumency-role.use).
+sys-apps/util-linux caps
