@@ -201,6 +201,8 @@ jobs:
         run: python3 ci/check-public-leaks.py
       - name: Web listener units bind the standard ports (443/80) and pin no port
         run: sh ci/check-web-listen-units.sh
+      - name: A container that prints a disk image runs without a docker log (ci/lint-docker-cat-no-log.sh)
+        run: bash ci/lint-docker-cat-no-log.sh
       - name: Every binary the Test shards run travels in the hx-bins-api artifact
         run: python3 -I ci/check-shard-binaries.py
       - name: No fixed CI time cap that can cut a healthy job (ci/check-job-caps.py) and the job stall guard self-test

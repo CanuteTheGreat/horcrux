@@ -116,7 +116,7 @@ jobs:
             [ -s /c/win11-eval.iso ] && exit 0
             apt-get update -qq >/dev/null && apt-get install -y -qq curl ca-certificates >/dev/null
             curl -fsSL --retry 3 -o /c/win11-eval.iso.part "$URL" && mv /c/win11-eval.iso.part /c/win11-eval.iso'
-          docker run --rm -v hxc-win-iso:/c:ro debian:bookworm cat /c/win11-eval.iso > /tmp/win11-eval.iso
+          docker run --rm --log-driver none -v hxc-win-iso:/c:ro debian:bookworm cat /c/win11-eval.iso > /tmp/win11-eval.iso
           ls -l /tmp/win11-eval.iso
 
       - name: Horcrux Console e2e

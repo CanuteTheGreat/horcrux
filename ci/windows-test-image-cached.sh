@@ -30,12 +30,14 @@ docker run --rm -e URL="$WIN_EVAL_URL" -e VURL="$VIRTIO_WIN_URL" -e VSUM="$VIRTI
     echo "$VSUM  /c/virtio-win.iso.part.$$" | sha256sum -c --quiet
     mv /c/virtio-win.iso.part.$$ /c/virtio-win.iso
   fi'
-docker run --rm -v hxc-win-iso:/c:ro debian:bookworm cat /c/win11-eval.iso > "$TMP/win11-eval.iso"
-docker run --rm -v hxc-win-iso:/c:ro debian:bookworm cat /c/virtio-win.iso > "$TMP/virtio-win.iso"
+# --log-driver none: docker writes everything a container prints into its json log as well. A 23 GB image became a 94 GB log
+# (binary bytes are escaped) and nearly filled a build host on 2026-12-29. Every container that prints an image needs it.
+docker run --rm --log-driver none -v hxc-win-iso:/c:ro debian:bookworm cat /c/win11-eval.iso > "$TMP/win11-eval.iso"
+docker run --rm --log-driver none -v hxc-win-iso:/c:ro debian:bookworm cat /c/virtio-win.iso > "$TMP/virtio-win.iso"
 KEY=$(python3 "$HERE/windows-test-image.py" key "$TMP/win11-eval.iso" "$TMP/virtio-win.iso")
 echo "image key $KEY"
 if docker run --rm -v hxc-win-img:/c:ro debian:bookworm test -s "/c/win-$KEY.qcow2"; then
-  docker run --rm -v hxc-win-img:/c:ro debian:bookworm cat "/c/win-$KEY.qcow2" > "$OUT"
+  docker run --rm --log-driver none -v hxc-win-img:/c:ro debian:bookworm cat "/c/win-$KEY.qcow2" > "$OUT"
   echo "cached image win-$KEY.qcow2"
 else
   python3 -u "$HERE/windows-test-image.py" build "$TMP/win11-eval.iso" "$TMP/virtio-win.iso" "$OUT"
