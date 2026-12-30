@@ -2956,6 +2956,7 @@ impl QemuManager {
                     .await;
         }
         let _ = tokio::fs::remove_file(pidfile(&vm.id)).await;
+        super::exitlog::clear(&vm.disk_path);
         HostNet::system().remove_taps(&vm.id).await;
         super::firmware::remove_state(&vm.disk_path).await;
         super::advanced::stop_virtiofsd(vm).await;

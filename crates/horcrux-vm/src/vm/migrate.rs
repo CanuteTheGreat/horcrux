@@ -103,6 +103,8 @@ impl VmManager {
                 .await;
             }
             super::firmware::remove_state(&vm.disk_path).await;
+            // the reason the source QEMU ended (a reconcile may have kept it): the VM is gone from here
+            super::exitlog::clear(&vm.disk_path);
         }
         for f in delete {
             match tokio::fs::remove_file(f).await {

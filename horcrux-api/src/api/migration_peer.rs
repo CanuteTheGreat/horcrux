@@ -255,6 +255,7 @@ async fn discard(state: &AppState, job: &str, inc: &Incoming) {
                 .await;
         }
         crate::vm::firmware::remove_state(&disk0).await;
+        crate::vm::exitlog::clear(&disk0);
     }
     unpersist(state, job).await;
 }

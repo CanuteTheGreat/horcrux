@@ -231,19 +231,29 @@ impl VmManager {
             vm.status = live.clone();
             // The process ended without a stop request: keep QEMU's reason
             // for the API and the VM page (a guest that powered itself off
-            // leaves no QEMU message, so nothing is stored for it).
-            let why = (vm.hypervisor == VmHypervisor::Qemu
+            // leaves no QEMU message, so nothing is stored for it). Written
+            // under the VM map's lock and only while the VM is still in it
+            // and no power action of ours (stop, reboot, migration's
+            // shutdown) is ending it: a record written after the VM's files
+            // were cleaned up (migration, delete) would be left behind.
+            let ended_alone = vm.hypervisor == VmHypervisor::Qemu
                 && stored == VmStatus::Running
-                && live == VmStatus::Stopped)
-                .then(|| {
-                    exitlog::record(
-                        &self.qemu.vm_from_config(&vm).disk_path,
-                        &qemu::qemu_log(&vm.id),
-                        false,
-                        !vm.hardware.hostpci.is_empty(),
-                    )
-                })
-                .flatten();
+                && live == VmStatus::Stopped;
+            let mut why = None;
+            {
+                let mut vms = self.vms.write().await;
+                if let Some(m) = vms.get_mut(&vm.id) {
+                    if ended_alone && self.power.status(&vm.id).is_none() {
+                        why = exitlog::record(
+                            &self.qemu.vm_from_config(&vm).disk_path,
+                            &qemu::qemu_log(&vm.id),
+                            false,
+                            !vm.hardware.hostpci.is_empty(),
+                        );
+                    }
+                    m.status = live.clone();
+                }
+            }
             tracing::warn!(
                 "VM {}: stored status {:?} but QEMU process says {:?}; correcting{}",
                 vm.id,
@@ -252,9 +262,6 @@ impl VmManager {
                 why.map(|e| format!(" (QEMU: {})", e.reason))
                     .unwrap_or_default()
             );
-            if let Some(m) = self.vms.write().await.get_mut(&vm.id) {
-                m.status = live;
-            }
             changed = true;
         }
         if changed {
@@ -868,6 +875,65 @@ mod tests {
             display: Default::default(),
             hardware: Default::default(),
         }
+    }
+
+    /// The exit record of a QEMU that ended on its own is kept next to the
+    /// disk, but never written while a power action of ours ends the VM nor
+    /// after the VM left the map, and the migration/delete clean-up removes
+    /// it (vm-migration run 70054: "nothing of mig-uefi left").
+    #[cfg(feature = "qemu")]
+    #[tokio::test]
+    async fn exit_record_is_not_written_after_the_vm_was_cleaned_up() {
+        let dir = std::env::temp_dir().join(format!("hx-exitrec-{}", std::process::id()));
+        let db = Arc::new(Database::new("sqlite::memory:").await.unwrap());
+        db.migrate().await.unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let mgr = VmManager::with_database_and_storage_path(db.clone(), dir.clone());
+        let id = format!("hxexit-{}", std::process::id());
+        let log = qemu::qemu_log(&id);
+        if std::fs::write(&log, "qemu-system-x86_64: Could not open disk: boom\n").is_err() {
+            eprintln!("skipped: {log} not writable");
+            return;
+        }
+        let mut cfg = create_test_vm_config(&id, "exitrec");
+        cfg.status = VmStatus::Running;
+        db.create_vm(&cfg).await.unwrap();
+        let disk = mgr.qemu.vm_from_config(&cfg).disk_path;
+        let rec = exitlog::path(&disk);
+        let put = |mgr: &VmManager, cfg: &VmConfig| {
+            let v = mgr.qemu.vm_from_config(cfg);
+            let vms = mgr.vms.clone();
+            async move {
+                vms.write().await.insert(v.id.clone(), v);
+            }
+        };
+
+        // 1. a power action (reboot, migration's shutdown) is ending it: no record
+        put(&mgr, &cfg).await;
+        let guard = mgr
+            .power_guard(&id, horcrux_common::power_ops::PowerKind::Shutdown)
+            .await
+            .unwrap();
+        mgr.reconcile(cfg.clone()).await;
+        assert!(!rec.exists(), "a planned stop is not an exit to explain");
+        drop(guard);
+
+        // 2. the VM is gone from the map (migrated away): no record
+        mgr.vms.write().await.remove(&id);
+        mgr.reconcile(cfg.clone()).await;
+        assert!(!rec.exists(), "written after the VM was removed");
+
+        // 3. it ended on its own: kept; the migration clean-up removes it
+        put(&mgr, &cfg).await;
+        mgr.reconcile(cfg.clone()).await;
+        assert!(
+            rec.exists(),
+            "a QEMU that ended on its own keeps its reason"
+        );
+        mgr.forget_migrated(&id, &[], false).await.unwrap();
+        assert!(!rec.exists(), "left behind after the migration clean-up");
+        let _ = std::fs::remove_file(&log);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
