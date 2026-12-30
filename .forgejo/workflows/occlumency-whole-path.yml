@@ -1,0 +1,88 @@
+name: Occlumency whole path (published image -> binary-only update -> role -> net VM -> USB/audio VM -> domains -> reboot -> update)
+
+# ONE run that does what docs/OCCLUMENCY-QUICKSTART.md says, in nested KVM, on the newest PUBLISHED server image of each init system: nothing is built by the lane
+# and nothing is placed by hand (tools/vmtest/scenarios/occlumency_whole_path.py names its one lab difference). Every step where a command fails, a package has no
+# binary or the guide is wrong turns this run red: that is the point.
+# NOT on push (the VM test queue has few slots, and an install + update takes hours): weekly, and on demand. The two inits run one after the other (max-parallel 1).
+# It does NOT prove: real hardware, real DMA isolation (an emulated IOMMU isolates nothing real), a real TPM, an independent review.
+on:
+  schedule:
+    - cron: '17 2 * * 0'      # Sundays, 02:17 UTC
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'openrc or systemd, empty = both'
+        required: false
+        default: ''
+      stop_after:
+        description: 'stop after a phase (install, update, role, netvm, svcvm, domains, policy, frames, vault, crypt, reboot, update2); empty = all'
+        required: false
+        default: ''
+
+concurrency:
+  group: "manual:${{ github.workflow }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  whole-path:
+    name: Whole path (${{ matrix.init }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 720
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        init: [openrc, systemd]
+    env:
+      OUT: /tmp/whole-path-out
+    steps:
+      - uses: actions/checkout@v4
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+      - name: Job stall guard
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+      - name: The lane is weekly and on demand only, never on push (self-test)
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: python3 -I tools/vmtest/test_whole_path_lane.py
+      - name: Host deps
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl xorriso >/dev/null
+          ls -l /dev/kvm
+      - name: Fetch the newest published server image
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: |
+          curl -fsSL --retry 3 -o /tmp/image.iso 'https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso'
+          ls -l /tmp/image.iso; sha256sum /tmp/image.iso
+      - name: Walk the guide
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_whole_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=10240 --arg stop_after="${{ github.event.inputs.stop_after || 'update2' }}" --out $OUT/${{ matrix.init }}
+      - name: Evidence (always)
+        if: always()
+        run: |
+          python3 - $OUT/*/result.json <<'PY' || true
+          import json, sys
+          for f in sys.argv[1:]:
+              r = json.load(open(f))
+              for x in r.get("steps", []): print(("PASS " if x.get("ok") else "FAIL ") + str(x.get("step")), "" if x.get("ok") else str(x.get("detail", ""))[:600])
+              print("RESULT: pass" if r.get("ok") else "RESULT: FAIL")
+          PY
+          exit 0
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: whole-path-${{ matrix.init }}
+          retention-days: 14
+          path: |
+            /tmp/whole-path-out/*/result.json
+            /tmp/whole-path-out/*/*.log
+            /tmp/whole-path-out/*/*.txt

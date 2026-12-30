@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""The whole-path lane must never run on a push (the VM test queue is short of slots) and must run weekly and on demand; its scenario must name the phases the
+workflow offers. Run: python3 -I tools/vmtest/test_whole_path_lane.py"""
+import os
+import re
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+WF = open(os.path.join(ROOT, ".forgejo/workflows/occlumency-whole-path.yml")).read()
+SC = open(os.path.join(ROOT, "tools/vmtest/scenarios/occlumency_whole_path.py")).read()
+
+
+class Lane(unittest.TestCase):
+    def on_block(self):
+        m = re.search(r"(?m)^on:\n((?:[ \t]+.*\n|\n)+)", WF)
+        self.assertTrue(m, "no on: block")
+        return m.group(1)
+
+    def test_not_on_push_or_pull_request(self):
+        on = self.on_block()
+        for bad in ("push:", "pull_request:", "pull_request_target:"):
+            self.assertNotIn(bad, on, f"the lane must not run on {bad[:-1]}")
+
+    def test_weekly_and_on_demand(self):
+        on = self.on_block()
+        self.assertRegex(on, r"cron: '\d+ \d+ \* \* 0'")
+        self.assertIn("workflow_dispatch:", on)
+
+    def test_one_slot_at_a_time_and_both_inits(self):
+        self.assertIn("max-parallel: 1", WF)
+        self.assertIn("init: [openrc, systemd]", WF)
+
+    def test_phases_offered_by_the_workflow_exist_in_the_scenario(self):
+        offered = re.search(r"stop after a phase \(([^)]*)\)", WF).group(1).split(";")[0].split(",")
+        phases = re.search(r"PHASES = \[([^\]]*)\]", SC).group(1)
+        for p in [x.strip() for x in offered]:
+            self.assertIn(f'"{p}"', phases, p)
+
+    def test_the_lab_difference_is_named(self):
+        self.assertIn("LAB DIFFERENCE", SC)
+
+
+if __name__ == "__main__":
+    unittest.main()
