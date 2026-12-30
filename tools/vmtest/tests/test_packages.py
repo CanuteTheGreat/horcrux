@@ -47,6 +47,26 @@ class T(unittest.TestCase):
         self.assertEqual(s.count("@world"), 3)
         self.assertNotIn("--usepkg ", s)
 
+    def test_one_package_update_is_binary_only_and_has_no_world_pass(self):
+        # mgmt-redundancy (run 69261): the published image carries netguard -r1; the package update must be what the scenario tests, in minutes
+        s = packages.script(("sys-apps/horcrux-netguard",))
+        self.assertNotIn("@world", s)
+        self.assertIn("--usepkgonly", s)
+        self.assertNotIn("--deep", s.split("named packages")[1])
+        self.assertTrue(s.split("named packages")[1].split(";")[1].endswith("--oneshot sys-apps/horcrux-netguard"))
+        self.assertIn("sys-apps/horcrux-repo-config", s)
+        self.assertNotIn("sys-apps/horcrux-core", s)          # the config package only, not the heavy dependency tree
+        self.assertLess(s.index("emerge --sync"), s.index("named packages"))
+
+    def test_one_package_update_fails_with_the_emerge_exit_code(self):
+        s = packages.script(("sys-apps/horcrux-netguard",))
+        self.assertTrue(s.rstrip().endswith("exit $rc"))
+        self.assertIn("rc=$?", s)
+
+    def test_whole_update_is_unchanged_without_a_package_list(self):
+        self.assertEqual(packages.script(), packages.script(None))
+        self.assertIn("sys-apps/horcrux-core", packages.script())
+
     def test_os_release_stays_with_its_owner(self):
         s = packages.script()
         self.assertLess(s.index("baselayout-*/CONTENTS"), s.index("emerge-webrsync"))

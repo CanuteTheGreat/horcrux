@@ -25,6 +25,7 @@ import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from vmtest import Disk, Network, Nic, NodeSpec, Test, cache  # noqa: E402
+from vmtest import packages  # noqa: E402
 from vmtest.recipes import PW, make_answers, unattended_install  # noqa: E402
 
 ALPINE = ("https://dl-cdn.alpinelinux.org/alpine/v3.24/releases/x86_64/alpine-virt-3.24.4-x86_64.iso",
@@ -109,6 +110,19 @@ def define(args):
         chk("first-boot-finished-after-the-cut", True, n.execute("cat /var/lib/horcrux/firstboot-state 2>/dev/null; ls /var/lib/horcrux/firstboot-steps", 20)[1])
 
         inj = args.get("inject")
+        if not inj and not args.get("bare"):
+            # The installed system as a user gets it: the published image is up to a week older than the packages (images are built weekly), and the
+            # guard's own fixes reach an installed host as a package update (autoupdate / the installer's update stage), not through the image.
+            # run 69261: the Dec 26 image has netguard -r1 (no systemd enable link); -r3 links it in the package. Update ONLY the guard (tree,
+            # repo config, netguard, binary) and look at once, before any reboot, whether the update switched it on. --arg bare=1 tests the bare image.
+            n.update_after_boot = None
+            before = n.execute("portageq best_version / sys-apps/horcrux-netguard", 30)[1].strip()
+            packages.bring_up_to_date(m, n, timeout=900, only=("sys-apps/horcrux-netguard",))
+            after = n.execute("portageq best_version / sys-apps/horcrux-netguard", 30)[1].strip()
+            on = n.execute(n.init.is_enabled(n._unit("horcrux-netguard")), 30)[0] == 0
+            m.check("update-switches-the-guard-on", on, f"{before} -> {after}, {n.init.name}: " + ("enabled" if on else "NOT enabled after the package update"))
+            reboot_node()          # an enabled guard starts at the next boot: the link must hold across it
+
         if inj:
             for f, dest, mode in (("horcrux-netguard", "/usr/sbin/horcrux-netguard", "755"), ("horcrux-netguard.initd", "/etc/init.d/horcrux-netguard", "755"),
                                   ("horcrux-netguard.service", "/etc/systemd/system/horcrux-netguard.service", "644")):

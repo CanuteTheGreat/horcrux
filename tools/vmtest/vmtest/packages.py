@@ -25,16 +25,23 @@ DONE = "/var/tmp/vmtest-update.done"
 LOG = "/var/tmp/vmtest-update.log"
 
 
-def script():
-    """one detached shell script: tree, config packages, three binary passes (a new slot appears only after the first)"""
-    cfg = " ".join(CONFIG_FIRST)
+def script(only=None):
+    """one detached shell script: tree, config packages, three binary passes (a new slot appears only after the first).
+    only=(package atoms): a scenario that tests ONE package updates just that (tree, the repo config, then the named packages, binary, no --deep):
+    what an update of that package does on an installed host, in minutes instead of the whole world."""
+    cfg = " ".join(CONFIG_FIRST[:1] if only else CONFIG_FIRST)
     mark = lambda w: f"echo \"== $(date +%T) {w}\"; "          # where the time went (run 67193 had no timestamps at all)
+    if only:
+        pk = " ".join(only)
+        return (mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); " + mark("config packages") +
+                f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
+                + mark("named packages") + f"{EMERGE.replace(' --deep', '')} --oneshot {pk}; rc=$?; " + mark("end") + "exit $rc")
     return (UNCLAIM + mark("tree") + "(emerge --sync -q gentoo || emerge-webrsync -q || true); " + mark("config packages") +
             f"for p in {cfg}; do portageq has_version / $p && {EMERGE} --oneshot $p; done; "
             + mark("world pass 1") + f"{EMERGE} @world; " + mark("world pass 2") + f"{EMERGE} @world; " + mark("world pass 3") + f"{EMERGE} @world; " + mark("end"))
 
 
-def bring_up_to_date(m, n, timeout=3600, stall=900, cap_factor=4):
+def bring_up_to_date(m, n, timeout=3600, stall=900, cap_factor=4, only=None):
     """run it detached (an updated openssh may restart sshd under a plain session) and poll with fresh sessions.
 
     The wait is by PROGRESS, not by the clock alone (run 67193: 481 binary merges, two machine builds by design (zfs, mutter) and a dry-run
@@ -42,7 +49,7 @@ def bring_up_to_date(m, n, timeout=3600, stall=900, cap_factor=4):
     is given more time only while its log keeps growing (a silent log for `stall` seconds = a hang, red at once), at most `cap_factor` times
     `timeout`. The red line says which of the three it was: a hang, the cap, or an update that had not finished."""
     import base64
-    b64 = base64.b64encode(script().encode()).decode()          # no quoting trouble: the script goes over as a file
+    b64 = base64.b64encode(script(only).encode()).decode()          # no quoting trouble: the script goes over as a file
     n.execute(f"rm -f {DONE}; echo {b64} | base64 -d > /var/tmp/vmtest-update.sh; nohup sh -c 'sh /var/tmp/vmtest-update.sh > {LOG} 2>&1; echo $? > {DONE}' >/dev/null 2>&1 &", 60)
     t0 = time.time()
     end, cap = t0 + n.T(timeout), t0 + n.T(timeout) * cap_factor
