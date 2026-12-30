@@ -47,6 +47,7 @@ RUN_WAIT = int(os.environ.get("HXD_RUN_WAIT_SECS", "300"))
 # stalls around a guest-exec child's exit (see Qga._transfer)
 FILE_GRACE = int(os.environ.get("HXD_FILE_GRACE_SECS", "300"))
 EXEC_START_WAIT = int(os.environ.get("HXD_EXEC_START_WAIT_SECS", "180"))
+IDEMPOTENT_RETRIES = int(os.environ.get("HXD_IDEMPOTENT_RETRIES", "2"))
 # how long a guest helper command (PowerShell: work directory, SHA-256,
 # environment) may run; a freshly booted guest under a loaded runner is slow
 # (CI: the first PowerShell call still ran after 90 s)
@@ -141,15 +142,25 @@ class Qga:
             raise RuntimeError(f"{cmd}: {r['error']}")
         return r["return"]
 
-    def exec(self, path, argv, env=None, wait=None, stall_grace=None):
+    def exec(self, path, argv, env=None, wait=None, stall_grace=None, idempotent=False):
         wait = EXEC_WAIT if wait is None else wait
         stall_grace = EXEC_STALL_GRACE if stall_grace is None else stall_grace
         a = {"path": path, "arg": argv, "capture-output": True}
         if env is not None:
             a["env"] = env
-        # never re-sent (a lost reply would start the program twice): wait
-        # out an agent stall instead (see _transfer)
-        pid = self("guest-exec", a, timeout=EXEC_START_WAIT)["pid"]
+        # A program is never re-sent by default (a lost reply would start it twice): wait out an agent stall instead (see
+        # _transfer). A command that may safely run twice (read-only, or setting a state that is already set: `idempotent`) is asked
+        # again on a fresh connection when the agent does not answer guest-exec at all within EXEC_START_WAIT (run 70652: 181 s of
+        # silence right after the self-test, `agent environment: TimeoutError('timed out')`), for up to IDEMPOTENT_RETRIES more tries.
+        tries = 1 + (IDEMPOTENT_RETRIES if idempotent else 0)
+        for n in range(tries):
+            try:
+                pid = self("guest-exec", a, timeout=EXEC_START_WAIT)["pid"]
+                break
+            except (TimeoutError, OSError, ValueError):
+                if n == tries - 1:
+                    raise
+                print(f"   guest-exec: no answer in {EXEC_START_WAIT} s, asking again (try {n + 2} of {tries}; the command may run twice, it is idempotent)", flush=True)
         end = time.time() + wait
         stalled = 0.0
         while time.time() < end:
@@ -173,8 +184,8 @@ class Qga:
             time.sleep(1)
         raise TimeoutError(f"{path} did not exit within {wait} s (+{stalled:.0f} s of agent stalls)")
 
-    def ps(self, script, wait=None):
-        return self.exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], wait=wait)
+    def ps(self, script, wait=None, idempotent=False):
+        return self.exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], wait=wait, idempotent=idempotent)
 
     # The Windows agent stalls for a minute or more around a guest-exec
     # child's exit (it is still collecting the child's output), so file calls
@@ -393,7 +404,8 @@ def guest_ps(script, what):
     with a picture of the guest screen (win-timeout.png) instead of a
     traceback."""
     try:
-        return qga.ps(script)
+        # every helper script here is safe to run twice (work directory, SHA-256, environment listing)
+        return qga.ps(script, idempotent=True)
     except (TimeoutError, OSError, ValueError, RuntimeError) as e:
         try:
             qmp(qmp_sock, "screendump", filename=os.path.join(OUT, "win-timeout.ppm"))
