@@ -535,7 +535,7 @@ fn headless_sync(
     // the guest tools link up a moment after a session starts (right after
     // the previous session ended it can take seconds); the node then sends
     // a newer hello with the tools' channels, so report the newest one
-    let tools_end = Instant::now() + Duration::from_secs(12);
+    let tools_end = Instant::now() + Duration::from_secs(args.tools_wait_secs);
     while c.hello.as_ref().is_some_and(|h| h["clipboard"] != true) && Instant::now() < tools_end {
         pump(c, dec, 20)?;
     }
@@ -605,7 +605,7 @@ fn headless_sync(
                 }
             }
             // let the guest act on it (a Run box opens, a copy lands)
-            let end = Instant::now() + Duration::from_millis(700);
+            let end = Instant::now() + Duration::from_millis(args.keys_settle_ms);
             while Instant::now() < end {
                 pump(c, dec, 20)?;
             }

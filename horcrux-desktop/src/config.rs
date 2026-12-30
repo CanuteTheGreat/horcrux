@@ -258,6 +258,13 @@ pub struct Args {
     /// text and report what arrived (`clipboard.received`).
     #[arg(long, default_value_t = 0)]
     pub clip_wait: u64,
+    /// Headless sync checks: how many seconds to wait for the guest tools' channels (the node's newer hello) after the session's
+    /// first hello. A slow guest (Windows under nested virtualisation) links the tools later than a Linux one.
+    #[arg(long, default_value_t = 12)]
+    pub tools_wait_secs: u64,
+    /// Headless `--keys`: milliseconds to let the guest act after each key step (a Run box opens, a copy lands).
+    #[arg(long, default_value_t = 700)]
+    pub keys_settle_ms: u64,
     /// Headless: how to answer the node's questions (policy `ask`) about the clipboard and files: `allow`, `deny`, `none` (no answer, as
     /// a closed viewer), or a list such as `deny,allow` (first one no, then yes; the last one repeats). The report has `asks` and
     /// `ask_results`.

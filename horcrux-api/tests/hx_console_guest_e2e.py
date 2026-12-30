@@ -539,7 +539,7 @@ def windows(browser):
             time.sleep(5)
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from hx_console_desktop_sync import desktop_sync_e2e
-        desktop_sync_e2e(check, RESULTS, OUT, BASE, vm, desk, "admin", open_box="MetaLeft+KeyR", name="windows desktop")
+        desktop_sync_e2e(check, RESULTS, OUT, BASE, vm, desk, "admin", open_box="MetaLeft+KeyR", name="windows desktop", slow_guest=True)
     else:
         print("note - HXG_DESKTOP_BIN not set: the desktop client's resize/clipboard checks did not run", flush=True)
     admin.close()

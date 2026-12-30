@@ -33,25 +33,29 @@ def _fingerprint(base_url):
     return hashlib.sha256(der).hexdigest()
 
 
-def _run(bin_path, base_url, vm_id, work, password, extra, timeout=240):
+# a Windows guest under nested virtualisation links the guest tools seconds after a session starts and opens the Run box slowly
+SLOW_GUEST = ["--tools-wait-secs", "60", "--keys-settle-ms", "2500"]
+
+
+def _run(bin_path, base_url, vm_id, work, password, extra, timeout=240, slow=False):
     env = dict(os.environ, HORCRUX_PASSWORD=password, XDG_CONFIG_HOME=os.path.join(work, "cfg"),
                HOME=os.path.join(work, "home"))
     argv = [bin_path, "--headless", "--node", base_url, "--user", "admin", "--vm", vm_id,
-            "--cert-sha256", _fingerprint(base_url), "--warmup-secs", "6"] + extra
+            "--cert-sha256", _fingerprint(base_url), "--warmup-secs", "6"] + (SLOW_GUEST if slow else []) + extra
     p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
     lines = [ln for ln in p.stdout.strip().splitlines() if ln.startswith("{")]
     return p.returncode, (json.loads(lines[-1]) if lines else {}), p.stderr
 
 
 def desktop_sync_e2e(check, results, out_dir, base_url, vm_id, bin_path, admin_password,
-                     open_box="MetaLeft+KeyR", sizes=((1280, 720), (1024, 768)), name="desktop"):
+                     open_box="MetaLeft+KeyR", sizes=((1280, 720), (1024, 768)), name="desktop", slow_guest=False):
     work = os.path.join(out_dir, "desktop-sync")
     for d in ("cfg", "home"):
         os.makedirs(os.path.join(work, d), exist_ok=True)
     out = {}
     # ---- dynamic resolution
     for (w, h) in sizes:
-        rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password, ["--resize", f"{w}x{h}"])
+        rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password, slow=slow_guest, extra= ["--resize", f"{w}x{h}"])
         s = rep.get("sync") or {}
         check(rc == 0 and s.get("resize_allowed") is True,
               f"{name}: the session offers dynamic resolution to the desktop client (hello.resize; rc {rc} {err.strip()[-200:]})")
@@ -64,7 +68,7 @@ def desktop_sync_e2e(check, results, out_dir, base_url, vm_id, bin_path, admin_p
     # ---- guest -> client clipboard: type in the guest's box, select all, copy
     tag = hashlib.sha256(str(time.time()).encode()).hexdigest()[:8]
     typed = f"hxc-clip-{tag}"
-    rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password,
+    rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password, slow=slow_guest, extra=
                         ["--keys", f"{open_box};text:{typed};ControlLeft+KeyA;ControlLeft+KeyC", "--clip-wait", "25"])
     s = rep.get("sync") or {}
     got = s.get("clip_received") or []
@@ -76,7 +80,7 @@ def desktop_sync_e2e(check, results, out_dir, base_url, vm_id, bin_path, admin_p
     # ---- client -> guest clipboard: send, paste over the selection, cut it back
     time.sleep(3)
     sent = f"from the desktop {tag}"
-    rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password,
+    rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password, slow=slow_guest, extra=
                         ["--clip-send", sent,
                          "--keys", f"{open_box};ControlLeft+KeyV;text: ok;ControlLeft+KeyA;ControlLeft+KeyX",
                          "--clip-wait", "25"])
