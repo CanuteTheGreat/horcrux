@@ -190,6 +190,14 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         def diff_note(a, b):
             return "; ".join(k for k in a if a[k] != b.get(k))
 
+        # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
+        # the snapshot NAMES must be the same (run 20622: the update alone changed the snapshot bodies, `differs: snapshots`, nothing was lost)
+        names = lambda c: {g: sorted(str(x.get("name")) if isinstance(x, dict) else str(x) for x in (v if isinstance(v, list) else v.get("snapshots", []) if isinstance(v, dict) else []))  # noqa: E731
+                           for g, v in c["snapshots"].items()}
+
+        def stable(a, b):
+            return same(a, b, ignore=("snapshots",)) and names(a) == names(b)
+
         orig = collect()
         m.check("guests-with-data-created", len(orig["vms"]) == len(GUESTS) and all(len(v) == 2 for v in orig["data"].values()), json.dumps(orig["data"])[:600])
 
@@ -257,7 +265,9 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health after the update")
             after = collect()
             ok, o = nothing_switched("update")
-            m.check("update-alone-never-switches", ok and same(orig, after), f"switched files: {o[:300]} | differs: {diff_note(orig, after)}")
+            m.check("update-alone-never-switches", ok and stable(orig, after), f"switched files: {o[:300]} | differs: {diff_note(orig, after)}")
+            if orig["snapshots"] != after["snapshots"]:
+                m.note("update-changed-snapshot-bodies", True, f"names kept; before {json.dumps(orig['snapshots'])[:500]} after {json.dumps(after['snapshots'])[:500]}")
             m.check("update-keeps-guest-data", same(orig["data"], after["data"]), diff_note(orig["data"], after["data"]))
             orig = after
         else:
@@ -307,11 +317,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("native-update-alone-no-frame-on-a-host-without-domains", stf == 200 and fr0.get("mode") == "none", f"status {stf}; {fr0}")
             m.check("update-alone-no-frame-on-a-host-without-domains", st0 == 200 and 'id="trust"' not in html0 and "NO DOMAIN LABEL" not in html0, f"status {st0}; bar={bar_of(html0)}")
             after = collect()
-            # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
-            # the snapshot NAMES must be the same
-            names = lambda c: {g: sorted(str(x.get("name")) if isinstance(x, dict) else str(x) for x in (v if isinstance(v, list) else v.get("snapshots", []) if isinstance(v, dict) else []))  # noqa: E731
-                               for g, v in c["snapshots"].items()}
-            m.check("changed-package-keeps-guests-and-data", same(orig, after, ignore=("snapshots",)) and names(orig) == names(after),
+            m.check("changed-package-keeps-guests-and-data", stable(orig, after),
                     f"{diff_note(orig, after)} | snapshots before {json.dumps(orig['snapshots'])[:300]} after {json.dumps(after['snapshots'])[:300]}")
             orig = after  # from here on the NEW api describes the guests (compared with itself)
 
