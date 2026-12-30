@@ -413,3 +413,10 @@ accepts start, stop, restart, reload and status, and never accepts flags or unit
 The API init adapter refuses runlevel and enablement changes in helper mode.
 `host_power` accepts only the reboot action and requires explicit opt-in.
 The independent HA emergency reset still uses its original sysrq and forced reboot path.
+
+The helper accepts only quorum and version for `cluster_query` and local sensors for
+`ipmi_query`. The Corosync configuration reload is a write and is excluded.
+`kernel_log` accepts 1 through 20000 lines. Only Horcrux firewall records are
+returned, with the newest complete records kept within the reply budget.
+Storage metrics use policy-checked pool and volume group capacity queries.
+Directory capacity, architecture and syslog use local system calls.

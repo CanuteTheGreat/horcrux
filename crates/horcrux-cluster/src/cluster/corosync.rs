@@ -4,10 +4,17 @@ use super::node::Node;
 use horcrux_common::Result;
 use horcrux_helper::{
     client,
-    proto::{Op, ServiceUnit, ServiceVerb},
+    proto::{ClusterVerb, Op, ServiceUnit, ServiceVerb},
 };
 use tokio::process::Command;
 use tracing::info;
+
+async fn query(verb: ClusterVerb) -> Result<serde_json::Value> {
+    tokio::task::spawn_blocking(move || client::backend().call(Op::ClusterQuery { verb }))
+        .await
+        .map_err(|e| horcrux_common::Error::System(e.to_string()))?
+        .map_err(|e| horcrux_common::Error::System(e.to_string()))
+}
 
 async fn start_unit(unit: ServiceUnit) -> Result<()> {
     tokio::task::spawn_blocking(move || {
@@ -205,17 +212,11 @@ impl CorosyncManager {
 
     /// Check if cluster has quorum
     pub async fn check_quorum(&self) -> Result<bool> {
-        let output = Command::new("corosync-quorumtool")
-            .arg("-s")
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to check quorum: {}", e)))?;
-
-        if !output.status.success() {
+        let output = query(ClusterVerb::Quorum).await?;
+        if output["ok"] != true {
             return Ok(false);
         }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = output["stdout"].as_str().unwrap_or_default();
         // Parse output to check if we have quorum
         // Quorum status line looks like: "Quorate:          Yes"
         Ok(stdout.contains("Quorate") && stdout.contains("Yes"))
@@ -261,29 +262,23 @@ logging {{
 
     /// Check if Corosync is available
     pub fn check_corosync_available() -> bool {
-        std::process::Command::new("corosync-quorumtool")
-            .arg("-V")
-            .output()
+        client::backend()
+            .call(Op::ClusterQuery {
+                verb: ClusterVerb::Version,
+            })
             .is_ok()
     }
 
     /// Get Corosync version
     pub async fn get_corosync_version() -> Result<String> {
-        let output = Command::new("corosync-quorumtool")
-            .arg("-V")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run corosync-quorumtool: {}", e))
-            })?;
-
-        if !output.status.success() {
+        let output = query(ClusterVerb::Version).await?;
+        if output["ok"] != true {
             return Err(horcrux_common::Error::System(
                 "Corosync not found or not working".to_string(),
             ));
         }
 
-        let version = String::from_utf8_lossy(&output.stdout);
+        let version = output["stdout"].as_str().unwrap_or_default();
         Ok(version.lines().next().unwrap_or("Unknown").to_string())
     }
 }

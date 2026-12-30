@@ -144,6 +144,15 @@ pub fn san_tool(ctx: &Ctx, name: &str) -> Vec<String> {
 
 /// Run one program with a fixed environment, no input and a deadline; never fails on a non-zero exit (the caller reads `ok`).
 pub fn run_raw(tool: &[String], args: &[&str], secs: u32) -> Result<Raw, OpError> {
+    run_capture(tool, args, secs, false)
+}
+
+pub(super) fn run_capture(
+    tool: &[String],
+    args: &[&str],
+    secs: u32,
+    firewall: bool,
+) -> Result<Raw, OpError> {
     use std::io::Read;
     let mut child = Command::new(&tool[0])
         .args(&tool[1..])
@@ -159,6 +168,9 @@ pub fn run_raw(tool: &[String], args: &[&str], secs: u32) -> Result<Raw, OpError
     let mut so = child.stdout.take().expect("piped");
     let mut se = child.stderr.take().expect("piped");
     let t1 = std::thread::spawn(move || {
+        if firewall {
+            return super::services::firewall_tail(so);
+        }
         let mut b = Vec::new();
         let _ = so.by_ref().take(1 << 20).read_to_end(&mut b);
         b

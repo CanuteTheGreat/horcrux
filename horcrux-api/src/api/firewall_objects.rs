@@ -300,36 +300,26 @@ struct LogQuery {
 /// read it.
 async fn firewall_log(Query(q): Query<LogQuery>) -> Result<Json<Vec<LogEntry>>, ApiError> {
     let limit = q.limit.unwrap_or(200).clamp(1, 2000);
-    let attempts: [(&str, Vec<String>); 2] = [
-        (
-            "journalctl",
-            vec![
-                "-k".into(),
-                "--no-pager".into(),
-                "-o".into(),
-                "short-iso".into(),
-                "-n".into(),
-                "20000".into(),
-            ],
-        ),
-        ("dmesg", vec!["--time-format".into(), "iso".into()]),
-    ];
-    let mut last = String::new();
-    for (cmd, args) in attempts {
-        match tokio::process::Command::new(cmd).args(&args).output().await {
-            Ok(o) if o.status.success() => {
-                let text = String::from_utf8_lossy(&o.stdout);
-                let mut v: Vec<LogEntry> = text.lines().filter_map(parse_log_line).collect();
-                let skip = v.len().saturating_sub(limit);
-                v.drain(..skip);
-                v.reverse();
-                return Ok(Json(v));
-            }
-            Ok(o) => last = String::from_utf8_lossy(&o.stderr).trim().to_string(),
-            Err(e) => last = format!("{cmd}: {e}"),
-        }
+    let reply = tokio::task::spawn_blocking(|| {
+        horcrux_helper::client::backend()
+            .call(horcrux_helper::proto::Op::KernelLog { lines: 20000 })
+    })
+    .await
+    .map_err(|e| crate::api::unavailable::no_kernel_log(&e.to_string()))?
+    .map_err(|e| crate::api::unavailable::no_kernel_log(&e.to_string()))?;
+    if reply["ok"] != true {
+        return Err(crate::api::unavailable::no_kernel_log(
+            reply["stderr"].as_str().unwrap_or_default(),
+        ));
     }
-    Err(crate::api::unavailable::no_kernel_log(&last))
+    let text = reply["stdout"].as_str().unwrap_or_default();
+    Ok(Json(
+        text.lines()
+            .rev()
+            .filter_map(parse_log_line)
+            .take(limit)
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

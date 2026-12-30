@@ -504,6 +504,20 @@ pub fn scrub(ctx: &Ctx, pool: &PoolName, stop: bool) -> OpResult {
 
 pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
     let text = match q {
+        ZfsQuery::PoolBytes { pool } => {
+            pool_allowed(ctx, pool)?;
+            zpool(
+                ctx,
+                &[
+                    "list",
+                    "-Hp",
+                    "-o",
+                    "name,size,alloc,free",
+                    "--",
+                    pool.as_str(),
+                ],
+            )?
+        }
         ZfsQuery::Version {} => zfs(ctx, &["version"])?,
         ZfsQuery::Pools {} => zpool(
             ctx,

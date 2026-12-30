@@ -98,6 +98,9 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
     let r = match &req.call {
         Op::ServiceControl { unit, verb } => services::control(ctx, *unit, *verb),
         Op::HostPower { action } => services::power(ctx, *action),
+        Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
+        Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
+        Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,

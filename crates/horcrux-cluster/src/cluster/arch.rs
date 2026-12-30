@@ -8,7 +8,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::process::Command;
 
 /// Architecture manager for multi-arch cluster support
 pub struct ArchitectureManager {
@@ -43,17 +42,7 @@ impl ArchitectureManager {
 
     /// Detect the current system architecture
     pub fn detect_host_architecture() -> Result<String, String> {
-        let output = Command::new("uname")
-            .arg("-m")
-            .output()
-            .map_err(|e| format!("Failed to detect architecture: {}", e))?;
-
-        if !output.status.success() {
-            return Err("Failed to detect architecture".to_string());
-        }
-
-        let arch = String::from_utf8_lossy(&output.stdout).trim().to_string();
-
+        let arch = horcrux_common::host_info::machine()?;
         // Normalize architecture names
         Ok(Self::normalize_arch_name(&arch))
     }

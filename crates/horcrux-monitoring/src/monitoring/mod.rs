@@ -5,6 +5,19 @@ pub mod history_api;
 pub mod history_store;
 pub mod host_series;
 
+use horcrux_helper::{
+    client,
+    proto::{LvmWhat, Op, PoolName, VgName, ZfsQuery},
+};
+
+async fn storage_text(op: Op) -> Option<String> {
+    let data = tokio::task::spawn_blocking(move || client::backend().call(op))
+        .await
+        .ok()?
+        .ok()?;
+    Some(data["text"].as_str()?.to_owned())
+}
+
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -437,111 +450,72 @@ impl MonitoringManager {
     }
 
     async fn collect_storage_metrics(pool_name: &str) -> Result<StorageMetrics> {
-        // Try ZFS first
-        if let Ok(output) = tokio::process::Command::new("zpool")
-            .arg("list")
-            .arg("-Hp")
-            .arg(pool_name)
-            .output()
+        if let Ok(pool) = PoolName::new(pool_name) {
+            if let Some(text) = storage_text(Op::ZfsQuery {
+                query: ZfsQuery::PoolBytes { pool },
+            })
             .await
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let parts: Vec<&str> = stdout.split('\t').collect();
-                if parts.len() >= 4 {
-                    let total: u64 = parts[1].parse().unwrap_or(0);
-                    let used: u64 = parts[2].parse().unwrap_or(0);
-                    let available: u64 = parts[3].parse().unwrap_or(0);
-
-                    let usage_percent = if total > 0 {
-                        (used as f64 / total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-
+            {
+                let mut fields = text.split_whitespace().skip(1).map(str::parse::<u64>);
+                if let (Some(Ok(total)), Some(Ok(used)), Some(Ok(available))) =
+                    (fields.next(), fields.next(), fields.next())
+                {
                     return Ok(StorageMetrics {
-                        name: pool_name.to_string(),
-                        storage_type: "zfs".to_string(),
+                        name: pool_name.to_owned(),
+                        storage_type: "zfs".into(),
                         total_bytes: total,
                         used_bytes: used,
                         available_bytes: available,
-                        usage_percent,
-                    });
-                }
-            }
-        }
-
-        // Try LVM
-        if let Ok(output) = tokio::process::Command::new("vgs")
-            .arg("--noheadings")
-            .arg("--units")
-            .arg("b")
-            .arg("--nosuffix")
-            .arg("-o")
-            .arg("vg_name,vg_size,vg_free")
-            .arg(pool_name)
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let parts: Vec<&str> = stdout.split_whitespace().collect();
-                if parts.len() >= 3 {
-                    let total: u64 = parts[1].parse().unwrap_or(0);
-                    let available: u64 = parts[2].parse().unwrap_or(0);
-                    let used = total.saturating_sub(available);
-
-                    let usage_percent = if total > 0 {
-                        (used as f64 / total as f64) * 100.0
-                    } else {
-                        0.0
-                    };
-
-                    return Ok(StorageMetrics {
-                        name: pool_name.to_string(),
-                        storage_type: "lvm".to_string(),
-                        total_bytes: total,
-                        used_bytes: used,
-                        available_bytes: available,
-                        usage_percent,
-                    });
-                }
-            }
-        }
-
-        // Fallback: assume directory storage, use df
-        if let Ok(output) = tokio::process::Command::new("df")
-            .arg("-B1")
-            .arg(pool_name)
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if let Some(line) = stdout.lines().nth(1) {
-                    let parts: Vec<&str> = line.split_whitespace().collect();
-                    if parts.len() >= 4 {
-                        let total: u64 = parts[1].parse().unwrap_or(0);
-                        let used: u64 = parts[2].parse().unwrap_or(0);
-                        let available: u64 = parts[3].parse().unwrap_or(0);
-
-                        let usage_percent = if total > 0 {
-                            (used as f64 / total as f64) * 100.0
+                        usage_percent: if total > 0 {
+                            used as f64 / total as f64 * 100.0
                         } else {
                             0.0
-                        };
-
-                        return Ok(StorageMetrics {
-                            name: pool_name.to_string(),
-                            storage_type: "directory".to_string(),
-                            total_bytes: total,
-                            used_bytes: used,
-                            available_bytes: available,
-                            usage_percent,
-                        });
-                    }
+                        },
+                    });
                 }
             }
+        }
+        if let Ok(vg) = VgName::new(pool_name) {
+            if let Some(text) = storage_text(Op::LvmQuery {
+                query: LvmWhat::VgCapacity { vg },
+            })
+            .await
+            {
+                let mut fields = text.split_whitespace().map(str::parse::<u64>);
+                if let (Some(Ok(total)), Some(Ok(available))) = (fields.next(), fields.next()) {
+                    let used = total.saturating_sub(available);
+                    return Ok(StorageMetrics {
+                        name: pool_name.to_owned(),
+                        storage_type: "lvm".into(),
+                        total_bytes: total,
+                        used_bytes: used,
+                        available_bytes: available,
+                        usage_percent: if total > 0 {
+                            used as f64 / total as f64 * 100.0
+                        } else {
+                            0.0
+                        },
+                    });
+                }
+            }
+        }
+
+        if let Ok(fs) = nix::sys::statvfs::statvfs(pool_name) {
+            let unit = fs.fragment_size();
+            let total = fs.blocks().saturating_mul(unit);
+            let used = total.saturating_sub(fs.blocks_free().saturating_mul(unit));
+            return Ok(StorageMetrics {
+                name: pool_name.to_string(),
+                storage_type: "directory".to_string(),
+                total_bytes: total,
+                used_bytes: used,
+                available_bytes: fs.blocks_available().saturating_mul(unit),
+                usage_percent: if total > 0 {
+                    used as f64 / total as f64 * 100.0
+                } else {
+                    0.0
+                },
+            });
         }
 
         // Fallback to placeholder
@@ -592,32 +566,20 @@ impl MonitoringManager {
     async fn discover_storage_pools() -> Result<Vec<String>> {
         let mut pools = Vec::new();
 
-        // Discover ZFS pools
-        if let Ok(output) = tokio::process::Command::new("zpool")
-            .arg("list")
-            .arg("-H")
-            .arg("-o")
-            .arg("name")
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                pools.extend(stdout.lines().map(|s| s.trim().to_string()));
-            }
-        }
-
-        // Discover LVM volume groups
-        if let Ok(output) = tokio::process::Command::new("vgs")
-            .arg("--noheadings")
-            .arg("-o")
-            .arg("vg_name")
-            .output()
-            .await
-        {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                pools.extend(stdout.lines().map(|s| s.trim().to_string()));
+        for op in [
+            Op::ZfsQuery {
+                query: ZfsQuery::Pools {},
+            },
+            Op::LvmQuery {
+                query: LvmWhat::Groups {},
+            },
+        ] {
+            if let Some(text) = storage_text(op).await {
+                pools.extend(
+                    text.lines()
+                        .filter_map(|line| line.split_whitespace().next())
+                        .map(str::to_owned),
+                );
             }
         }
 

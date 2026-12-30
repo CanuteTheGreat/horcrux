@@ -8,7 +8,6 @@ use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{Message, SmtpTransport, Transport};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 /// Email notification configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -396,25 +395,17 @@ async fn send_webhook_once(
 /// Send syslog notification
 async fn send_syslog(alert: &Alert) -> Result<()> {
     let priority = match alert.severity {
-        AlertSeverity::Critical => "crit",
-        AlertSeverity::Warning => "warning",
-        AlertSeverity::Info => "info",
+        AlertSeverity::Critical => nix::libc::LOG_CRIT,
+        AlertSeverity::Warning => nix::libc::LOG_WARNING,
+        AlertSeverity::Info => nix::libc::LOG_INFO,
     };
-
-    let message = format!(
-        "[HORCRUX-ALERT] {} - {}: {}",
-        alert.rule_name, alert.target, alert.message
+    horcrux_common::host_info::syslog(
+        priority,
+        &format!(
+            "horcrux-alerts: [HORCRUX-ALERT] {} - {}: {}",
+            alert.rule_name, alert.target, alert.message
+        ),
     );
-
-    // Use logger command to send to syslog
-    let _ = Command::new("logger")
-        .arg("-t")
-        .arg("horcrux-alerts")
-        .arg("-p")
-        .arg(format!("user.{}", priority))
-        .arg(&message)
-        .output()
-        .await;
 
     tracing::info!("Sent syslog notification for alert: {}", alert.id);
     Ok(())

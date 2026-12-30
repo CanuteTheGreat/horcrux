@@ -628,12 +628,20 @@ pub enum LvmActivation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
 pub enum LvmWhat {
+    Groups {},
     /// `vg_size,vg_free` in bytes
-    VgCapacity { vg: VgName },
+    VgCapacity {
+        vg: VgName,
+    },
     /// `lv_name,lv_size,origin` of every LV of the group
-    Lvs { vg: VgName },
+    Lvs {
+        vg: VgName,
+    },
     /// `qemu-img info --backing-chain` of one LV
-    Chain { vg: VgName, lv: LvName },
+    Chain {
+        vg: VgName,
+        lv: LvName,
+    },
 }
 
 /// What a BtrFS subvolume's compression property may be set to.
@@ -793,28 +801,51 @@ impl ZfsName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
 pub enum ZfsQuery {
+    PoolBytes {
+        pool: PoolName,
+    },
     /// `zfs version`
     Version {},
     /// `zpool list -H -o name,size,alloc,free,health,cap`
     Pools {},
     /// `zpool status POOL`
-    PoolStatus { pool: PoolName },
+    PoolStatus {
+        pool: PoolName,
+    },
     /// `zfs list -Hp -o used,avail -- DATASET`
-    Capacity { dataset: ZfsName },
+    Capacity {
+        dataset: ZfsName,
+    },
     /// `zfs list -t snapshot -H -r -o name,used,refer,creation DATASET`
-    Snapshots { dataset: ZfsName },
+    Snapshots {
+        dataset: ZfsName,
+    },
     /// `zfs get -H -p volsize,used,available,compression,compressratio,referenced DATASET`
-    VolumeProps { dataset: ZfsName },
+    VolumeProps {
+        dataset: ZfsName,
+    },
     /// `zfs list -H DATASET` (does it exist)
-    Exists { dataset: ZfsName },
+    Exists {
+        dataset: ZfsName,
+    },
     /// `zfs list -H -p -t volume -d 1 -o name,volsize,used DATASET`
-    Volumes { dataset: ZfsName },
+    Volumes {
+        dataset: ZfsName,
+    },
     /// `zfs get -H -o value horcrux:guest DATASET` (the guest id the API recorded on a clone)
-    GuestOwner { dataset: ZfsName },
+    GuestOwner {
+        dataset: ZfsName,
+    },
     /// `zfs get -Hp -o value guid DATASET@SNAP`
-    SnapGuid { dataset: ZfsName, snap: SnapLabel },
+    SnapGuid {
+        dataset: ZfsName,
+        snap: SnapLabel,
+    },
     /// `zfs get -Hp -o value written@SNAP DATASET`
-    SnapWritten { dataset: ZfsName, snap: SnapLabel },
+    SnapWritten {
+        dataset: ZfsName,
+        snap: SnapLabel,
+    },
 }
 
 /// The strict top level of a ruleset script. Every statement outside braces is `table F T`, `delete table F T` or
@@ -1249,6 +1280,8 @@ service_names!(ServiceVerb,
     Start => "start", Stop => "stop", Restart => "restart",
     Reload => "reload", Status => "status",
 );
+service_names!(ClusterVerb, Quorum => "quorum", Version => "version");
+service_names!(IpmiVerb, Sensors => "sensors");
 service_names!(PowerAction, Reboot => "reboot");
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
@@ -1257,6 +1290,15 @@ service_names!(PowerAction, Reboot => "reboot");
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Ping {},
+    ClusterQuery {
+        verb: ClusterVerb,
+    },
+    KernelLog {
+        lines: u16,
+    },
+    IpmiQuery {
+        verb: IpmiVerb,
+    },
     ServiceControl {
         unit: ServiceUnit,
         verb: ServiceVerb,
@@ -1909,6 +1951,9 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Ping {} => "ping",
+            Op::ClusterQuery { .. } => "cluster_query",
+            Op::KernelLog { .. } => "kernel_log",
+            Op::IpmiQuery { .. } => "ipmi_query",
             Op::ServiceControl { .. } => "service_control",
             Op::HostPower { .. } => "host_power",
             Op::VmLaunch { .. } => "vm_launch",
@@ -2133,6 +2178,9 @@ impl Op {
     pub fn vm(&self) -> Option<&VmId> {
         match self {
             Op::Ping {}
+            | Op::ClusterQuery { .. }
+            | Op::KernelLog { .. }
+            | Op::IpmiQuery { .. }
             | Op::ServiceControl { .. }
             | Op::HostPower { .. }
             | Op::VmGrantViaSocket { .. }

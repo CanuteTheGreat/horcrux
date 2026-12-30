@@ -137,13 +137,13 @@ async fn log_change(store: &ConfigStore, by: &str, from: &str, to: &up::UpdatePo
     let _ = store
         .put(LOG_KIND, &format!("{at:012}-{:020}", rand_suffix()), &c)
         .await;
-    let _ = std::process::Command::new("logger")
-        .args([
-            "-t",
-            "horcrux-update-policy",
-            &format!("{by}: {} -> {} ({via})", c.from, c.to),
-        ])
-        .status();
+    horcrux_common::host_info::syslog(
+        libc::LOG_NOTICE,
+        &format!(
+            "horcrux-update-policy: {by}: {} -> {} ({via})",
+            c.from, c.to
+        ),
+    );
 }
 
 /// Unique within the process even for two changes in the same second (the history id is "<seconds>-<this>").

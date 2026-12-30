@@ -8,7 +8,15 @@ use std::os::unix::fs::PermissionsExt;
 fn service_policy_precedes_every_tool() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
-    for name in ["systemctl", "rc-service", "reboot"] {
+    for name in [
+        "systemctl",
+        "rc-service",
+        "reboot",
+        "journalctl",
+        "dmesg",
+        "ipmitool",
+        "corosync-quorumtool",
+    ] {
         let file = dir.path().join(name);
         std::fs::write(
             &file,
@@ -57,6 +65,19 @@ fn service_policy_precedes_every_tool() {
         run(json!({"op":"host_power","action":"reboot"})).code,
         Code::Refused
     );
+    for value in [
+        json!({"op":"kernel_log", "lines":1, "verb":"clear"}),
+        json!({"op":"ipmi_query", "verb":"power"}),
+        json!({"op":"cluster_query", "verb":"reload"}),
+    ] {
+        assert!(serde_json::from_value::<Op>(value).is_err());
+    }
+    for lines in [0, 20001] {
+        assert_eq!(
+            run(json!({"op":"kernel_log", "lines":lines})).code,
+            Code::Refused
+        );
+    }
     assert!(!log.exists());
     assert_eq!(
         run(json!({"op":"service_control","unit":"corosync","verb":"restart"})).code,

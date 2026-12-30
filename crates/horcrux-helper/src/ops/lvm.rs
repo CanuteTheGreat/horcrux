@@ -332,6 +332,8 @@ pub fn copy(ctx: &Ctx, vg: &VgName, src: &LvName, dst: &LvName) -> OpResult {
 
 pub fn query(ctx: &Ctx, q: &LvmWhat) -> OpResult {
     let text = match q {
+        LvmWhat::Groups {} if ctx.enforce => ctx.policy.lvm_vgs.join("\n"),
+        LvmWhat::Groups {} => lvm(ctx, "vgs", &["--noheadings", "-o", "vg_name"])?,
         LvmWhat::VgCapacity { vg } => {
             vg_ok(ctx, vg)?;
             lvm(
