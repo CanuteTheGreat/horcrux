@@ -491,11 +491,11 @@ def define(args):
         if update_to:
             m.phase(f"update Ceph {major} -> {update_to} one node at a time, the VM keeps running from the pool")
             # a client that keeps writing through the whole update: every object put is logged with its result
-            ns[0].succeed("cat > /root/ioloop.sh <<'EOF'\n#!/bin/sh\ni=0\nwhile [ ! -e /root/ioloop.stop ]; do\n  i=$((i+1)); s=$(date +%s)\n"
+            ns[0].succeed("cat > /root/ioloop.sh <<'EOF'\n#!/bin/sh\ni=0\nwhile [ ! -e /root/ioloop.stop ]; do\n  if [ -e /root/ioloop.pause ]; then touch /root/ioloop.paused; sleep 1; continue; fi\n  rm -f /root/ioloop.paused; i=$((i+1)); s=$(date +%s)\n"
                           "  if timeout 120 rados -p hxrbd put upd-$i /etc/hostname >/dev/null 2>&1; then r=ok; else sleep 3; "
                           "if timeout 120 rados -p hxrbd put upd-$i /etc/hostname >/dev/null 2>&1; then r=retried; else r=FAIL; fi; fi\n"
-                          "  echo \"$i $r $(( $(date +%s) - s ))\" >> /root/ioloop.log; sleep 1\ndone\nEOF\n"
-                          "rm -f /root/ioloop.stop /root/ioloop.log; chmod 755 /root/ioloop.sh; (setsid nohup /root/ioloop.sh >/dev/null 2>&1 &)")
+                          "  echo \"$i $r $(( $(date +%s) - s )) $s\" >> /root/ioloop.log; sleep 1\ndone\nEOF\n"
+                          "rm -f /root/ioloop.stop /root/ioloop.pause /root/ioloop.paused /root/ioloop.log; chmod 755 /root/ioloop.sh; (setsid nohup /root/ioloop.sh >/dev/null 2>&1 &)")
             vmnode = ns[1]   # the VM was live-migrated to hx2
 
             def vm_fine(what):
@@ -518,7 +518,15 @@ def define(args):
             m.check("upgrade-status-says-packages-first", before.get("next_step") == "packages" and before.get("installed_major") == major, json.dumps(before)[:300])
             vm_fine("before-update")
             for n in ns:       # one node at a time: its packages, then its monitor and manager, before the next node is touched
-                upgrade(n, ["packages", "restart-mon", "restart-mgr"])
+                if n is ns[0]:
+                    # the writer is a rados command on hx1: it must not run while hx1's own ceph libraries are being
+                    # replaced (that tests the package manager, not the cluster); it runs through everything else
+                    ns[0].succeed("touch /root/ioloop.pause; for i in $(seq 1 150); do [ -e /root/ioloop.paused ] && exit 0; sleep 1; done; exit 1")
+                    upgrade(n, ["packages"])
+                    ns[0].succeed("rm -f /root/ioloop.pause")
+                    upgrade(n, ["restart-mon", "restart-mgr"])
+                else:
+                    upgrade(n, ["packages", "restart-mon", "restart-mgr"])
                 ns[0].wait_until(lambda: len(json.loads(ns[0].succeed("ceph quorum_status -f json --connect-timeout 5"))["quorum"]) == 3, 300, 5, "three monitors in quorum")
                 vm_fine(f"after-{n.name}-mon-mgr")
             # a restarted manager reports its new version only once it has registered again: give the status
@@ -548,7 +556,7 @@ def define(args):
             # the writer runs on hx1, whose own ceph client files are swapped by the package step: one put that
             # fails and then succeeds 3 s later is that swap, not the cluster. Two failures in a row is real.
             retried = sum(1 for l in lines if l[1] == "retried")
-            m.check("client-io-through-the-update", len(lines) > 30 and not bad and worst < 90, f"{len(lines)} writes, {len(bad)} failed, {retried} needed one retry, slowest {worst}s")
+            m.check("client-io-through-the-update", len(lines) > 30 and not bad and worst < 90, f"{len(lines)} writes, {len(bad)} failed, {retried} needed one retry, slowest {worst}s; slow or failed: {[l for l in lines if l[1] != 'ok' or int(l[2]) > 20][:6]}")
             vm_fine("after-update")
             inst = hx(ns[0], "GET", "/ceph/releases")["body"]
             m.check("installed-and-pinned-new-release", inst.get("installed_major") == update_to and inst.get("pinned") == update_to, json.dumps(inst)[:300])
