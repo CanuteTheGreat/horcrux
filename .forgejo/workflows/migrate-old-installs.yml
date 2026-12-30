@@ -68,7 +68,7 @@ jobs:
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
         run: |
           cat $OUT/*/result.json 2>/dev/null | head -c 8000 || true
           python3 - $OUT/*/result.json <<'PY' || true
@@ -86,10 +86,10 @@ jobs:
           PY
           exit 0
       - name: Job stall guard report
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
         with:
           name: migrate-${{ matrix.name }}
           retention-days: 7
