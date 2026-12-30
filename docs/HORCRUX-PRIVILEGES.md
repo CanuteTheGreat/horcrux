@@ -438,3 +438,12 @@ Provisioning accounts, changing passwords and creating groups require an adminis
 (.raw or .img) under one of these roots. It allocates a read-only loop device,
 mounts ext, XFS or FAT read-only with nosuid, nodev and noexec at
 `/run/horcrux-scan`, and only releases the device it allocated.
+
+### What stays under the API account
+
+`api/probes.rs` runs only fixed reads. The host link, address, port and VLAN
+queries use ip and bridge. The directory and ticket queries use net, klist,
+wbinfo, id, host, which and ldapsearch. These read public network state or
+use the caller's own directory and Kerberos identity. The enum fixes each
+argument layout, and the test enumerates every program. AD joins and leaves,
+kinit and kdestroy are excluded from this path.

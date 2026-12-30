@@ -669,7 +669,7 @@ struct InterfacesQuery {
 async fn list_interfaces(
     axum::extract::Query(q): axum::extract::Query<InterfacesQuery>,
 ) -> Json<Vec<HostInterface>> {
-    let links = ip_json(&["-j", "-d", "link", "show"]).await;
+    let links = ip_json(Probe::Links).await;
     let mut out = Vec::new();
     for l in links.as_array().cloned().unwrap_or_default() {
         let Some(name) = l["ifname"].as_str().map(String::from) else {
@@ -692,8 +692,10 @@ async fn list_interfaces(
     Json(out)
 }
 
-async fn ip_json(args: &[&str]) -> serde_json::Value {
-    match Command::new("ip").args(args).output().await {
+use super::probes::{Probe, unprivileged_probe};
+
+async fn ip_json(probe: Probe<'_>) -> serde_json::Value {
+    match unprivileged_probe(probe).await {
         Ok(o) if o.status.success() => serde_json::from_slice(&o.stdout).unwrap_or_default(),
         _ => serde_json::Value::Null,
     }
@@ -718,7 +720,7 @@ async fn run(program: &str, args: &[&str]) -> Result<(), String> {
 
 /// Global addresses of interface `dev` (`ip -j addr`).
 pub(crate) async fn addresses(dev: &str) -> Vec<String> {
-    ip_json(&["-j", "addr", "show", "dev", dev])
+    ip_json(Probe::Addresses(dev))
         .await
         .as_array()
         .and_then(|a| a.first())
@@ -832,10 +834,7 @@ pub fn wanted_vlans(b: &ManagedBridge, port: &str) -> BTreeSet<u16> {
 /// What the kernel has on `port` (`bridge -j vlan show dev`).
 async fn kernel_vlans(port: &str) -> BTreeSet<u16> {
     let mut set = BTreeSet::new();
-    if let Ok(o) = Command::new("bridge")
-        .args(["-j", "vlan", "show", "dev", port])
-        .output()
-        .await
+    if let Ok(o) = unprivileged_probe(Probe::Vlans(port)).await
     {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
             for e in v.as_array().into_iter().flatten() {
@@ -913,7 +912,7 @@ async fn list(State(state): State<Arc<AppState>>) -> Result<Json<Vec<BridgeInfo>
         .await?;
     let mut out = Vec::new();
     for b in super::vm_hw::host_bridges() {
-        let ports: Vec<String> = ip_json(&["-j", "link", "show", "master", &b.name])
+        let ports: Vec<String> = ip_json(Probe::Ports(&b.name))
             .await
             .as_array()
             .map(|a| {

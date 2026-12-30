@@ -1,0 +1,113 @@
+//! Fixed reads under the API account. No joins, password changes or service actions.
+#[derive(Clone, Copy)]
+pub(crate) enum Probe<'a> {
+    Links,
+    Addresses(&'a str),
+    Ports(&'a str),
+    Vlans(&'a str),
+    AdInfo,
+    AdTest,
+    Tickets,
+    Keytab(&'a str),
+    Users,
+    Groups,
+    Trust,
+    Ping,
+    Identity(&'a str),
+    Dns(&'a str),
+    SambaInstalled,
+    Ldap(&'a str),
+}
+
+impl<'a> Probe<'a> {
+    fn command(self) -> (&'static str, Vec<&'a str>) {
+        match self {
+            Self::Links => ("ip",vec!["-j","-d","link","show"]),
+            Self::Addresses(dev) => ("ip",vec!["-j","addr","show","dev",dev]),
+            Self::Ports(name) => ("ip",vec!["-j","link","show","master",name]),
+            Self::Vlans(port) => ("bridge",vec!["-j","vlan","show","dev",port]),
+            Self::AdInfo => ("net", vec!["ads", "info"]),
+            Self::AdTest => ("net", vec!["ads", "testjoin"]),
+            Self::Tickets => ("klist", vec![]),
+            Self::Keytab(path) => ("klist", vec!["-k", path]),
+            Self::Users => ("wbinfo", vec!["-u"]),
+            Self::Groups => ("wbinfo", vec!["-g"]),
+            Self::Trust => ("wbinfo", vec!["--check-secret"]),
+            Self::Ping => ("wbinfo", vec!["--ping-dc"]),
+            Self::Identity(user) => ("id", vec!["--", user]),
+            Self::Dns(name) => ("host", vec![name]),
+            Self::SambaInstalled => ("which", vec!["net"]),
+            Self::Ldap(uri) => (
+                "ldapsearch",
+                vec![
+                    "-x",
+                    "-o",
+                    "nettimeout=5",
+                    "-l",
+                    "5",
+                    "-H",
+                    uri,
+                    "-b",
+                    "",
+                    "-s",
+                    "base",
+                ],
+            ),
+        }
+    }
+}
+
+pub(crate) async fn unprivileged_probe(probe: Probe<'_>) -> std::io::Result<std::process::Output> {
+    if matches!(probe, Probe::Dns(name) if name.starts_with('-')) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid DNS name",
+        ));
+    }
+    let (program, args) = probe.command();
+    tokio::process::Command::new(program)
+        .args(args)
+        .kill_on_drop(true)
+        .output()
+        .await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Probe::*;
+    #[test]
+    fn exact_probe_programs() {
+        let programs = [
+            Links, Addresses("a"), Ports("b"), Vlans("c"), AdInfo,
+            AdTest,
+            Tickets,
+            Keytab("path"),
+            Users,
+            Groups,
+            Trust,
+            Ping,
+            Identity("user"),
+            Dns("name"),
+            SambaInstalled,
+            Ldap("uri"),
+        ]
+        .map(|probe| probe.command().0);
+        assert_eq!(
+            programs,
+            [
+                "ip","ip","ip","bridge","net",
+                "net",
+                "klist",
+                "klist",
+                "wbinfo",
+                "wbinfo",
+                "wbinfo",
+                "wbinfo",
+                "id",
+                "host",
+                "which",
+                "ldapsearch"
+            ]
+        );
+    }
+}

@@ -252,7 +252,7 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-helper/src/ops/backup.rs", "GUARDED: tar and the compressors (gzip, xz, zstd) piped by the helper, qemu-img convert; fixed layouts built from typed fields, written as `.partial` and renamed; same programs the archive code runs through helper_guard::limit_only(Archive) on the switch-off path"),
     ("crates/horcrux-helper/src/ops/ceph.rs", "STORAGE: rbd and ceph only (names after `--`), typed arguments; `rbd export | rbd import` is piped by the helper in fixed buffers, no shell"),
     ("crates/horcrux-isolate/src/lib.rs", "RUNTIME and QUERY: builds the launcher command of a sandboxed QEMU (the guest's configured memory applies); setpriv is run to check the account's access, short-lived"),
-    ("horcrux-api/src/api/firewall_objects.rs", "QUERY: nft"),
+    ("horcrux-api/src/api/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
     ("horcrux-api/src/api/guest_state/crypt.rs", "QUERY: findmnt, lsblk"),
     ("horcrux-api/src/api/guest_state/engine.rs", "RUNTIME: runtime CLI wrapper with a timeout"),
     ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),

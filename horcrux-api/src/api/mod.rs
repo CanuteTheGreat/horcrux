@@ -63,6 +63,8 @@ pub mod occlumency_domains;
 pub mod occlumency_policy;
 pub mod ovf;
 pub mod passthrough;
+#[allow(dead_code)]
+pub(crate) mod probes;
 pub mod prometheus_export;
 pub mod protection;
 pub mod proxmox_import;

@@ -1,6 +1,8 @@
 //! NAS HTTP handlers (USE=nas), moved out of app/mod.rs.
 
 use super::*;
+#[cfg(any(feature = "ldap-server", feature = "ad", feature = "kerberos"))]
+use crate::api::probes::{unprivileged_probe, Probe};
 use crate::nas::auth::{AuthManager, NasGroup, NasUser};
 use crate::nas::monitoring::{collect_metrics, get_nas_health};
 #[cfg(feature = "iscsi-target")]
@@ -1948,23 +1950,11 @@ pub async fn nas_test_ldap_connection(
             .map_err(ApiError::BadRequest)?;
         // ldapsearch's network timeout is infinite by default, so a
         // black-holed address held the HTTP request open forever.
-        use tokio::process::Command;
-        let mut cmd = Command::new("ldapsearch");
-        cmd.args([
-            "-x",
-            "-o",
-            "nettimeout=5",
-            "-l",
-            "5",
-            "-H",
-            &uri,
-            "-b",
-            "",
-            "-s",
-            "base",
-        ])
-        .kill_on_drop(true);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output()).await;
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            unprivileged_probe(Probe::Ldap(&uri)),
+        )
+        .await;
         match output {
             Ok(Ok(out)) if out.status.success() => Ok(Json(serde_json::json!({
                 "success": true, "uri": uri, "message": "Connection successful"
@@ -2080,12 +2070,11 @@ pub async fn nas_get_ad_status(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("net").args(["ads", "testjoin"]).output().await;
+        let output = unprivileged_probe(Probe::AdTest).await;
         match output {
             Ok(out) if out.status.success() => {
                 // Get domain info
-                let info_output = Command::new("net").args(["ads", "info"]).output().await;
+                let info_output = unprivileged_probe(Probe::AdInfo).await;
                 let domain = info_output
                     .ok()
                     .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
@@ -2215,8 +2204,7 @@ pub async fn nas_get_kerberos_status(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "kerberos")]
     {
-        use tokio::process::Command;
-        let output = Command::new("klist").output().await;
+        let output = unprivileged_probe(Probe::Tickets).await;
         let has_tickets = output.map(|o| o.status.success()).unwrap_or(false);
         Ok(Json(serde_json::json!({
             "enabled": true,
@@ -2309,8 +2297,7 @@ pub async fn nas_kerberos_klist(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "kerberos")]
     {
-        use tokio::process::Command;
-        let output = Command::new("klist").output().await;
+        let output = unprivileged_probe(Probe::Tickets).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2364,12 +2351,11 @@ pub async fn nas_list_kerberos_keytabs(
     crate::api::unavailable::tool("klist", "app-crypt/mit-krb5")?;
     #[cfg(feature = "kerberos")]
     {
-        use tokio::process::Command;
         let keytab = params
             .get("keytab")
             .cloned()
             .unwrap_or_else(|| "/etc/krb5.keytab".to_string());
-        let output = Command::new("klist").args(["-k", &keytab]).output().await;
+        let output = unprivileged_probe(Probe::Keytab(&keytab)).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2429,8 +2415,7 @@ pub async fn nas_list_ad_users(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("wbinfo").args(["-u"]).output().await;
+        let output = unprivileged_probe(Probe::Users).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2456,8 +2441,7 @@ pub async fn nas_list_ad_groups(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("wbinfo").args(["-g"]).output().await;
+        let output = unprivileged_probe(Probe::Groups).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2484,8 +2468,7 @@ pub async fn nas_get_user_ad_groups(
 ) -> Result<Json<Vec<serde_json::Value>>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("id").args([&username]).output().await;
+        let output = unprivileged_probe(Probe::Identity(&username)).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2518,11 +2501,7 @@ pub async fn nas_test_ad_trust(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("wbinfo")
-            .args(["--check-secret"])
-            .output()
-            .await;
+        let output = unprivileged_probe(Probe::Trust).await;
         match output {
             Ok(out) if out.status.success() => Ok(Json(serde_json::json!({"trust_valid": true}))),
             _ => Ok(Json(serde_json::json!({"trust_valid": false}))),
@@ -2541,8 +2520,7 @@ pub async fn nas_ping_ad_dc(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("wbinfo").args(["--ping-dc"]).output().await;
+        let output = unprivileged_probe(Probe::Ping).await;
         match output {
             Ok(out) if out.status.success() => {
                 let stdout = String::from_utf8_lossy(&out.stdout);
@@ -2572,14 +2550,13 @@ pub async fn nas_verify_ad_prereqs(
             .get("domain")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ApiError::BadRequest("Missing 'domain' field".to_string()))?;
-        use tokio::process::Command;
 
         // Check DNS resolution
-        let dns_check = Command::new("host").args([domain]).output().await;
+        let dns_check = unprivileged_probe(Probe::Dns(domain)).await;
         let dns_ok = dns_check.map(|o| o.status.success()).unwrap_or(false);
 
         // Check if required packages are installed
-        let samba_check = Command::new("which").args(["net"]).output().await;
+        let samba_check = unprivileged_probe(Probe::SambaInstalled).await;
         let samba_ok = samba_check.map(|o| o.status.success()).unwrap_or(false);
 
         Ok(Json(serde_json::json!({
