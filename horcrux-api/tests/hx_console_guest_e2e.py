@@ -473,6 +473,8 @@ def windows(browser):
                      "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"])
 
     def win_print():
+        # Budget 300 s, not 120: the script itself waits up to 90 s for the interactive task, and the Windows agent stalls up to ~60 s
+        # around a child exit (run 69453: empty stdout/stderr after exactly 120 s = the node's guest-exec timeout, not a printer error).
         # The guest agent runs as SYSTEM in session 0: Out-Printer (System.Drawing) rejects the
         # queue there (InvalidPrinterException, run 13041) although the spooler has it, so try the
         # GDI route (notepad /pt, which opens the queue by name) when it does, and say what the
@@ -496,7 +498,7 @@ def windows(browser):
                      "$t0 = Get-Date; while (((Get-ScheduledTask -TaskName hxprint).State -eq 'Running' -or -not (Test-Path $log)) -and ((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep -Seconds 1 }; "
                      "if (Test-Path $log) { $r = (Get-Content $log) -join ' '; $d += ' | ' + $r; $ok = $r -like '*out-printer ok*' } else { $d += ' | the print task wrote no result' }; "
                      "Unregister-ScheduledTask -TaskName hxprint -Confirm:$false -ErrorAction SilentlyContinue; "
-                     "Write-Output $d; if (-not $ok) { exit 1 }"], 120)
+                     "Write-Output $d; if (-not $ok) { exit 1 }"], 300)
     def win_print_diag():
         # One line per fact (CI logs keep the first line of a multi-line message): every recent
         # PrintService/Admin event with its time, the job and printer/port the spooler holds,
@@ -648,7 +650,8 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd, print_diag=
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
-                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1500:]!r})")
+                                        f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1500:]!r} timed_out={pr.get('timed_out')} "
+                                        f"after {pr.get('duration_ms')} ms)")
         job = wait_js(page, f"window.hxc.files.prints.length > {n0} ? window.hxc.files.prints[window.hxc.files.prints.length - 1] : null", 120, 1)
         if not job and print_diag:
             # Where did the job stop: spooler queue, port file, claimed copies, agent processes?
