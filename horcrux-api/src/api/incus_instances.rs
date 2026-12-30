@@ -148,14 +148,20 @@ async fn adopt(
             )))
         }
     };
-    crate::api::unavailable::tool(
-        if b == Backend::Incus { "incus" } else { "lxc" },
-        if b == Backend::Incus {
-            "app-containers/incus"
+    // The daemon is reached by its socket (HORCRUX_INCUS_SOCKET, INCUS_SOCKET, the default path), so what
+    // matters is that it answers, not that an `incus` command is on PATH.
+    if crate::console::lxd::Client::quick(b).instances().await.is_err() {
+        let (name, package) = if b == Backend::Incus {
+            ("Incus", "app-containers/incus")
         } else {
-            "app-containers/lxd"
-        },
-    )?;
+            ("LXD", "app-containers/lxd")
+        };
+        return Err(ApiError::NotAvailable {
+            reason: "container-daemon-unreachable",
+            message: format!("{name} is not installed or not running on this node, so there is no instance to adopt."),
+            hint: format!("Install {package} and start its service, then try again."),
+        });
+    }
     let vm = state.vm_manager.adopt_instance(b, &req.name).await?;
     Ok((StatusCode::CREATED, Json(vm)))
 }
