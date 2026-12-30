@@ -120,6 +120,11 @@ def define(args):
             packages.bring_up_to_date(m, n, timeout=900, only=("sys-apps/horcrux-netguard",))
             after = n.execute("portageq best_version / sys-apps/horcrux-netguard", 30)[1].strip()
             on = n.execute(n.init.is_enabled(n._unit("horcrux-netguard")), 30)[0] == 0
+            if not on or before == after:
+                # what the update saw: the log, the overlay's versions, what portage would do now, the binhost config
+                print("== update diagnostics\n" + n.execute(
+                    "(tail -25 /var/tmp/vmtest-update.log; ls /var/db/repos/horcrux/sys-apps/horcrux-netguard 2>&1; portageq repos_config / | grep -E '^\\[|location' ; "
+                    "emerge -pv --update --usepkgonly --getbinpkg sys-apps/horcrux-netguard 2>&1 | tail -15; cat /etc/portage/binrepos.conf/* 2>&1 | head -20) 2>&1", 120)[1][-3500:], flush=True)
             m.check("update-switches-the-guard-on", on, f"{before} -> {after}, {n.init.name}: " + ("enabled" if on else "NOT enabled after the package update"))
             reboot_node()          # an enabled guard starts at the next boot: the link must hold across it
 
