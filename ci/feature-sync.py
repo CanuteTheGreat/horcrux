@@ -10,6 +10,8 @@ import subprocess
 import sys
 
 API = Path("horcrux-api/src")
+# the handler modules live in their own crate since the compile-peak split (docs/design/api-crate-split.md)
+API_DIRS = [API, Path("crates/horcrux-api-handlers/src")]
 UI = Path("horcrux-api/horcrux-ui/src")
 CLI = Path("horcrux-cli/src/commands")
 OUT = Path("docs/features")
@@ -51,7 +53,7 @@ def drop_test_items(code):
 def test_only_modules():
     """Modules a parent declares as `#[cfg(test)] mod name;`: the whole file is test code."""
     names = set()
-    for file in API.rglob("*.rs"):
+    for file in [f for d in API_DIRS for f in d.rglob("*.rs")]:
         names.update(
             re.findall(
                 r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;",
@@ -85,7 +87,7 @@ def source(file):
 
 def routes():
     found = set()
-    files = list(API.rglob("*.rs")) + [Path("crates/horcrux-core/src/features.rs")]
+    files = [f for d in API_DIRS for f in d.rglob("*.rs")] + [Path("crates/horcrux-core/src/features.rs")]
     for file in files:
         code = source(file)
         constants = dict(re.findall(r'const (\w+): &str = "(/[^"]+)";', code))

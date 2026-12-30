@@ -32,7 +32,7 @@ FAMILIES = [
     ("vm", ["crates/horcrux-vm/"]),
     ("network", ["crates/horcrux-sdn/", "crates/horcrux-netvm/"]),
     ("storage", ["crates/horcrux-storage/", "crates/horcrux-backup/"]),
-    ("services", ["horcrux-api/src/", "crates/horcrux-core/", "crates/horcrux-auth/", "crates/horcrux-monitoring/",
+    ("services", ["horcrux-api/src/", "crates/horcrux-api-handlers/", "crates/horcrux-core/", "crates/horcrux-auth/", "crates/horcrux-monitoring/",
                   "crates/horcrux-cluster/", "crates/horcrux-policy/", "crates/horcrux-convert/", "crates/horcrux-relay/"]),
     ("containers_nas", ["crates/horcrux-container/", "crates/horcrux-nas/", "crates/horcrux-k8s/"]),
 ]
