@@ -1282,6 +1282,8 @@ service_names!(ServiceVerb,
 );
 service_names!(ClusterVerb, Quorum => "quorum", Version => "version");
 service_names!(IpmiVerb, Sensors => "sensors");
+service_names!(FenceAgent, Ipmi => "ipmi", Snmp => "snmp", Libvirt => "libvirt");
+service_names!(FenceVerb, Off => "off", SoftOff => "soft_off", On => "on", Reboot => "reboot", Status => "status");
 service_names!(PowerAction, Reboot => "reboot");
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
@@ -1290,6 +1292,22 @@ service_names!(PowerAction, Reboot => "reboot");
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Ping {},
+    ScanMount {
+        image: AbsPath,
+        ro: bool,
+    },
+    ScanUnmount {},
+    FenceAction {
+        agent: FenceAgent,
+        target: String,
+        verb: FenceVerb,
+        dry_run: bool,
+    },
+    SysGroupMember {
+        group: String,
+        user: String,
+        add: bool,
+    },
     ClusterQuery {
         verb: ClusterVerb,
     },
@@ -1951,6 +1969,10 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Ping {} => "ping",
+            Op::ScanMount { .. } => "scan_mount",
+            Op::ScanUnmount {} => "scan_unmount",
+            Op::FenceAction { .. } => "fence_action",
+            Op::SysGroupMember { .. } => "sys_group_member",
             Op::ClusterQuery { .. } => "cluster_query",
             Op::KernelLog { .. } => "kernel_log",
             Op::IpmiQuery { .. } => "ipmi_query",
@@ -2178,6 +2200,10 @@ impl Op {
     pub fn vm(&self) -> Option<&VmId> {
         match self {
             Op::Ping {}
+            | Op::ScanMount { .. }
+            | Op::ScanUnmount {}
+            | Op::FenceAction { .. }
+            | Op::SysGroupMember { .. }
             | Op::ClusterQuery { .. }
             | Op::KernelLog { .. }
             | Op::IpmiQuery { .. }

@@ -375,6 +375,44 @@ impl FencingManager {
 
     /// Execute a fencing operation
     async fn execute_fence(&self, device: &FencingDevice, action: FencingAction) -> FencingResult {
+        use horcrux_helper::{
+            client,
+            proto::{FenceAgent, FenceVerb, Op},
+        };
+        if client::is_remote() {
+            let agent = match device.agent_type {
+                FencingAgentType::Ipmi | FencingAgentType::Ilo | FencingAgentType::Drac => {
+                    Some(FenceAgent::Ipmi)
+                }
+                FencingAgentType::SnmpPdu => Some(FenceAgent::Snmp),
+                FencingAgentType::Libvirt => Some(FenceAgent::Libvirt),
+                _ => None,
+            };
+            if let Some(agent) = agent {
+                let verb = match action {
+                    FencingAction::Off => FenceVerb::Off,
+                    FencingAction::SoftOff => FenceVerb::SoftOff,
+                    FencingAction::On => FenceVerb::On,
+                    FencingAction::Reboot => FenceVerb::Reboot,
+                    FencingAction::Status => FenceVerb::Status,
+                };
+                let target = device.node.clone();
+                return match tokio::task::spawn_blocking(move || {
+                    client::backend().call(Op::FenceAction {
+                        agent,
+                        target,
+                        verb,
+                        dry_run: false,
+                    })
+                })
+                .await
+                {
+                    Ok(Ok(_)) => FencingResult::Success,
+                    Ok(Err(e)) => FencingResult::Failed(e.to_string()),
+                    Err(e) => FencingResult::Failed(e.to_string()),
+                };
+            }
+        }
         match device.agent_type {
             FencingAgentType::Ipmi => self.fence_ipmi(device, &action).await,
             // HP iLO and Dell DRAC/iDRAC both expose a standard IPMI 2.0
@@ -435,7 +473,7 @@ impl FencingManager {
             cmd.arg("-U").arg(user);
         }
         if let Some(ref pass) = device.password {
-            cmd.arg("-P").arg(pass);
+            cmd.arg("-E").env("IPMI_PASSWORD", pass);
         }
 
         cmd.args(action_cmd.split_whitespace());

@@ -120,6 +120,19 @@ fn host_tool(name: &str) -> std::path::PathBuf {
 }
 
 fn run_tool(name: &str, args: &[&str], stdin: Option<&str>) -> Result<(), String> {
+    if horcrux_helper::client::is_remote() {
+        if let ("gpasswd", [flag @ ("-a" | "-d"), user, group]) = (name, args) {
+            return horcrux_helper::client::backend()
+                .call(horcrux_helper::proto::Op::SysGroupMember {
+                    group: (*group).into(),
+                    user: (*user).into(),
+                    add: *flag == "-a",
+                })
+                .map(|_| ())
+                .map_err(|e| e.to_string());
+        }
+        return Err("host account provisioning requires a host administrator".into());
+    }
     use std::io::Write;
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(host_tool(name));
@@ -276,23 +289,9 @@ pub fn ensure_admin_host_groups(
         if Group::from_name(g).ok().flatten().is_none() {
             continue;
         }
-        match std::process::Command::new("gpasswd")
-            .args(["-a", username, g])
-            .output()
-        {
-            Ok(o) if o.status.success() => added.push(g.to_string()),
-            Ok(o) => tracing::warn!(
-                "could not add administrator {} to group {}: {}",
-                username,
-                g,
-                String::from_utf8_lossy(&o.stderr).trim()
-            ),
-            Err(e) => tracing::warn!(
-                "gpasswd unavailable ({}): {} not added to {}",
-                e,
-                username,
-                g
-            ),
+        match run_tool("gpasswd", &["-a", username, g], None) {
+            Ok(()) => added.push(g.to_string()),
+            Err(e) => tracing::warn!("could not add administrator {username} to group {g}: {e}"),
         }
     }
     added

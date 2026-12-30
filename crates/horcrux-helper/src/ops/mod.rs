@@ -4,6 +4,7 @@
 pub mod backup;
 pub mod btrfs;
 pub mod ceph;
+pub mod fence;
 pub mod image;
 pub mod iscsi;
 pub mod lvm;
@@ -12,6 +13,7 @@ pub mod net;
 pub mod ovs;
 pub mod own;
 pub mod san;
+pub mod scan;
 pub mod services;
 pub mod tap;
 pub mod vm;
@@ -52,6 +54,7 @@ impl OpError {
 pub type OpResult = Result<serde_json::Value, OpError>;
 
 pub struct Ctx {
+    scan: Mutex<Option<String>>,
     pub policy: Policy,
     /// Check requests against the policy (daemon). Off in the in-process mode of a root API.
     pub enforce: bool,
@@ -66,6 +69,7 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(policy: Policy) -> Ctx {
         Ctx {
+            scan: Mutex::new(None),
             policy,
             enforce: true,
             net: tap::TapEnv::system(),
@@ -101,6 +105,15 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
         Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
         Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),
+        Op::FenceAction {
+            agent,
+            target,
+            verb,
+            dry_run,
+        } => fence::run(ctx, *agent, target, *verb, *dry_run),
+        Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
+        Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
+        Op::ScanUnmount {} => scan::unmount(ctx),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,

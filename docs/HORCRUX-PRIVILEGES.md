@@ -420,3 +420,21 @@ The helper accepts only quorum and version for `cluster_query` and local sensors
 returned, with the newest complete records kept within the reply budget.
 Storage metrics use policy-checked pool and volume group capacity queries.
 Directory capacity, architecture and syslog use local system calls.
+
+### Fencing and role changes
+
+The helper reads a root-owned, mode 0600 `/etc/horcrux/helper/fence.toml`.
+A table such as `[lab]` with `agent = "libvirt"` and `address = "lab-vm"`
+maps a cluster node to a domain on the local system socket. The dry run checks
+the same mapping and credentials without executing a tool. IPMI uses the
+inventory's `user` and a password file at `/etc/horcrux/helper/lab/password`.
+SNMP uses `oid`, an optional integer `reboot_value`, and the community in
+`/etc/horcrux/helper/lab/snmp.conf`. Credential files must be private to root.
+The API cannot supply a connection URI, address, OID, password or command.
+
+`sys_group_member` only adds or removes a non-root user in a `horcrux-*` group.
+Provisioning accounts, changing passwords and creating groups require an administrator.
+`scan_roots` defaults to empty. The helper accepts a closed regular raw image
+(.raw or .img) under one of these roots. It allocates a read-only loop device,
+mounts ext, XFS or FAT read-only with nosuid, nodev and noexec at
+`/run/horcrux-scan`, and only releases the device it allocated.

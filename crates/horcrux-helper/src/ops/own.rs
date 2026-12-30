@@ -153,11 +153,22 @@ pub(super) fn run_capture(
     secs: u32,
     firewall: bool,
 ) -> Result<Raw, OpError> {
+    run_capture_env(tool, args, secs, firewall, &[])
+}
+
+pub(super) fn run_capture_env(
+    tool: &[String],
+    args: &[&str],
+    secs: u32,
+    firewall: bool,
+    env: &[(&str, &str)],
+) -> Result<Raw, OpError> {
     use std::io::Read;
     let mut child = Command::new(&tool[0])
         .args(&tool[1..])
         .args(args)
         .env_clear()
+        .envs(env.iter().copied())
         .env("PATH", tool_path())
         .env("LC_ALL", "C")
         .stdin(Stdio::null())

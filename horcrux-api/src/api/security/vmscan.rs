@@ -286,6 +286,27 @@ pub fn is_mountable(fstype: &str) -> bool {
 
 /// Mount a stopped VM's disk read-only and return the mount guard.
 async fn scan_mount(disk: &Path, secs: u64) -> Result<Prepared, String> {
+    use horcrux_helper::{
+        client,
+        proto::{AbsPath, Op},
+    };
+    if client::is_remote() {
+        let image =
+            AbsPath::new(disk.to_str().ok_or("non-UTF8 scan path")?).map_err(|e| e.to_string())?;
+        return tokio::task::spawn_blocking(move || {
+            let reply = client::backend()
+                .call(Op::ScanMount { image, ro: true })
+                .map_err(|e| e.to_string())?;
+            let mountpoint =
+                PathBuf::from(reply["mountpoint"].as_str().ok_or("missing scan mount")?);
+            Ok(Prepared::Dir(Mount {
+                mountpoint,
+                _nbd: None,
+            }))
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+    }
     // nbd and mounting need root; refuse clearly otherwise.
     if !is_root() {
         return Err("stopped-VM disk scanning needs root on the node".into());
@@ -331,7 +352,7 @@ async fn mount_and_probe(disk: &Path) -> Result<Prepared, String> {
             if looks_like_root(&mp) {
                 let m = Mount {
                     mountpoint: mp,
-                    _nbd: guard,
+                    _nbd: Some(guard),
                 };
                 return Ok(Prepared::Dir(m));
             }
@@ -343,7 +364,7 @@ async fn mount_and_probe(disk: &Path) -> Result<Prepared, String> {
         if mount_ro(&p.path, &p.fstype, &mp).await.is_ok() {
             let m = Mount {
                 mountpoint: mp,
-                _nbd: guard,
+                _nbd: Some(guard),
             };
             return Ok(Prepared::Dir(m));
         }
@@ -503,11 +524,16 @@ impl Drop for NbdGuard {
 /// Unmounts and removes the mount dir on drop (the nbd guard disconnects after).
 pub struct Mount {
     pub mountpoint: PathBuf,
-    _nbd: NbdGuard,
+    _nbd: Option<NbdGuard>,
 }
 
 impl Drop for Mount {
     fn drop(&mut self) {
+        if self._nbd.is_none() {
+            let _ =
+                horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ScanUnmount {});
+            return;
+        }
         let _ = std::process::Command::new("umount")
             .arg(&self.mountpoint)
             .status();

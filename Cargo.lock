@@ -3201,6 +3201,7 @@ dependencies = [
  "hmac 0.12.1",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-helper",
  "hostname",
  "hyper",
  "hyper-util",

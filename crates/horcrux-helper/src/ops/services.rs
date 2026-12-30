@@ -130,3 +130,25 @@ mod tests {
         assert!(serde_json::to_string(&out).unwrap().len() <= super::own::MAX_OUT);
     }
 }
+
+pub fn membership(ctx: &Ctx, group: &str, user: &str, add: bool) -> OpResult {
+    let valid = |s: &str| {
+        s.len() <= 32
+            && s.starts_with(|c: char| c.is_ascii_lowercase() || c == '_')
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+    };
+    if !valid(group)
+        || !group.starts_with("horcrux-")
+        || group == "horcrux-"
+        || !valid(user)
+        || user == "root"
+    {
+        return Err(OpError::refused("invalid Horcrux role group or user"));
+    }
+    own::run(
+        &own::san_tool(ctx, "gpasswd"),
+        &[if add { "-a" } else { "-d" }, user, group],
+    )?;
+    Ok(serde_json::json!({}))
+}

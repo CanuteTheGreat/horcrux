@@ -9,6 +9,14 @@ fn service_policy_precedes_every_tool() {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("log");
     for name in [
+        "mount",
+        "umount",
+        "losetup",
+        "lsblk",
+        "gpasswd",
+        "virsh",
+        "snmpget",
+        "snmpset",
         "systemctl",
         "rc-service",
         "reboot",
@@ -26,6 +34,13 @@ fn service_policy_precedes_every_tool() {
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     let mut ctx = Ctx::new(Policy::builtin());
+    ctx.policy.scan_roots = vec![dir.path().join("images")];
+    ctx.store.root = dir.path().to_owned();
+    let root = dir.path().join("etc/horcrux/helper");
+    std::fs::create_dir_all(&root).unwrap();
+    let inventory = root.join("fence.toml");
+    std::fs::write(&inventory, "[lab]\nagent='libvirt'\naddress='lab-vm'\n").unwrap();
+    std::fs::set_permissions(&inventory, std::fs::Permissions::from_mode(0o600)).unwrap();
     ctx.store.san_tool_dir = Some(dir.path().to_owned());
     assert!(ctx.policy.services.is_empty());
     assert!(!ctx.policy.allow_reboot);
@@ -78,6 +93,27 @@ fn service_policy_precedes_every_tool() {
             Code::Refused
         );
     }
+    for group in ["root", "wheel", "sudo", "docker", "horcrux-", "horcrux-a/b"] {
+        assert_eq!(
+            run(json!({"op":"sys_group_member","group":group,"user":"alice","add":true})).code,
+            Code::Refused
+        );
+    }
+    for (agent, target) in [("libvirt", "outside"), ("ipmi", "lab"), ("snmp", "../lab")] {
+        assert_eq!(run(json!({"op":"fence_action","agent":agent,"target":target,"verb":"off","dry_run":false})).code, Code::Refused);
+    }
+    assert_eq!(run(json!({"op":"fence_action","agent":"libvirt","target":"lab","verb":"off","dry_run":true})).code, Code::Ok);
+    for (image, ro) in [
+        ("/etc/shadow", true),
+        ("/tmp/other.raw", true),
+        ("/tmp/other.raw", false),
+    ] {
+        assert_eq!(
+            run(json!({"op":"scan_mount","image":image,"ro":ro})).code,
+            Code::Refused
+        );
+    }
+    assert_eq!(run(json!({"op":"scan_unmount"})).code, Code::Refused);
     assert!(!log.exists());
     assert_eq!(
         run(json!({"op":"service_control","unit":"corosync","verb":"restart"})).code,
