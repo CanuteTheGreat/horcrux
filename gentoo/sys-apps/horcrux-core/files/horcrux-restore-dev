@@ -35,8 +35,10 @@ rebooted, and the tool never fails the caller (exit 0) unless --strict.
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 PLAN_TRIES = 3
@@ -416,6 +418,35 @@ def safe_binary_merge(atoms, say, root="/", runner=None, index=None, provided=No
     return merged, skipped
 
 
+def headers_only(atoms, say, root="/", runner=None):
+    """Development files (/usr/include) of binaries that must NOT be merged (their program would lose libselinux.so.1 and the like): the binary
+    is merged into a scratch ROOT, nothing of it is registered here, and only its headers are copied. A source build that comes later in the
+    update (zfs needs util-linux's uuid/uuid.h) then finds them. Returns the atoms whose headers were copied."""
+    runner = runner or subprocess.run
+    skip = ("sys-libs/glibc", "sys-kernel/", "virtual/")      # a header set that must match the installed library / kernel exactly
+    done = []
+    for a in atoms:
+        if a.startswith(skip):
+            continue
+        tmp = tempfile.mkdtemp(prefix="hx-hdr-")
+        try:
+            p = runner(["emerge", "--root=" + tmp, "--oneshot", "--nodeps", "--usepkgonly", "--getbinpkg", "--root-deps=rdeps", "--color=n", "--nospinner",
+                        "--quiet-build=y", a], capture_output=True, text=True)
+            inc = os.path.join(tmp, "usr/include")
+            if getattr(p, "returncode", 1) != 0 or not os.path.isdir(inc):
+                say(f"headers of {a}: not available from its binary")
+                continue
+            shutil.copytree(inc, os.path.join(root, "usr/include"), dirs_exist_ok=True)
+            done.append(a)
+        except Exception as e:
+            say(f"headers of {a}: {e}")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    if done:
+        say(f"headers only (the binary would break a program): {' '.join(done)}")
+    return done
+
+
 def broken_consumers(root):
     """{cat/pkg: cat/pkg-ver} of installed packages that need a shared library no installed package provides (see missing_libs)"""
     out = {}
@@ -619,6 +650,7 @@ def _main(a, say):
             merged, skipped = safe_binary_merge(atoms, say, a.root)
             if skipped:
                 say(f"{len(skipped)} left slimmed because their binary would break a program: " + " ".join(skipped))
+                headers_only(skipped, say, a.root)
                 rc = rc or 1
             late = sorted(set(broken_consumers(a.root)) - broken_before)
             if late:     # not expected any more; a gap is closed right here, before any long source build below

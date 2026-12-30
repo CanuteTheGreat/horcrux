@@ -327,6 +327,27 @@ class T(unittest.TestCase):
             self.assertEqual(len([c for c in cmds if "--pretend" not in c]), 1)
             self.assertEqual(len([x for x in said if "libselinux.so.1" in x]), 2, said)
 
+    def test_headers_only_copies_the_headers_of_a_binary_that_cannot_be_merged(self):
+        # run 21098 (current-gnome-openrc-zfs): util-linux's binary needs libselinux.so.1, so it stays slimmed, and the zfs source build then
+        # fails in configure on the missing uuid/uuid.h
+        m = load()
+        with tempfile.TemporaryDirectory() as r:
+            cmds, said = [], []
+
+            def run(cmd, **kw):
+                cmds.append(cmd)
+                root = [x.split("=", 1)[1] for x in cmd if x.startswith("--root=")][0]
+                if "util-linux" in cmd[-1]:
+                    os.makedirs(os.path.join(root, "usr/include/uuid"))
+                    open(os.path.join(root, "usr/include/uuid/uuid.h"), "w").write("x")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            done = m.headers_only(["sys-apps/util-linux:0", "sys-libs/glibc:2.2", "app-arch/tar:0"], said.append, r, runner=run)
+            self.assertEqual(done, ["sys-apps/util-linux:0"])                        # glibc is never touched; tar has no headers to give
+            self.assertTrue(os.path.isfile(os.path.join(r, "usr/include/uuid/uuid.h")))
+            self.assertEqual(len(cmds), 2)
+            self.assertTrue(all("--nodeps" in c and "--usepkgonly" in c for c in cmds))
+            self.assertTrue(any("tar" in x and "not available" in x for x in said), said)
+
     def test_marker_is_written_while_working_and_removed_after(self):
         m = load()
         with tempfile.TemporaryDirectory() as r:
