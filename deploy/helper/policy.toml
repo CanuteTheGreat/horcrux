@@ -6,6 +6,7 @@
 api_user = "horcrux"
 # services = []  # e.g. ["corosync", "pacemaker"]
 # allow_reboot = false
+# directory_domains = []  # realms this host may join with `net ads join`, e.g. ["corp.example.com"]; empty = no join, no leave
 #
 # Defaults, listed so a node owner can see what the helper allows (uncomment and edit to change):
 # socket       = "/run/horcrux-helper/helper.sock"

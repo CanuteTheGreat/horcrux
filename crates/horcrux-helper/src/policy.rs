@@ -38,6 +38,9 @@ pub struct PolicyFile {
     /// May the helper start S.M.A.R.T. self-tests and switch S.M.A.R.T. on or off? Reading is always allowed.
     #[serde(default = "d_true")]
     pub smart_control: bool,
+    /// Directory domains (realms, DNS names, compared without case) this host may join with `net ads join`. Empty = no join, no leave.
+    #[serde(default)]
+    pub directory_domains: Vec<String>,
     /// The account horcrux-api runs as. Only this account (and root) may talk to the helper; the socket belongs to its group.
     pub api_user: String,
     #[serde(default = "d_socket")]
@@ -261,6 +264,7 @@ pub struct Policy {
     pub integrity_dir: PathBuf,
     pub allow_role_migrate: bool,
     pub smart_control: bool,
+    pub directory_domains: Vec<String>,
     pub socket: PathBuf,
     pub sidecar_dir: PathBuf,
     pub run_dir: PathBuf,
@@ -445,6 +449,7 @@ impl Policy {
             integrity_dir: f.integrity_dir,
             allow_role_migrate: f.allow_role_migrate,
             smart_control: f.smart_control,
+            directory_domains: f.directory_domains,
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
             backup_roots: f.backup_roots,

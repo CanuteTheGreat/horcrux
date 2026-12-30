@@ -1985,6 +1985,23 @@ pub async fn nas_test_ldap_connection(
         ))
     }
 }
+/// One directory operation through the helper backend (in-process with the switch off, the daemon with it on).
+#[cfg(feature = "ad")]
+async fn directory_call(
+    op: horcrux_helper::proto::Op,
+    what: &str,
+) -> Result<serde_json::Value, ApiError> {
+    use horcrux_helper::proto::Code;
+    match tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op)).await {
+        Ok(Ok(v)) => Ok(v),
+        Ok(Err(e)) if e.code == Code::Refused => Err(ApiError::BadRequest(e.message)),
+        Ok(Err(e)) => Err(ApiError::Internal(format!(
+            "Failed to {what} domain: {}",
+            e.message
+        ))),
+        Err(e) => Err(ApiError::Internal(format!("Failed to {what} domain: {e}"))),
+    }
+}
 pub async fn nas_join_active_directory(
     State(_state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
@@ -1999,31 +2016,26 @@ pub async fn nas_join_active_directory(
             .get("admin_user")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ApiError::BadRequest("Missing 'admin_user' field".to_string()))?;
-        let _password = body
+        let password = body
             .get("password")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ApiError::BadRequest("Missing 'password' field".to_string()))?;
-        // AD join via net ads join
-        use tokio::process::Command;
-        let output = Command::new("net")
-            .args(["ads", "join", "-U", admin_user, domain])
-            .output()
-            .await;
-        match output {
-            Ok(out) if out.status.success() => {
-                Ok(Json(serde_json::json!({"success": true, "domain": domain})))
-            }
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                Err(ApiError::Internal(format!(
-                    "Failed to join domain: {}",
-                    stderr
-                )))
-            }
-            Err(e) => Err(ApiError::Internal(format!(
-                "Failed to run net command: {}",
-                e
-            ))),
+        // AD join: a typed helper operation (`net ads join`, the password on its standard input)
+        use horcrux_helper::proto::{DirectoryDomain, DirectoryPassword, DirectoryUser, Op};
+        let bad = |e: horcrux_helper::proto::ProtoError| ApiError::BadRequest(e.to_string());
+        let op = Op::DirectoryJoin {
+            domain: DirectoryDomain::new(domain).map_err(bad)?,
+            admin_user: DirectoryUser::new(admin_user).map_err(bad)?,
+            password: DirectoryPassword::new(password).map_err(bad)?,
+        };
+        let out = directory_call(op, "join").await?;
+        if out["ok"] == true {
+            Ok(Json(serde_json::json!({"success": true, "domain": domain})))
+        } else {
+            Err(ApiError::Internal(format!(
+                "Failed to join domain: {}",
+                out["stderr"].as_str().unwrap_or_default()
+            )))
         }
     }
     #[cfg(not(feature = "ad"))]
@@ -2041,21 +2053,14 @@ pub async fn nas_leave_active_directory(
     crate::api::unavailable::tool("net", "net-fs/samba")?;
     #[cfg(feature = "ad")]
     {
-        use tokio::process::Command;
-        let output = Command::new("net").args(["ads", "leave"]).output().await;
-        match output {
-            Ok(out) if out.status.success() => Ok(()),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                Err(ApiError::Internal(format!(
-                    "Failed to leave domain: {}",
-                    stderr
-                )))
-            }
-            Err(e) => Err(ApiError::Internal(format!(
-                "Failed to run net command: {}",
-                e
-            ))),
+        let out = directory_call(horcrux_helper::proto::Op::DirectoryLeave {}, "leave").await?;
+        if out["ok"] == true {
+            Ok(())
+        } else {
+            Err(ApiError::Internal(format!(
+                "Failed to leave domain: {}",
+                out["stderr"].as_str().unwrap_or_default()
+            )))
         }
     }
     #[cfg(not(feature = "ad"))]

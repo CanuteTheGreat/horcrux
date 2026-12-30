@@ -4,6 +4,7 @@
 pub mod backup;
 pub mod btrfs;
 pub mod ceph;
+pub mod directory;
 pub mod dnsmasq;
 pub mod fence;
 pub mod image;
@@ -105,6 +106,12 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
     let r = match &req.call {
         Op::ServiceControl { unit, verb } => services::control(ctx, *unit, *verb),
         Op::HostPower { action } => services::power(ctx, *action),
+        Op::DirectoryJoin {
+            domain,
+            admin_user,
+            password,
+        } => directory::join(ctx, domain, admin_user, password),
+        Op::DirectoryLeave {} => directory::leave(ctx),
         Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
         Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
         Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),

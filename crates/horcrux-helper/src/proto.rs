@@ -204,7 +204,9 @@ macro_rules! checked_string {
     };
 }
 
+pub mod directory_types;
 pub mod san_types;
+pub use directory_types::*;
 pub use san_types::*;
 
 checked_string!(
@@ -1454,6 +1456,14 @@ pub enum Op {
         verb: UpdateEngineVerb,
         setting: Option<UpdateSetting>,
     },
+    /// `net ads join -U user domain` with the password on standard input. The domain must be in the policy's `directory_domains`.
+    DirectoryJoin {
+        domain: DirectoryDomain,
+        admin_user: DirectoryUser,
+        password: DirectoryPassword,
+    },
+    /// `net ads leave`, only while the host is joined (`net ads testjoin`).
+    DirectoryLeave {},
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
     /// policy's QEMU binaries; `args` is the final command line, checked token by token.
@@ -2130,6 +2140,8 @@ impl Op {
             Op::RoleMigrate { .. } => "role_migrate",
             Op::DiskSmart { .. } => "disk_smart",
             Op::UpdateEngine { .. } => "update_engine",
+            Op::DirectoryJoin { .. } => "directory_join",
+            Op::DirectoryLeave {} => "directory_leave",
             Op::VmLaunch { .. } => "vm_launch",
             Op::VmStop { .. } => "vm_stop",
             Op::VmRelease { .. } => "vm_release",
@@ -2327,6 +2339,7 @@ impl Op {
                 ..
             } => Some(format!("rbd:{}/{}", pool.as_str(), image.as_str())),
             Op::RbdUnmap { device } => Some(format!("rbd:{}", device.as_str())),
+            Op::DirectoryJoin { .. } | Op::DirectoryLeave {} => Some("directory".to_string()),
             Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
             | Op::OvsPortAdd { .. }
@@ -2383,6 +2396,8 @@ impl Op {
             | Op::RoleMigrate { .. }
             | Op::DiskSmart { .. }
             | Op::UpdateEngine { .. }
+            | Op::DirectoryJoin { .. }
+            | Op::DirectoryLeave {}
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }

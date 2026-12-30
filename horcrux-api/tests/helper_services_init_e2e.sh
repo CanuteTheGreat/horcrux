@@ -118,7 +118,29 @@ sec_off() {
     rm -f /etc/audit/rules.d/50-horcrux.rules
 }
 sec_tools
+install -d /usr/local/bin
+cat > /usr/local/bin/net <<'NET'
+#!/bin/sh
+echo "$*" >> /run/net.log
+case "$1 $2" in
+"ads join") cat >> /run/net.stdin; touch /run/net.joined ;;
+"ads testjoin") test -f /run/net.joined ;;
+"ads leave") rm -f /run/net.joined ;;
+*) exit 2 ;;
+esac
+NET
+chmod 755 /usr/local/bin/net
+remote_dir() {
+    runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/directory_lab "$@"
+}
+dir_checks() { # the password went to net's stdin only; join, testjoin, leave per successful run
+    test "$(wc -l < /run/net.log)" = "$1"
+    ! grep -q 'Lab-Secret' /run/net.log
+    grep -q 'Lab-Secret-7' /run/net.stdin
+    test ! -e /run/net.joined
+}
 for install in new upgrade; do
+    : > /run/net.log; : > /run/net.stdin; rm -f /run/net.joined
     echo "$mode $install"
     : > /run/starts
     : > /run/fence-log
@@ -126,6 +148,8 @@ for install in new upgrade; do
         echo 'api_user = "horcrux"' > "$conf/policy.toml"
         helper start
         remote deny
+        remote_dir deny
+        test ! -s /run/net.log
         helper stop
         rm -f /run/horcrux-helper/helper.sock
         test ! -s /run/starts
@@ -134,8 +158,11 @@ for install in new upgrade; do
     fi
     HORCRUX_HELPER=off /usr/bin/service_lab
     test "$(wc -l < /run/fence-log)" = 3
+    HORCRUX_HELPER=off /usr/bin/directory_lab
+    dir_checks 3
     echo 'services = ["corosync"]' >> "$conf/policy.toml"
     echo 'interface_addresses = ["hxbr0 192.0.2.1/24"]' >> "$conf/policy.toml"
+    echo 'directory_domains = ["corp.example.com"]' >> "$conf/policy.toml"
     helper start
     remote
     net_checks
@@ -155,6 +182,13 @@ for install in new upgrade; do
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab
     sec_off
+    remote_dir
+    dir_checks 6
+    helper stop
+    rm -f /run/horcrux-helper/helper.sock
+    HORCRUX_HELPER=off /usr/bin/service_lab
+    HORCRUX_HELPER=off /usr/bin/directory_lab
+    dir_checks 9
     test "$(wc -l < /run/starts)" = 3
     test "$(wc -l < /run/fence-log)" = 9
 done

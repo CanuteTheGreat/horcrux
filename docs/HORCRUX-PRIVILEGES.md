@@ -238,6 +238,7 @@ VM family (53 of 82 left; 29 converted: clone, resize, firmware vars, sidecar zv
 - vm/vhost_guard.rs:149 check_and_note: vhost binary `--version` probe — stays, unprivileged probe.
 - domain/backend.rs:27 run: virsh-style CLI — stays for now: the libvirt client talks to the libvirt socket as the API user (socket permission, not root). Revisit if the libvirt backend is ever used with `qemu:///system` needing root.
 - vm/replication.rs:757 zfs_dataset_of_path: findmnt — stays, read-only mount table lookup, world-readable.
+- app/nas_handlers.rs `nas_kerberos_kinit`, `nas_kerberos_kdestroy`: kinit/kdestroy — stay, they act on the API user's OWN Kerberos credential cache; `kinit -k -t KEYTAB` runs as the API user, so it cannot read a root-only keytab whatever path the request names.
 
 #### Admin hook script (stays)
 - vm/advanced.rs:336 rust_virtiofsd: the admin-configured script — stays. The administrator's own program; running it as root would hand root to whatever the admin (or a config edit) names. It must keep running as the API user.
@@ -525,14 +526,44 @@ end of both streams. The unit keeps `KillMode=process`, so the rollback guard th
 outlive a restart of the helper. The unit adds `CAP_NET_BIND_SERVICE` (ports 53 and 67) and write access to the
 network configuration files the management tool edits (`ReadWritePaths`).
 
+### Directory join and leave
+
+`directory_join` runs exactly `net ads join -U USER DOMAIN`; `directory_leave` runs `net ads leave`.
+`DOMAIN` is a DNS name (labels of letters, digits and inner `-`), `USER` an account name
+(letters, digits, `.`, `_`, `-`, one `@`; no leading `-`, no `%`, which `net -U user%password` would read as a
+password). Neither can be an option or a `key=value` argument, and the request has no field for a server or extra arguments.
+The domain must be in `directory_domains` of the root policy (names, compared without case; default empty, so every join and
+every leave is refused). A leave is refused unless `net ads testjoin` says the host is joined.
+The password goes to `net` on standard input only: not into the argument list, not into the environment, not into a file;
+`Debug` of the request shows `***`, and the text `net` answers is stripped of it before it is returned.
+The run is bounded to 120 s (join and leave) and 30 s (testjoin), each stream is cut at the reply budget, and the environment
+is fixed. Switch off (root API, in-process) runs the same code without the policy check.
+
+`kinit -k -t KEYTAB PRINCIPAL` and `kdestroy` (`nas_handlers.rs`) stay under the API account: they read and write the
+API user's OWN Kerberos credential cache (`KRB5CCNAME`, default `/tmp/krb5cc_<uid>`), which is unprivileged by nature, and they
+cannot be used to read something the API user cannot read. `kinit -k -t PATH` with an API-supplied keytab path opens that file
+as the API user, so a root-only keytab is refused by the kernel; a helper running it as root would be the way to make it
+readable, which is why it must not go there.
+
+### iSCSI targets with `tgtadm` (not migrated)
+
+`tgtadm` is used only by the `tgtd` backend of `horcrux-nas` (`crates/horcrux-nas/src/nas/services/iscsi.rs`, family
+`containers_nas`; the helper's `target_lun_create/delete` are the `targetcli` file-backstore operations, in the storage family).
+It is not moved to those operations: (1) the NAS crate offers block-device and zvol backings (`create_zvol`, `/dev/zvol/...`),
+and the helper never exports a block device; (2) the helper has no operation for target creation, ACLs, CHAP accounts, sessions
+or disconnects, which `tgtadm` does through tgt's own model (tid, account, bind, conn); (3) removing the backend would drop
+tgt-only nodes rather than make an operation typed, and the ratchet counts only calls that become a typed operation or a
+syscall. They remain counted in `containers_nas` until a target-management family exists.
+
 ### What stays under the API account
 
 `api/probes.rs` runs only fixed reads. The host link, address, port and VLAN
 queries use ip and bridge. The directory and ticket queries use net, klist,
 wbinfo, id, host, which and ldapsearch. These read public network state or
 use the caller's own directory and Kerberos identity. The enum fixes each
-argument layout, and the test enumerates every program. AD joins and leaves,
-kinit and kdestroy are excluded from this path.
+argument layout, and the test enumerates every program. AD joins and leaves
+are the typed `directory_join` / `directory_leave` operations (below); kinit and
+kdestroy are excluded from this path and stay under the API account (below).
 
 Cluster operations and Proxmox transfers construct SSH clients with
 `horcrux_cluster::api_ssh`. The API account owns the SSH identity, agent and
