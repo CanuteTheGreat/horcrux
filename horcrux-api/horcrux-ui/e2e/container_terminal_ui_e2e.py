@@ -52,6 +52,24 @@ def sh(cmd, check=True):
     return p.stdout.strip()
 
 
+def run_container():
+    """`docker run -d` with a retry for the host's own transient start failure: runc asks systemd (over dbus) for the
+    container's cgroup scope and on a busy runner dbus answers "Message recipient disconnected from message bus without
+    replying" (run 291518). The container never started, so running the same command again is safe; any other error
+    fails at once."""
+    for i in range(4):
+        try:
+            return sh(f"{RUNTIME} run -d --name {NAME} busybox:latest sleep 600")
+        except AssertionError as e:
+            msg = str(e)
+            if i == 3 or not any(t in msg for t in ("disconnected from message bus", "unable to apply cgroup configuration",
+                                                    "502 Bad Gateway", "503 Service Unavailable")):
+                raise
+            log(f"transient start failure, retrying ({i + 1}): {msg[:160]}")
+            sh(f"{RUNTIME} rm -f {NAME}", check=False)
+            time.sleep(3 * (i + 1))
+
+
 def file_says(path, want, secs=30):
     """The command line is `echo ui-wN-42 && echo ran > /tmp/hx-wN`: the terminal shows the first echo BEFORE the shell
     writes the file, so on a busy host a read right after the output appeared found no file yet (docker exec cat:
@@ -108,7 +126,7 @@ def type_line(page, text, send_with_enter):
 
 def main():
     sh(f"{RUNTIME} rm -f {NAME}", check=False)
-    sh(f"{RUNTIME} run -d --name {NAME} busybox:latest sleep 600")
+    run_container()
     try:
         with sync_playwright() as p:
             browser = p.chromium.launch()

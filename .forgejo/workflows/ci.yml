@@ -2359,6 +2359,10 @@ jobs:
         if: ${{ matrix.part == 'a' }}
         run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/test_e2e_runner.py
 
+      - name: e2e docker retries self-test (registry 5xx, runc dbus blip retried; real errors not)
+        if: ${{ matrix.part == 'a' }}
+        run: /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/test_e2e_docker_retry.py
+
       - name: Run browser E2E
         if: ${{ matrix.part == 'a' }}
         env:

@@ -128,6 +128,24 @@ def docker(*args, check=False):
     return r
 
 
+def docker_pull(image, tries=4):
+    """`docker pull` with a retry for a registry that answers 5xx / times out (Docker Hub 502 Bad Gateway on the HEAD
+    manifest request failed a whole part, run 276038). Only the external step is retried; an unknown image or a denied
+    pull fails at once."""
+    r = None
+    for i in range(tries):
+        r = docker("pull", "-q", image)
+        if r.returncode == 0:
+            return r
+        err = r.stderr.lower()
+        transient = any(t in err for t in ("502", "503", "504", "bad gateway", "timeout", "timed out", "tls handshake",
+                                            "connection reset", "temporary failure", "eof", "service unavailable"))
+        if not transient:
+            break
+        time.sleep(5 * (i + 1))
+    raise AssertionError(f"docker pull -q {image} failed: {r.stderr}")
+
+
 def docker_state(name):
     r = docker("inspect", "--format", "{{.State.Status}}", name)
     return r.stdout.strip() if r.returncode == 0 else None
@@ -144,10 +162,32 @@ def wait_for(fn, what, timeout=60):
     raise AssertionError(f"timed out waiting for {what} (last={last!r})")
 
 
-def cleanup():
-    for n in (CT, EV_CT, f"{STACK}_web", f"{STACK}_cache"):
+def _remove_stack_and_wait():
+    """Take this run's stack away through the API and wait until its containers and network are gone.
+    The retry of the stacks section deploys the SAME stack name again: when attempt 1 timed out on a loaded host with its
+    deploy or its Remove still running server side, the late rollback/remove of attempt 1 deleted the network the retry
+    had just created ("network e2e-ui-stack-..._default not found" at container start, run 301170). Waiting for the
+    condition (nothing of the stack left) instead of racing it."""
+    try:
+        _req("DELETE", f"/api/stacks/{STACK}", token())
+    except Exception as e:  # noqa: BLE001 - not deployed (404) or server not up yet: nothing to wait for
+        print(f"cleanup: stack {STACK}: {e}")
+    for n in (f"{STACK}_web", f"{STACK}_cache"):
         docker("rm", "-f", n)
-    docker("network", "rm", f"{STACK}_default")
+    deadline = time.time() + scaled_secs(120)
+    while time.time() < deadline:
+        left = [n for n in (f"{STACK}_web", f"{STACK}_cache") if docker_state(n)]
+        docker("network", "rm", f"{STACK}_default")
+        if not left and docker("network", "inspect", f"{STACK}_default").returncode != 0:
+            return
+        time.sleep(1)
+    print(f"cleanup: stack {STACK} still has containers/network after the wait")
+
+
+def cleanup():
+    for n in (CT, EV_CT):
+        docker("rm", "-f", n)
+    _remove_stack_and_wait()
     try:
         tok = token()
         for j in api_get("/api/replication/jobs", tok) or []:
@@ -194,7 +234,7 @@ def cleanup():
 
 def static_checks():
     cleanup()
-    docker("pull", "-q", "busybox:latest", check=True)
+    docker_pull("busybox:latest")
 
     # favicon is a real image, not a 404
     with urlopen(f"{BASE}/favicon.ico") as r:
