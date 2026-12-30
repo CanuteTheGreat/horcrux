@@ -2,7 +2,7 @@
 """horcrux-autoupdate: keep a Horcrux install up to date through Portage. Never reboots.
 
   horcrux-autoupdate cron     run when due (>= INTERVAL_HOURS since the last attempt); what cron / the systemd timer call hourly
-  horcrux-autoupdate run      run now (ignores the interval)
+  horcrux-autoupdate run      run now (ignores the interval; honours a maintenance hold unless a person at a terminal runs it or --ignore-hold is given: exit 75, "held until ...")
   horcrux-autoupdate status   print the last result (--json for status.json)
   horcrux-autoupdate check    exit 0 ok / 1 warning / 2 critical, one line of text: for health checks and monitoring agents
   horcrux-autoupdate pending  list the world updates still pending
@@ -44,7 +44,9 @@ WORLD = os.environ.get("HX_AU_WORLD", "/var/lib/portage/world")
 VDB = os.environ.get("HX_AU_VDB", "/var/db/pkg")
 # A maintenance hold: while one of these files exists, the scheduled run waits (retries hourly, the interval is not reset). A file that holds
 # an epoch number is a hold until then (a lab lease that was never released expires on its own); an empty file or any other text holds
-# until it is removed. /run goes away at reboot; /etc/horcrux/autoupdate.hold is the persistent one. `run` by hand ignores the hold.
+# until it is removed. /run goes away at reboot; /etc/horcrux/autoupdate.hold is the persistent one. `run` honours the hold too, except for a person
+# at a terminal (stdin is a tty) and for `run --ignore-hold`: Rustinion's agent, a service and a script are not a person (they have no terminal).
+EXIT_HELD = 75  # EX_TEMPFAIL: `run` stopped by a maintenance hold; nothing was done, the output names the time the hold ends
 HOLD_FILES = os.environ.get("HX_AU_HOLD", "/run/horcrux-autoupdate.hold:/etc/horcrux/autoupdate.hold").split(":")
 SLEEP = time.sleep
 
@@ -1584,8 +1586,8 @@ def count_config_updates():
     return n
 
 
-def hold_reason(files=None, at=None):
-    """why a scheduled run must wait (a hold file), else None"""
+def hold_info(files=None, at=None):
+    """the maintenance hold in force: (path, until epoch or None for a hold until the file is removed), else None"""
     t = now() if at is None else at
     for path in (HOLD_FILES if files is None else files):
         try:
@@ -1598,8 +1600,33 @@ def hold_reason(files=None, at=None):
             until = None
         if until is not None and until < t:
             continue
-        return f"maintenance hold {path}" + (f" until {iso(until)}" if until else "")
+        return path, until
     return None
+
+
+def hold_reason(files=None, at=None):
+    """why a scheduled run must wait (a hold file), else None"""
+    h = hold_info(files, at)
+    if not h:
+        return None
+    return f"maintenance hold {h[0]}" + (f" until {iso(h[1])}" if h[1] else "")
+
+
+def held_text(h):
+    """the one line `run` prints when a hold stops it; Rustinion shows it as "held until ..." (not an error, no hourly retry)"""
+    path, until = h
+    tail = "; nothing was updated (a person at a terminal or --ignore-hold overrides)"
+    if until:
+        return f"held until {iso(until)} (epoch {int(until)}): maintenance hold {path}{tail}"
+    return f"held until the hold file is removed: maintenance hold {path}{tail}"
+
+
+def person_at_terminal():
+    """a person typing at a terminal, as opposed to Rustinion's agent, a service, cron or a script (stdin is not a tty there)"""
+    try:
+        return sys.stdin.isatty()
+    except (AttributeError, ValueError):
+        return False
 
 
 def run_hour_ok(conf, at=None):
@@ -1687,6 +1714,11 @@ def cmd_run(a, only_if_due):
         return restart_only(conf)
     if only_if_due and not run_hour_ok(conf):
         return restart_only(conf)  # not this host's hour: not a failure, the interval is not reset
+    if not only_if_due and not getattr(a, "ignore_hold", False) and not person_at_terminal():
+        h = hold_info()
+        if h:  # a caller that is not a person at a terminal honours the hold: it says so on stdout and in the exit code, and changes nothing
+            print(held_text(h))
+            return EXIT_HELD
     why = hold_reason() if only_if_due else None
     if not why and only_if_due:
         ok, txt = pre_update_ok(conf)
@@ -1788,7 +1820,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(prog="horcrux-autoupdate", description="automatic Portage updates; never reboots")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("cron", help="run when due")
-    sub.add_parser("run", help="run now")
+    p = sub.add_parser("run", help="run now (a maintenance hold stops it unless a person at a terminal runs it)")
+    p.add_argument("--ignore-hold", action="store_true", help="run although a maintenance hold file is in force (explicit override)")
     p = sub.add_parser("status")
     p.add_argument("--json", action="store_true")
     sub.add_parser("check")

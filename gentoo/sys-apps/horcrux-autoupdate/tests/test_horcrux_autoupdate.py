@@ -643,14 +643,79 @@ class Scheduling(Base):
         self.m.cmd_run(None, True)
         self.assertTrue(self.calls)
 
-    def test_hold_does_not_stop_a_manual_run(self):
+    def hold_setup(self, body=""):
         hold = os.path.join(os.path.dirname(self.m.CONF), "hold")
-        open(hold, "w").close()
+        with open(hold, "w") as f:
+            f.write(body)
         self.m.HOLD_FILES = [hold]
         self.m.other_emerge_running = lambda: False
         self.m.on_battery = lambda: False
-        self.m.cmd_run(None, False)
+
+    def run_capture(self, a, only_if_due=False):
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = self.m.cmd_run(a, only_if_due)
+        return rc, buf.getvalue()
+
+    def test_hold_does_not_stop_a_person_at_a_terminal(self):
+        self.hold_setup()
+        self.m.person_at_terminal = lambda: True
+        rc, out = self.run_capture(None)
         self.assertTrue(self.calls)
+        self.assertNotIn("held", out)
+
+    def test_hold_stops_a_run_without_a_terminal(self):
+        # Rustinion's agent, a service or a script: stdin is not a tty; the hold is honoured, said on stdout, and shown by the exit code
+        until = time.time() + 7200
+        self.hold_setup(str(int(until)))
+        self.m.person_at_terminal = lambda: False
+        self.m.write_status({"result": "ok", "started": 1})
+        rc, out = self.run_capture(None)
+        self.assertEqual(rc, self.m.EXIT_HELD)
+        self.assertEqual(rc, 75)
+        self.assertTrue(out.startswith("held until "), out)
+        self.assertIn(f"epoch {int(until)}", out)
+        self.assertIn("maintenance hold", out)
+        self.assertEqual(self.calls, [])                          # nothing ran: no sync, no snapshot, no emerge, no policy call
+        self.assertEqual(self.m.read_status()["started"], 1)      # status untouched: no "failed", no new attempt
+
+    def test_hold_without_end_says_until_removed(self):
+        self.hold_setup("")
+        self.m.person_at_terminal = lambda: False
+        rc, out = self.run_capture(None)
+        self.assertEqual(rc, 75)
+        self.assertIn("held until the hold file is removed", out)
+
+    def test_explicit_option_overrides_the_hold(self):
+        import argparse
+        self.hold_setup(str(int(time.time() + 7200)))
+        self.m.person_at_terminal = lambda: False
+        rc, out = self.run_capture(argparse.Namespace(ignore_hold=True))
+        self.assertTrue(self.calls)
+        self.assertNotEqual(rc, 75)
+        self.assertNotIn("held until", out)
+
+    def test_expired_hold_does_not_stop_a_run_without_a_terminal(self):
+        self.hold_setup(str(int(time.time() - 5)))
+        self.m.person_at_terminal = lambda: False
+        rc, out = self.run_capture(None)
+        self.assertNotEqual(rc, 75)
+        self.assertTrue(self.calls)
+
+    def test_parser_knows_ignore_hold(self):
+        # `run --ignore-hold` parses; `cron --ignore-hold` does not exist
+        import io, contextlib
+        self.m.person_at_terminal = lambda: True
+        self.hold_setup()
+        seen = {}
+        self.m.cmd_run = lambda a, only: seen.update(ignore=a.ignore_hold, only=only) or 0
+        self.m.os.geteuid = lambda: 0
+        self.assertEqual(self.m.main(["run", "--ignore-hold"]), 0)
+        self.assertEqual(seen, {"ignore": True, "only": False})
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.m.main(["cron", "--ignore-hold"])
 
     def test_lock_excludes_a_second_run(self):
         fd = self.m.take_lock(self.m.LOCK)

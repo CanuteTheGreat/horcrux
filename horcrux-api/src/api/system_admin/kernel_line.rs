@@ -391,7 +391,8 @@ async fn apply(u: AuthExt) -> Result<Json<TaskRef>, ApiError> {
             "kernel",
             &who,
             "horcrux-autoupdate",
-            &["run".into()],
+            // a person pressed the button: an explicit override of a maintenance hold (a task has no terminal)
+            &["run".into(), "--ignore-hold".into()],
             &[],
         )?
     } else {

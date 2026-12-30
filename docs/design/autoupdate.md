@@ -26,6 +26,13 @@ One run (`horcrux-autoupdate run`), at nice 19 / ionice idle, under `flock` and 
 6. `etc-update --preen` (trivial changes only; `ETC_UPDATE=all` selects `--automode -5`). Pending config files are counted in the status.
 7. Restart of replaced services (below).
 
+## Maintenance hold
+While `/run/horcrux-autoupdate.hold` or `/etc/horcrux/autoupdate.hold` exists (an epoch number = until then; empty = until removed) no update starts. The hourly
+`cron` run waits silently. `horcrux-autoupdate run` honours the hold too, unless a person types it at a terminal (stdin is a tty) or passes
+`--ignore-hold`: a caller without a terminal (Rustinion's agent, a service, a script) gets one line `held until <time> (epoch N): maintenance hold <file>; nothing was
+updated`, exit code 75 (EX_TEMPFAIL), and nothing changes (status.json is untouched, no failure is recorded). Rustinion reads exit 75 as "held until ...", not as an
+error, and schedules no retry. The kernel page's Update button passes `--ignore-hold` (a person pressed it).
+
 ## Restarting the manager after an update
 A merge replaces `/usr/bin/horcrux-api` on disk, but the running manager keeps executing the old, deleted file: an installed fix does not
 run until the manager is restarted. After every update, and on every hourly trigger in between (an emerge by hand counts too), each
