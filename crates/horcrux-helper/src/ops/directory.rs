@@ -72,12 +72,16 @@ fn run_with_stdin(
     secret: &str,
     secs: u64,
 ) -> Result<own::Raw, OpError> {
+    use std::os::unix::process::CommandExt;
+    // own process group: on the deadline the whole group is killed, so a grandchild (a Kerberos helper, a hung child of `net`)
+    // cannot keep the output pipes open and hold this request past its bound
     let mut child = Command::new(&tool[0])
         .args(&tool[1..])
         .args(args)
         .env_clear()
         .env("PATH", own::tool_path())
         .env("LC_ALL", "C")
+        .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -108,6 +112,10 @@ fn run_with_stdin(
                 std::thread::sleep(std::time::Duration::from_millis(20))
             }
             Ok(None) => {
+                let _ = nix::sys::signal::killpg(
+                    nix::unistd::Pid::from_raw(child.id() as i32),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
                 let _ = child.kill();
                 let _ = child.wait();
                 break None;
