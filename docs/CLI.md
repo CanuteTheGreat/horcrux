@@ -50,7 +50,7 @@ horcrux -s https://192.168.1.100 vm list
 | Storage and backup | `storage`, `backup`, `datastore`, `nas` |
 | Cluster and monitoring | `cluster`, `ha`, `monitor` |
 | Users and security | `login`, `logout`, `whoami`, `user`, `audit`, `secure` |
-| This machine | `host`, `doctor`, `version` |
+| This machine | `host`, `inspect`, `doctor`, `version` |
 | Automation | `api`, `spec`, `completions` |
 
 `horcrux -h` is the short form; `horcrux --help` and `horcrux <command> --help` add the
@@ -114,8 +114,8 @@ and exit code** (hidden from `--help`), so scripts, units and packages need no c
 | `horcrux export` | `horcrux spec export` |
 | `horcrux node` | `horcrux cluster node` |
 
-Not in the command line yet (use the web page, or `horcrux api`): networks, firewall
-rules, ISO and disk images, templates.
+Not in the command line yet (use the web page, or `horcrux api`): changing networks and
+firewall rules, uploading ISOs and disk images, templates.
 
 ## Authentication
 

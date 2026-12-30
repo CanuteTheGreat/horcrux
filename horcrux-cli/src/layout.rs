@@ -74,7 +74,7 @@ pub const GROUPS: &[(&str, &[&str])] = &[
         "Users and security",
         &["login", "logout", "whoami", "user", "audit", "secure"],
     ),
-    ("This machine", &["host", "doctor", "version"]),
+    ("This machine", &["host", "inspect", "doctor", "version"]),
     ("Automation", &["api", "spec", "completions"]),
 ];
 
@@ -305,6 +305,7 @@ fn harden(cmd: Command, path: &mut Vec<String>) -> Command {
                     "backup" => "Backup ID (see `backup list`)",
                     "storage" => "Storage pool ID",
                     "sandbox" => "Sandbox ID",
+                    "secure" => "Domain ID (see `secure domain list`)",
                     _ => "ID (see the list command)",
                 },
                 "name" => "Name",
@@ -392,8 +393,8 @@ Start here:
   horcrux doctor                                        Check this machine
 
 Every command has its own help and examples: horcrux vm --help
-Not in the command line yet (use the web page or `horcrux api`): networks,
-firewall rules, ISO and disk images, templates.";
+Not in the command line yet (use the web page or `horcrux api`): changing
+networks and firewall rules, uploading ISOs and disk images, templates.";
 
 /// `  name  text`, wrapped to 80 columns with the text aligned.
 fn wrap_entry(name: &str, text: &str) -> String {

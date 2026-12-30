@@ -57,7 +57,10 @@ fn every_old_command_and_option_is_still_there() {
     let mut broken = Vec::new();
     for (path, opts) in &all {
         // retired on purpose (tests/retired-commands.txt): must say so, not vanish silently
-        if retired.lines().any(|l| l.split(" | ").next() == Some(&path.join(" "))) {
+        if retired
+            .lines()
+            .any(|l| l.split(" | ").next() == Some(&path.join(" ")))
+        {
             continue;
         }
         // `measured` hands everything, --help too, to its own tool (exit 1 even in the old binary)
