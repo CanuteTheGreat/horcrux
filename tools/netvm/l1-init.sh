@@ -34,9 +34,33 @@ say claim "$(vfio-claim /tmp/devices.list 2>&1 | tr '\n' ';')"
 say nic-driver-after "$(basename $(readlink /sys/bus/pci/devices/$NIC/driver 2>/dev/null))"
 say iommu-groups "$(ls /sys/kernel/iommu_groups | wc -l)"
 
-cfg() { # cfg MODE: write netvm.toml for the image (good | hostile mode) and the zones
-	local app="loglevel=8"; local img=initrd-netvm.gz
-	[ "$1" != good ] && { app="loglevel=8 hx_hostile=$1"; img=initrd-netvm-hostile.gz; }
+cfg() { # cfg MODE: write netvm.toml for the image (good = the PACKAGED Patronus image, verified by the host | a hostile test image) and the zones
+	local app="loglevel=8"
+	if [ "$1" = good ]; then
+		# the lab's update feed has a self-made certificate: the host hands its (public) certificate to the guest on the command line; the image
+		# trusts it as an extra root for its own downloads. The image itself is the package's, byte for byte, checked by the host before it boots.
+		app="loglevel=8 hx_feed_ca=$(base64 -w0 /opt/l2/lab-feed.pem)"
+		cat > /etc/horcrux/occlumency/netvm.toml <<EOT
+[netvm]
+enabled = true
+nics = ["$NIC"]
+zones = ["work", "untrusted"]
+mem_mb = 256
+kernel = "/opt/l2/guest.bzImage"
+image_source = "package"
+append = "$app"
+hang_secs = 20
+boot_secs = 90
+restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
+[update_proxy]
+enabled = true
+upstream = "https://10.0.2.2:$TLSPORT"
+trust_key = "/usr/share/horcrux/keys/release-signing.asc"
+spool = "/var/spool/horcrux-update"
+EOT
+		return
+	fi
+	app="loglevel=8 hx_hostile=$1"
 	cat > /etc/horcrux/occlumency/netvm.toml <<EOT
 [netvm]
 enabled = true
@@ -44,7 +68,7 @@ nics = ["$NIC"]
 zones = ["work", "untrusted"]
 mem_mb = 256
 kernel = "/opt/l2/guest.bzImage"
-initrd = "/opt/l2/$img"
+initrd = "/opt/l2/initrd-netvm-hostile.gz"
 append = "$app"
 hang_secs = 20
 boot_secs = 90
@@ -114,15 +138,27 @@ hostile_round() { # hostile_round MODE
 if want update; then
 say phase update
 say update-netvm-pid-before "$(cat /run/horcrux/occlumency/netvm.pid 2>/dev/null)"
-for b in good wrongkey tampered replay; do
+# what the live net VM is: the packaged Patronus image (its banner), checked by the host before the boot (the supervisor's own log line)
+say image-banner "$(grep -a 'netvm: starting' /var/log/horcrux/netvm-console.log | tail -1 | tr -d '\r')"
+say image-firewall "$(grep -a 'netvm: firewall loaded (patronus)' /var/log/horcrux/netvm-console.log | tail -1 | tr -d '\r')"
+say image-host-verdict "$(grep 'horcrux-netvm: image .* verified' /var/log/horcrux/netvmd.log | tail -1 | cut -c1-200)"
+say image-status "$(horcrux netvm image status 2>&1 | tr '\n' ';' | cut -c1-300)"
+say image-no-test-initramfs "$([ -e /opt/l2/initrd-netvm.gz ] && echo NO || echo yes)"
+# good, then the four refusals (older, changed, wrong key, no signature), each against the SAME live VM with the domain's network watched, then a newer good one
+for b in good replay tampered wrongkey nosig newer; do
 	if [ -f /opt/bundles/$b.hxub ]; then
-		# the L0 harness serves /opt/bundles content; the net VM fetches it through its uplink and pushes it to the host
 		wait_for 60 up
+		LB=$(wc -l < /var/log/horcrux/dom-w1.log)
+		# the L0 harness serves /opt/bundles content; the net VM fetches it through its uplink and pushes it to the host
 		horcrux netvm update fetch --name $b.hxub > /tmp/fetch-$b.txt 2>&1; say "update-$b-rc" "$?"
 		say "update-$b-out" "$(tr '\n' ';' < /tmp/fetch-$b.txt | cut -c1-300)"
 		# the host's own verdict on this bundle (the net VM's word is worth nothing) and the net VM it came through
 		say "update-$b-hostlog" "$(grep 'update bundle from the net VM' /var/log/horcrux/netvmd.log | tail -1 | cut -c1-240)"
 		say "update-$b-pid" "$(cat /run/horcrux/occlumency/netvm.pid 2>/dev/null)"
+		say "update-$b-state" "$(state)"
+		# the network is unharmed: the domain reaches L0 through this very net VM AFTER the bundle, and is the same machine
+		if wait_for 45 reach_after w1 $LB; then say "update-$b-domain-reach" yes; else say "update-$b-domain-reach" no; fi
+		say "update-$b-domain-same" "$(domain_same && echo yes || echo NO)"
 	fi
 done
 say update-host-log "$(grep 'update bundle' /var/log/horcrux/netvmd.log | cut -c1-160 | tr '\n' ';')"

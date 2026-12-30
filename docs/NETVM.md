@@ -83,8 +83,14 @@ firewall and NAT in the VM (`patronus-cli apply --phase firewall`, one WAN, one 
 
 It reaches a host like everything else: workflow `occlumency-netvm-image.yml` builds it, signs its manifest where it is built with the release
 key's process (`build/live-iso/common/sign-artifacts.sh`; the key is a Forgejo secret read only by a main push), publishes the archive
-`horcrux-netvm-image-<ver>.tar` and cuts `sys-apps/horcrux-netvm-image-<ver>` (`ci/bump-netvm-image.sh`), which the binhost builds, and a host
-installs with a plain `emerge`. The package installs `initrd.img`, `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`.
+`horcrux-netvm-image-<ver>.tar` to the `daily` release (repo variable `NETVM_IMAGE_CUT=publish`). The binhost lane cuts the ebuild of
+`sys-apps/horcrux-netvm-image` from the newest published archive (`scripts/cut-netvm-image.sh` in the binhost repo, with this repo's
+`ci/bump-netvm-image.sh`: digests computed from the archive, unsigned archives refused) and builds the package; a host installs it with a plain `emerge`.
+No ebuild is pushed to this repo, so nothing needs a bot with write access to main.
+**A fix in a package of the image reaches it by itself:** the image is built from the NEWEST published version of Patronus, nftables, dnsmasq, iproute2, curl and
+busybox, and nothing in this repo changes when Patronus publishes, so the workflow also runs every 6 hours and rebuilds and republishes when
+`ci/netvm-image-stale.py` finds a package in the published image with a newer published version. A host then gets it with its next `emerge --update`; the
+net VM boots the new image at its next start (`horcrux netvm restart`), after the host verified it. The package installs `initrd.img`, `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`.
 
 **The host checks it again** (`crates/horcrux-netvm/src/image.rs`), with the key pinned on the host (`update_proxy.trust_key`, which may hold two keys
 during a key change; remove the old one afterwards): signature present and valid over the manifest bytes, then the manifest, then every file's
@@ -99,11 +105,14 @@ A refusal says why: `missing signature`, `signature: ...`, `older: ... replay or
 **Key change.** The trust file holds the old and the new public key for a while (the package that carries it is replaced by an update signed with
 the old key), images are signed with the new key, then the old key is removed. Tested in `image.rs` (`a_key_change_is_a_pinned_set`).
 
-**Not done / needs someone with access:** `NETVM_IMAGE_CUT=publish` makes main publish the signed archive; the ebuild is then cut and landed through a normal branch (the bot push, `NETVM_IMAGE_CUT=true`, is not enabled), because the main-guard of the git server only lets the
-release bot push paths it lists (`BOT_PATHS_RE` in ctg-infrastructure `ollivanders/forgejo/main-guard`): `gentoo/sys-apps/horcrux-netvm-image/` has to be
-added there first. Until then a main run builds, signs with the real key and checks, but publishes nothing. The binhost needs
-`sys-apps/horcrux-netvm-image` in its `config/horcrux-overlay-packages.txt` after the first cut. The nested lab still boots the test initramfs;
-booting this image there is the next step. Nothing here has run on real hardware.
+**The lab boots this very package** (`occlumency-kernel.yml`, job `netvm`): `tools/netvm/fetch-packaged-image.sh` installs `sys-apps/horcrux-netvm-image`
+from the binhost with a normal `emerge --getbinpkg` in a throw-away stage3, the nested host (L1) gets it in `/usr/share/horcrux/netvm` with `image_source = "package"`,
+the host verifies it (release key) and boots it, and on that live net VM `tools/netvm/l1-run.py` checks that a good update bundle is accepted, then an older, a
+changed, a wrong-key and an unsigned bundle are each refused with the host's real reason while the VM keeps running and a domain still reaches the outside through
+it, then a good newer bundle is accepted. The only test image left in the lab is the deliberately hostile net VM.
+
+**Not shown:** real hardware, real DMA isolation (nested KVM with an emulated IOMMU); the packaged image's kernel (the lab boots its own small guest kernel,
+`tools/kernel/guest.config`, which carries what Patronus' ruleset needs).
 
 ## Privileges (read by `ci/privgate.py`)
 

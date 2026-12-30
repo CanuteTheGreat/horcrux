@@ -1,5 +1,7 @@
 #!/bin/bash
 # build-initramfs.sh ROLE OUT.cpio.gz   ROLE: netvm | netvm-hostile | domain
+# The nested net VM lab (ci-run.sh) boots the PACKAGED Patronus image for the good net VM and builds only netvm-hostile and domain here; role `netvm` is
+# still used by the move-card lane (.forgejo/workflows/occlumency-move-card.yml), which is not this lab's.
 # Assembles an initramfs from the host's busybox-static (apt: busybox-static), nftables (+ its libraries), our static agent and the frame tool.
 # The net VM image has NO login of any kind: no getty, no shell on a console, no /etc/passwd, no ssh, no key, no certificate. RAM only.
 set -euo pipefail

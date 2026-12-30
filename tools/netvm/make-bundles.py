@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """make-bundles.py OUT_DIR: the update bundles of the nested net VM test, signed with throw-away keys made here (never the release key).
 Writes trust.asc (the public key the host is pinned to in the test) and: good.hxub, wrongkey.hxub (signed by another key), tampered.hxub (a file byte
-changed after signing), replay.hxub (older `created` than good), a.sha256 (hash of pkgs/a.gpkg.tar as the signed manifest states it).
+changed after signing), replay.hxub (older `created` than good), nosig.hxub (no signature), newer.hxub (good, newer than all), a.sha256 (hash of pkgs/a.gpkg.tar as the signed manifest states it).
 Wire format: tools in crates/horcrux-netvm/src/bundle.rs (HXUB1, u32be manifest length, manifest, u16be signature length, signature, raw files)."""
 import hashlib, json, os, struct, subprocess, sys, tempfile, time
 out = os.path.abspath(sys.argv[1]); os.makedirs(out, exist_ok=True)
@@ -14,10 +14,10 @@ def sign(env, data):
     return subprocess.run(["gpg", "--batch", "--detach-sign"], input=data, env=env, check=True, capture_output=True).stdout
 def pub(env):
     return subprocess.run(["gpg", "--batch", "--export", "--armor"], env=env, check=True, capture_output=True).stdout
-def bundle(env, created, files, flip=False):
+def bundle(env, created, files, flip=False, nosig=False):
     entries = [{"name": n, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()} for n, b in files]
     man = json.dumps({"version": 1, "channel": "binpkg", "created": created, "files": entries}, separators=(",", ":")).encode()
-    sig = sign(env, man)
+    sig = b"" if nosig else sign(env, man)
     bodies = [bytearray(b) for _, b in files]
     if flip: bodies[0][len(bodies[0]) // 2] ^= 0xFF
     return b"HXUB1\n" + struct.pack(">I", len(man)) + man + struct.pack(">H", len(sig)) + sig + b"".join(bytes(b) for b in bodies)
@@ -32,6 +32,8 @@ with tempfile.TemporaryDirectory() as t:
     open(os.path.join(out, "wrongkey.hxub"), "wb").write(bundle(b, now + 5, files))
     open(os.path.join(out, "tampered.hxub"), "wb").write(bundle(a, now + 10, files, flip=True))
     open(os.path.join(out, "replay.hxub"), "wb").write(bundle(a, now - 1000, files))
+    open(os.path.join(out, "nosig.hxub"), "wb").write(bundle(a, now + 15, files, nosig=True))   # no signature at all
+    open(os.path.join(out, "newer.hxub"), "wb").write(bundle(a, now + 20, files))              # a good, NEWER bundle: accepted after all the refusals
     open(os.path.join(out, "a.sha256"), "w").write(hashlib.sha256(pkg).hexdigest() + "\n")
 # The lab's update feed is https. The certificate is made here, the net VM image gets the certificate (public) as its only trusted root, the
 # key stays with the L0 server (l1-run.py). curl in the net VM VERIFIES it: the feed is not trusted blindly even in the lab.

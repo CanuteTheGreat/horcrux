@@ -7,7 +7,7 @@ name: Occlumency kernel (build and boot)
 # It does NOT prove: real hardware, real VFIO DMA, the Gentoo dist-kernel config (this is a reference build of the fragment on a minimal base), or the TPM.
 on:
   push:
-    branches: ['**']
+    branches: [main, 'occlumency-*']
     paths:
       - 'tools/netvm/**'
       - 'crates/horcrux-netvm/**'
@@ -21,7 +21,7 @@ on:
   workflow_dispatch: {}
 
 concurrency:
-  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
+  group: "replace:${{ github.workflow }}@${{ github.ref }}"
   cancel-in-progress: false
 
 permissions:
@@ -29,10 +29,6 @@ permissions:
 
 jobs:
   kernel:
-    # Main follows the path list. Branch pushes exercise edits to this workflow only.
-    if: >-
-      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-kernel.yml"')
     name: build the hardened kernel, boot it with OpenRC and with systemd (KVM)
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -103,10 +99,6 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
 
   netvm:
-    # Main follows the path list. Branch pushes exercise edits to this workflow only.
-    if: >-
-      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-kernel.yml"')
     name: net VM in nested KVM (domains online through it, hostile net VM contained, signed updates only)
     needs: kernel
     runs-on: kvm-x86_64
@@ -141,8 +133,10 @@ jobs:
         run: cargo test -p horcrux-netvm --features supervisor
       - name: Build the horcrux CLI
         run: cargo build -p horcrux-cli
-      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 net VM, hostile net VMs and domains)
-        run: bash tools/netvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux"
+      - name: Install the net VM image PACKAGE from the binhost (a normal emerge of sys-apps/horcrux-netvm-image, binary package, release-key-signed manifest)
+        run: bash tools/netvm/fetch-packaged-image.sh /tmp/pkg-image
+      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 = the PACKAGED Patronus net VM image, hostile net VMs and domains)
+        run: bash tools/netvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux" /tmp/pkg-image
       - name: Evidence (always)
         if: always()
         run: |

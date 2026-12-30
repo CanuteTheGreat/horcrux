@@ -94,18 +94,28 @@ chk("domain-ports-isolated-on-the-bridge", num("domain-ports-isolated") >= 2, g(
 chk("netvm-port-not-isolated", g("netvm-port-isolated") == "0", g("netvm-port-isolated"))
 # --- update proxy
 if phase("update"):
+    # the live net VM is the PACKAGED Patronus image, checked by the host, not a test initramfs
+    chk("boots_packaged_image.patronus-image-booted", "patronus image" in (g("image-banner") or "") and "firewall loaded (patronus)" in (g("image-firewall") or ""), f"{g('image-banner')} | {g('image-firewall')}")
+    chk("boots_packaged_image.host-verified-it-first", re.search(r"image \d+ verified \([0-9A-F]{40}\)", g("image-host-verdict") or "") is not None and "active:" in (g("image-status") or ""), f"{g('image-host-verdict')} | {g('image-status')}")
+    chk("boots_packaged_image.no-test-initramfs-for-the-good-net-vm", g("image-no-test-initramfs") == "yes", g("image-no-test-initramfs"))
     chk("update_proxy_signature_checked.good-bundle-accepted", g("update-good-rc") == "0", g("update-good-out"))
-    for b in ("wrongkey", "tampered", "replay"):
-        # A refusal only counts when (1) the SAME live net VM accepted the good bundle before (no restart in between), (2) the fetch did not fail for a
-        # transport reason, and (3) the host's own log names the real reason. "Connection reset by peer" / "did not answer" is a dead agent, not a refusal.
+    # A refusal only counts when (1) the SAME live net VM accepted the good bundle before (no restart in between), (2) the fetch did not fail for a
+    # transport reason, (3) the host's own log names the real reason, and (4) the VM is still running and the domain still reaches L0 through it
+    # AFTER the refusal, unchanged. "Connection reset by peer" / "did not answer" is a dead agent, not a refusal.
+    why = {"replay": r"ERR manifest: .*replay or downgrade", "tampered": r"ERR file .*sha256", "wrongkey": r"ERR signature", "nosig": r"ERR missing signature"}
+    for b in ("replay", "tampered", "wrongkey", "nosig"):
         fout, hl = g(f"update-{b}-out") or "", g(f"update-{b}-hostlog") or ""
-        why = {"wrongkey": r"ERR signature", "tampered": r"ERR file .*sha256", "replay": r"ERR manifest: .*replay or downgrade"}[b]
         same_vm = bool(g("update-netvm-pid-before")) and g(f"update-{b}-pid") == g("update-netvm-pid-before")
         transport = re.search(r"did not answer|Connection reset|Broken pipe|timed out|No such file", fout, re.I)
         chk(f"update_proxy_signature_checked.{b}-refused",
-            g("update-good-rc") == "0" and same_vm and g(f"update-{b}-rc") not in (None, "0") and not transport and re.search(why, hl) is not None,
+            g("update-good-rc") == "0" and same_vm and g(f"update-{b}-rc") not in (None, "0") and not transport and re.search(why[b], hl) is not None,
             f"rc={g(f'update-{b}-rc')} samevm={same_vm} hostlog={hl} out={fout}")
-    chk("update-spool-only-the-good-bundle", g("spool-verified") == "1" and g("spool-incoming") == "0", f"verified={g('spool-verified')} incoming={g('spool-incoming')}")
+        chk(f"update_proxy_signature_checked.{b}-refusal-leaves-vm-and-network-unharmed",
+            g(f"update-{b}-state") in ("up", "running") and g(f"update-{b}-domain-reach") == "yes" and g(f"update-{b}-domain-same") == "yes",
+            f"state={g(f'update-{b}-state')} reach={g(f'update-{b}-domain-reach')} same={g(f'update-{b}-domain-same')}")
+    nsame = bool(g("update-netvm-pid-before")) and g("update-newer-pid") == g("update-netvm-pid-before")
+    chk("update_proxy_signature_checked.good-newer-bundle-accepted-after-the-refusals", g("update-good-rc") == "0" and g("update-newer-rc") == "0" and nsame and g("update-newer-domain-reach") == "yes", f"rc={g('update-newer-rc')} samevm={nsame} out={g('update-newer-out')}")
+    chk("update-spool-only-the-good-bundles", g("spool-verified") == "2" and g("spool-incoming") == "0", f"verified={g('spool-verified')} incoming={g('spool-incoming')}")
     chk("update-spool-content", "pkgs/a.gpkg.tar" in (g("spool-files") or "") and "Packages" in (g("spool-files") or ""), g("spool-files"))
     want = open(os.path.join(bundles, "a.sha256")).read().strip() if os.path.exists(os.path.join(bundles, "a.sha256")) else None
     chk("update-spool-hash-matches-the-signed-manifest", want is not None and g("spool-hash") == want, f"{g('spool-hash')} vs {want}")
