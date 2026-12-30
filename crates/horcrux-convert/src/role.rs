@@ -151,7 +151,7 @@ pub fn render_devices_list(d: &Devices) -> String {
 }
 
 pub fn render_dracut_conf() -> String {
-    "# written by horcrux role apply: bind the claimed devices to vfio-pci before any host driver loads\nadd_dracutmodules+=\" horcrux-vfio \"\n".into()
+    "# written by horcrux role apply: bind the claimed devices to vfio-pci before any host driver loads\nadd_dracutmodules+=\" horcrux-vfio \"\n# the module-setup installkernel hook does not put these into the initramfs on current dracut, and vfio-pci is a module on the dist kernel: without them the early claim cannot bind\nadd_drivers+=\" vfio vfio_pci vfio_pci_core vfio_iommu_type1 \"\n".into()
 }
 
 pub fn render_cmdline() -> String {

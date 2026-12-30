@@ -781,6 +781,15 @@ mod occlumency_role {
                 .unwrap()
                 .contains("horcrux-vfio")
         );
+        // vfio-pci is a module on the dist kernel: the initramfs must carry it, else the early claim cannot bind
+        let conf =
+            fs::read_to_string(d.path().join("etc/dracut.conf.d/90-horcrux-vfio.conf")).unwrap();
+        assert!(
+            conf.lines().any(|l| l.starts_with("add_drivers+=")
+                && l.contains(" vfio_pci ")
+                && l.contains(" vfio_iommu_type1 ")),
+            "{conf}"
+        );
         assert_eq!(st.claims.len(), 2);
         assert_eq!(st.be_names.len(), 1);
         let cmds = log.lock().unwrap().clone();
