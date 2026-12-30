@@ -124,23 +124,33 @@ fn the_help_of_every_command_follows_the_standard() {
             }
         }
         let first = help.lines().next().unwrap_or("").trim();
-        let exempt = name.starts_with("import");
         if first.is_empty() || first.starts_with("Usage") {
-            problems.push(format!("{name}: no text"));
-        } else if first.starts_with("Manage ") || first.chars().count() > 90 && !exempt {
-            problems.push(format!("{name}: text is empty talk or too long: {first}"));
+            problems.push(format!(
+                "{name}: no text. Add `about {name} = ...` (one plain line starting with a verb) to horcrux-cli/src/help-texts.txt"
+            ));
+        } else if first.starts_with("Manage ") || first.chars().count() > 90 {
+            problems.push(format!(
+                "{name}: the text is \"Manage X\" or longer than 90 characters: {first}. Write one plain \
+                 line that starts with a verb: `about {name} = ...` in horcrux-cli/src/help-texts.txt \
+                 (a longer text goes to `long {name} = ...`, shown by --help only)"
+            ));
         }
         let subs = subcommands(&help);
         if subs.is_empty() {
             leaves += 1;
             let has_example = help.lines().any(|l| l.starts_with("  horcrux "));
-            if !has_example && !name.starts_with("import") {
-                problems.push(format!("{name}: no example"));
+            if !has_example {
+                problems.push(format!(
+                    "{name}: no example. Add an Example block to `horcrux {name} --help`: \
+                     one line `ex {name} = horcrux {name} ...` (a real command that parses) in \
+                     horcrux-cli/src/help-texts.txt, or `after_help = \"Example:\\n  horcrux {name} ...\"` \
+                     on the command; see docs/CLI.md, \"Help standard for new commands\""
+                ));
             }
         }
         for (n, t) in subs {
             if t.is_empty() {
-                problems.push(format!("{name} {n}: no text"));
+                problems.push(format!("{name} {n}: no text. Add `about {name} {n} = ...` to horcrux-cli/src/help-texts.txt"));
             }
             let mut p = path.clone();
             p.push(n);

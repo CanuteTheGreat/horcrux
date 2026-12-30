@@ -60,6 +60,24 @@ new path. The options for the server, the certificate and the key (`-s`, `--ca-c
 `--insecure`, `--api-key`, `--api-key-file`) go **before** the command; they have their
 own block in `--help`. `NO_COLOR` is respected and nothing depends on colour.
 
+### Help standard for new commands
+
+CI (lane `cli-help-standard`) refuses a command that breaks the standard, and says which line to
+add. For a new command or option:
+
+1. **Text**: the doc comment of the command is its first line in `--help`. One plain line, starts with
+   a verb, no internal names, never "Manage X". Longer text goes in a second paragraph (shown by `--help` only).
+   To override a text without touching the code, add `about PATH = ...` to `horcrux-cli/src/help-texts.txt`
+   (PATH is the NEW path, e.g. `vm snapshot create`).
+2. **Example**: every command that does something has one: `ex PATH = horcrux PATH ...` in
+   `help-texts.txt` (or `after_help = "Example:\n  horcrux ..."` on the command). It must parse.
+3. **Group**: a new top-level command goes into a group in `GROUPS` (`horcrux-cli/src/layout.rs`),
+   or under an existing command (`MOVES`). Prefer the second.
+4. **Never rename or remove a command**: move it with `MOVES` (the old name stays as a hidden alias).
+   A command whose server routes are retired on purpose goes into `horcrux-cli/tests/retired-commands.txt`
+   with the reason.
+5. Lines are at most 80 columns (the width is set for you).
+
 ### Names that moved
 
 Commands that only concern one area moved into it, and the ones that were easy to

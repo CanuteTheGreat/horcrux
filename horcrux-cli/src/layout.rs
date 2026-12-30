@@ -84,6 +84,19 @@ const CONNECTION: &[&str] = &["server", "ca_cert", "insecure", "api_key", "api_k
 
 const TEXTS: &str = include_str!("help-texts.txt");
 
+/// Commands that were retired on purpose (`PATH | reason`), see the file.
+pub const RETIRED: &str = include_str!("../tests/retired-commands.txt");
+
+/// Why a command path no longer exists, if it was retired.
+pub fn retired_reason(path: &str) -> Option<&'static str> {
+    RETIRED
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once(" | "))
+        .find(|(p, _)| *p == path)
+        .map(|(_, why)| why.trim())
+}
+
 /// Short texts and examples by new path.
 #[derive(Default)]
 pub struct Texts {
@@ -602,7 +615,7 @@ mod tests {
                 visible_paths(&cmd)
                     .iter()
                     .any(|(p, _)| p.join(" ") == *path),
-                "example for a command that does not exist: {path}"
+                "help-texts.txt has an example for `{path}`, which is not a visible command: fix the path (texts are keyed by the NEW path) or delete the line"
             );
             for ex in list {
                 let ex = ex.split(" > ").next().unwrap();
@@ -643,7 +656,12 @@ mod tests {
                 loose.push(n.to_string());
             }
         }
-        assert!(loose.is_empty(), "not in a group: {loose:?}");
+        assert!(
+            loose.is_empty(),
+            "top-level command(s) {loose:?} are in no group of `horcrux --help`: add each to GROUPS in \
+             horcrux-cli/src/layout.rs (and an `about NAME = ...` line in help-texts.txt), or move it \
+             under an existing command with MOVES (see docs/CLI.md, \"Help standard for new commands\")"
+        );
         for (g, names) in GROUPS {
             for n in *names {
                 assert!(cmd.find_subcommand(n).is_some(), "{g}: {n} does not exist");

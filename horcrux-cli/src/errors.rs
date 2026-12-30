@@ -21,6 +21,12 @@ pub fn exit_with(root: &Command, args: &[String], e: clap::Error) -> ! {
     match e.kind() {
         ErrorKind::InvalidSubcommand => {
             if let Some(ContextValue::String(typo)) = e.get(ContextKind::InvalidSubcommand) {
+                let full = format!("{} {typo}", path.join(" "));
+                if let Some(why) = crate::layout::retired_reason(full.trim()) {
+                    eprintln!("error: 'horcrux {}' is gone: {why}", full.trim());
+                    eprintln!("Run '{shown} --help' to see what there is now.");
+                    std::process::exit(2);
+                }
                 eprintln!("error: '{typo}' is not a command of '{shown}'");
                 if let Some(s) = suggest(&cur, &path, typo) {
                     eprintln!("  Did you mean: {s}");

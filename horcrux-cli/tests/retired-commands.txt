@@ -1,0 +1,13 @@
+# Commands of an earlier release that no longer exist, because the server routes behind them were
+# retired on purpose. `PATH | what to tell the user`. tests/old_commands.rs lets these (and only
+# these) disappear; a typed one gets the text below instead of a bare "not a command".
+# Adding a line here is a decision: say who decided and why in the commit message.
+nas scheduler-status | the old NAS scheduler was retired together with its API routes
+nas job-list | the old NAS scheduler was retired together with its API routes
+nas job-show | the old NAS scheduler was retired together with its API routes
+nas job-create | the old NAS scheduler was retired together with its API routes
+nas job-delete | the old NAS scheduler was retired together with its API routes
+nas job-run | the old NAS scheduler was retired together with its API routes
+nas job-pause | the old NAS scheduler was retired together with its API routes
+nas job-resume | the old NAS scheduler was retired together with its API routes
+nas job-history | the old NAS scheduler was retired together with its API routes

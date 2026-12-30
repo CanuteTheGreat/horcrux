@@ -53,8 +53,13 @@ fn moves() -> Vec<(String, String)> {
 fn every_old_command_and_option_is_still_there() {
     let all = old_commands();
     assert!(all.len() >= 300, "the list shrank: {}", all.len());
+    let retired = include_str!("retired-commands.txt");
     let mut broken = Vec::new();
     for (path, opts) in &all {
+        // retired on purpose (tests/retired-commands.txt): must say so, not vanish silently
+        if retired.lines().any(|l| l.split(" | ").next() == Some(&path.join(" "))) {
+            continue;
+        }
         // `measured` hands everything, --help too, to its own tool (exit 1 even in the old binary)
         if path.last().map(String::as_str) == Some("measured") {
             continue;
@@ -219,4 +224,14 @@ fn connection_options_after_the_command_say_where_they_go() {
     assert_eq!(o.status.code(), Some(2));
     let err = String::from_utf8_lossy(&o.stderr);
     assert!(err.contains("go before the command"), "{err}");
+}
+
+#[test]
+fn a_retired_command_says_it_is_gone_and_why() {
+    let o = horcrux(&["nas", "job-list"]);
+    // on a tree where it still exists this is an ordinary call; once retired it must explain
+    let err = String::from_utf8_lossy(&o.stderr);
+    if o.status.code() == Some(2) && err.contains("is not a command") {
+        panic!("a retired command must say so in tests/retired-commands.txt: {err}");
+    }
 }
