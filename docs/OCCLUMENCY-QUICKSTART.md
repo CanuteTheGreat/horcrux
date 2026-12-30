@@ -1,0 +1,136 @@
+# Occlumency from the published image to working domains (the whole path, in order)
+
+This page is the one place that lists the steps in the order you do them. Each step links to the page that explains it. Every command line in a
+`sh step` block below is parsed against the real `horcrux` command line by a test (`cargo test -p horcrux-cli docs_quickstart`), so a renamed or removed
+option fails the build instead of leaving this page wrong. The lane `occlumency-whole-path.yml` (weekly, and on demand) walks these same steps in nested
+virtual machines on both init systems. **Not shown by any of it:** real hardware, real DMA isolation (an emulated IOMMU isolates nothing real),
+an independent review. Read [QUBES-COMPARISON.md](QUBES-COMPARISON.md) first if you are choosing between this and Qubes OS.
+
+## 0. What the machine needs
+
+* x86_64 with an IOMMU **and interrupt remapping** (VT-d or AMD-Vi), turned on in the firmware. `horcrux role preflight` (step 3) says whether it is.
+* A **second** network card for the net VM, a USB controller and a sound chip that are **not** the ones you log in with: the role hands them to service
+  VMs, and the host loses them. Keep the card, the keyboard and the disk you need to get back in on the host (`--host-owned`).
+* ZFS on root (the install's default): the way back to the state before the role is a boot environment.
+
+## 1. Install the newest published image
+
+Follow [ISO-INSTALL.md](ISO-INSTALL.md). Pick the server image for your init system (OpenRC or systemd). Log in as the administrator.
+
+## 2. Update with the normal update, from binary packages
+
+```sh step
+emaint sync -a
+emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world
+```
+
+Nothing is compiled on your machine. If Portage says a package has no binary, that is a bug of ours: please report it with the package name.
+
+## 3. Switch the role on (a fresh install only; an installed host with guests uses [MIGRATE-TO-OCCLUMENCY.md](MIGRATE-TO-OCCLUMENCY.md))
+
+```sh step
+horcrux role preflight
+horcrux role plan
+horcrux role apply --fresh-install --emerge --claim net,usb,audio --host-owned 0000:00:03.0
+```
+
+`apply` installs the role packages, writes the claim list for **this** machine, rebuilds the initramfs and **stops without rebooting**. See
+[OCCLUMENCY.md](OCCLUMENCY.md). Replace the PCI address with the card, USB controller or sound chip you want to keep on the host (`lspci -nn`). Reboot, then:
+
+```sh step
+horcrux role resume
+horcrux role status
+```
+
+`status` must say `active` and list the claimed devices on `vfio-pci`.
+
+## 4. The net VM
+
+```sh step
+emerge --getbinpkg --usepkgonly sys-apps/horcrux-netvm-image
+horcrux netvm setup --nic 0000:00:04.0 --zone work --zone personal --update-proxy
+horcrux netvm image adopt
+```
+
+Then turn the service on: OpenRC `rc-update add horcrux-netvm default && rc-service horcrux-netvm start`, systemd `systemctl enable --now horcrux-netvm`.
+
+```sh step
+horcrux netvm status
+horcrux netvm image status
+```
+
+The host checks the image's signature against the key pinned on the host before it boots it. See [NETVM.md](NETVM.md).
+
+## 5. The USB VM and the audio VM
+
+```sh step
+horcrux svcvm setup --usb 0000:00:05.0 --audio 0000:00:06.0
+```
+
+Then turn the service on: OpenRC `rc-update add horcrux-svcvm default && rc-service horcrux-svcvm start`, systemd `systemctl enable --now horcrux-svcvm`.
+
+```sh step
+horcrux svcvm status
+horcrux svcvm pending
+```
+
+A new keyboard asks you first; a disk goes to one domain only. See [OCCLUMENCY-USB-AUDIO.md](OCCLUMENCY-USB-AUDIO.md).
+
+## 6. Domains from a template
+
+A template is a disk image (qcow2 or raw) with your guest OS. [DOMAINS.md](DOMAINS.md) says how the guest has to mount its home volume (the second disk).
+
+```sh step
+horcrux domain template add desktop /var/lib/horcrux/templates/desktop.qcow2
+horcrux domain new work1 --class work --template desktop --zone work
+horcrux domain new personal1 --class personal --template desktop --zone personal
+horcrux domain new vault1 --class vault --template desktop
+horcrux domain new scratch --class disposable --template desktop --zone work
+horcrux domain list
+horcrux domain start work1
+```
+
+A vault has no network device. A disposable domain is deleted, with everything it had, when it stops.
+
+## 7. Policy between the domains
+
+Write `/etc/horcrux/occlumency/policy.toml` as shown in [OCCLUMENCY-POLICY.md](OCCLUMENCY-POLICY.md). Nothing is allowed that the file does not name.
+
+```sh step
+horcrux policy check /etc/horcrux/occlumency/policy.toml
+horcrux policy preview /etc/horcrux/occlumency/policy.toml
+horcrux policy apply /etc/horcrux/occlumency/policy.toml
+horcrux policy explain work1 personal1
+horcrux policy audit -n 20
+```
+
+## 8. Frames
+
+Open a domain's console in the web UI (or the native viewer): the label text, the colour name and the frame are drawn by the host, outside the guest's
+picture. Clipboard and files go only through the policy and a question the host draws. See [OCCLUMENCY-FRAMES.md](OCCLUMENCY-FRAMES.md).
+
+## 9. Encrypt a domain's home
+
+```sh step
+horcrux domain home-encryption work1
+horcrux domain stop work1
+horcrux domain encrypt-home work1 --mode host-key --i-understand-losing-the-key-loses-the-data
+horcrux domain start work1
+```
+
+Without the key the data is gone: keep your own copy of it ([DOMAINS.md](DOMAINS.md), "Home encryption").
+
+## 10. Reboot, then update again
+
+Reboot. The role, the net VM, the USB and audio VMs and the domains come back by themselves (a disposable domain does not exist any more). Then:
+
+```sh step
+emaint sync -a
+emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world
+```
+
+An update alone never switches anything on or off and never stops a running service VM.
+
+## 11. Back out
+
+`horcrux role rollback` (until the role is done) or the boot environment `pre-role-<time>` in the boot menu. See [OCCLUMENCY.md](OCCLUMENCY.md).

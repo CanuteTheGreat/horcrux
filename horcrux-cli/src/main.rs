@@ -213,6 +213,29 @@ mod cli_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Every `horcrux ...` command line in a `sh step` block of docs/OCCLUMENCY-QUICKSTART.md must parse against the real command line:
+    /// a renamed or removed option fails here instead of leaving the guide wrong. (Parsing only: nothing is run.)
+    #[test]
+    fn docs_quickstart_command_lines_parse() {
+        use clap::Parser;
+        let doc = include_str!("../../docs/OCCLUMENCY-QUICKSTART.md");
+        let (mut inside, mut n) = (false, 0);
+        for line in doc.lines() {
+            if line.starts_with("```sh step") {
+                inside = true;
+            } else if line.starts_with("```") {
+                inside = false;
+            } else if inside && line.starts_with("horcrux ") {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                if let Err(e) = Cli::try_parse_from(words.iter().copied()) {
+                    panic!("`{line}` in docs/OCCLUMENCY-QUICKSTART.md does not parse: {e}");
+                }
+                n += 1;
+            }
+        }
+        assert!(n >= 20, "only {n} command lines found: did the markers change?");
+    }
+
     /// The registry (build.rs over commands/*.rs) lists every top-level command, in the
     /// order `horcrux --help` shows them. A new area appears at the end unless its file
     /// carries a `//! registry-order: N` line.
