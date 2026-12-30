@@ -28,4 +28,5 @@ pub mod notification_channels;
 pub mod notification_matchers;
 pub mod observability;
 pub mod prometheus;
+pub mod runtime_client;
 pub mod webhooks;

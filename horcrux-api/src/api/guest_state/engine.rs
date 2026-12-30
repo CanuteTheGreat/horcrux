@@ -415,11 +415,7 @@ async fn load_results(state: &Arc<AppState>) -> BTreeMap<String, GuestResult> {
 async fn cli(bin: &str, args: &[&str], timeout: Duration) -> Result<String> {
     let out = tokio::time::timeout(
         timeout,
-        tokio::process::Command::new(bin)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        horcrux_monitoring::runtime_client::request(bin, args),
     )
     .await
     .map_err(|_| {

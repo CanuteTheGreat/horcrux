@@ -530,36 +530,24 @@ impl MonitoringManager {
     }
 
     async fn discover_containers() -> Result<Vec<String>> {
-        // Podman first (preferred OCI runtime), then Docker
-        for bin in ["podman", "docker"] {
-            if let Ok(output) = tokio::process::Command::new(bin)
-                .arg("ps")
-                .arg("--format")
-                .arg("{{.ID}}")
-                .output()
-                .await
-            {
+        for bin in ["podman", "docker", "lxc-ls"] {
+            let args: &[&str] = if bin == "lxc-ls" {
+                &[]
+            } else {
+                &["ps", "--format", "{{.ID}}"]
+            };
+            if let Ok(output) = crate::runtime_client::request(bin, args).await {
                 if output.status.success() {
-                    let stdout = String::from_utf8_lossy(&output.stdout);
-                    let ids: Vec<String> = stdout.lines().map(|s| s.trim().to_string()).collect();
+                    let ids: Vec<String> = String::from_utf8_lossy(&output.stdout)
+                        .split_whitespace()
+                        .map(str::to_owned)
+                        .collect();
                     if !ids.is_empty() {
                         return Ok(ids);
                     }
                 }
             }
         }
-
-        // Try LXC
-        if let Ok(output) = tokio::process::Command::new("lxc-ls").output().await {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let ids: Vec<String> = stdout.lines().map(|s| s.trim().to_string()).collect();
-                if !ids.is_empty() {
-                    return Ok(ids);
-                }
-            }
-        }
-
         Ok(vec![])
     }
 

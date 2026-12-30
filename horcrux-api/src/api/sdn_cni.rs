@@ -234,9 +234,8 @@ async fn container_pid(state: &AppState, id: &str) -> Result<(u32, String), ApiE
     let run = |prog: &str, args: Vec<String>| {
         let prog = prog.to_string();
         async move {
-            let out = tokio::process::Command::new(&prog)
-                .args(&args)
-                .output()
+            let argv: Vec<_> = args.iter().map(String::as_str).collect();
+            let out = horcrux_monitoring::runtime_client::request(&prog, &argv)
                 .await
                 .map_err(|e| ApiError::Internal(format!("{}: {}", prog, e)))?;
             if !out.status.success() {
