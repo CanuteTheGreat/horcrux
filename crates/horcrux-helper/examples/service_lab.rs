@@ -138,5 +138,8 @@ fn main() {
     fence(FenceAgent::Libvirt, "lab", FenceVerb::Off).unwrap();
     fence(FenceAgent::Ipmi, "bmc", FenceVerb::Reboot).unwrap();
     fence(FenceAgent::Snmp, "pdu", FenceVerb::Off).unwrap();
-    println!("restart, dry run and fences passed, remote={}", client::is_remote());
+    println!(
+        "restart, dry run and fences passed, remote={}",
+        client::is_remote()
+    );
 }

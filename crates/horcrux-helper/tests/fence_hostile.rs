@@ -69,10 +69,20 @@ impl Lab {
             Ok(c) => c,
             Err(_) => return Code::Refused,
         };
-        execute(&self.ctx, Request { v: VERSION, id: 1, call }).code
+        execute(
+            &self.ctx,
+            Request {
+                v: VERSION,
+                id: 1,
+                call,
+            },
+        )
+        .code
     }
     fn fence(&self, agent: &str, target: &str, verb: &str, dry: bool) -> Code {
-        self.run(json!({"op":"fence_action","agent":agent,"target":target,"verb":verb,"dry_run":dry}))
+        self.run(
+            json!({"op":"fence_action","agent":agent,"target":target,"verb":verb,"dry_run":dry}),
+        )
     }
 }
 
@@ -92,7 +102,11 @@ fn refusals_never_start_a_tool() {
         ("libvirt", "-c"),
     ] {
         for dry in [false, true] {
-            assert_eq!(lab.fence(agent, target, "off", dry), Code::Refused, "{agent} {target}");
+            assert_eq!(
+                lab.fence(agent, target, "off", dry),
+                Code::Refused,
+                "{agent} {target}"
+            );
         }
     }
     // an inventory address that is a URI is not an address
@@ -108,11 +122,17 @@ fn refusals_never_start_a_tool() {
         json!({"op":"fence_action","agent":"ipmi","target":"bmc","verb":"off","dry_run":false,"password":"x"}),
         json!({"op":"fence_action","agent":"ipmi","target":"bmc","verb":"off","dry_run":false,"command":"id"}),
     ] {
-        assert!(serde_json::from_value::<Op>(value.clone()).is_err(), "{value}");
+        assert!(
+            serde_json::from_value::<Op>(value.clone()).is_err(),
+            "{value}"
+        );
     }
     // the reboot op is refused while allow_reboot is off
     assert!(!lab.ctx.policy.allow_reboot);
-    assert_eq!(lab.run(json!({"op":"host_power","action":"reboot"})), Code::Refused);
+    assert_eq!(
+        lab.run(json!({"op":"host_power","action":"reboot"})),
+        Code::Refused
+    );
     assert_eq!(lab.log(), "");
 }
 
@@ -122,14 +142,30 @@ fn unsafe_credential_and_inventory_files_never_start_a_tool() {
     let root = lab.root();
     for m in [0o640, 0o604, 0o644, 0o660, 0o666, 0o602] {
         mode(&root.join("bmc/password"), m);
-        assert_eq!(lab.fence("ipmi", "bmc", "status", false), Code::Refused, "{m:o}");
-        assert_eq!(lab.fence("ipmi", "bmc", "status", true), Code::Refused, "{m:o}");
+        assert_eq!(
+            lab.fence("ipmi", "bmc", "status", false),
+            Code::Refused,
+            "{m:o}"
+        );
+        assert_eq!(
+            lab.fence("ipmi", "bmc", "status", true),
+            Code::Refused,
+            "{m:o}"
+        );
         mode(&root.join("bmc/password"), 0o600);
         mode(&root.join("pdu/snmp.conf"), m);
-        assert_eq!(lab.fence("snmp", "pdu", "off", false), Code::Refused, "{m:o}");
+        assert_eq!(
+            lab.fence("snmp", "pdu", "off", false),
+            Code::Refused,
+            "{m:o}"
+        );
         mode(&root.join("pdu/snmp.conf"), 0o600);
         mode(&root.join("fence.toml"), m);
-        assert_eq!(lab.fence("libvirt", "lab", "off", false), Code::Refused, "{m:o}");
+        assert_eq!(
+            lab.fence("libvirt", "lab", "off", false),
+            Code::Refused,
+            "{m:o}"
+        );
         mode(&root.join("fence.toml"), 0o600);
     }
     // a credential directory other users can write to
@@ -185,7 +221,10 @@ fn accepted_calls_use_fixed_layouts_and_no_secret_in_argv() {
         format!("snmpget -v2c 10.0.0.6 1.3.6.1.4.1.318.1.1.4.4.2.1.3.1 conf={conf}"),
     ];
     let log = lab.log();
-    assert_eq!(log.lines().collect::<Vec<_>>(), want.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    assert_eq!(
+        log.lines().collect::<Vec<_>>(),
+        want.iter().map(|s| s.as_str()).collect::<Vec<_>>()
+    );
     assert!(!log.contains("hunter2") && !log.contains("s3cret"));
     // an SNMP reboot needs the inventory's own value
     lab.inventory("[pdu]\nagent='snmp'\naddress='10.0.0.6'\noid='1.3.6'\n");
