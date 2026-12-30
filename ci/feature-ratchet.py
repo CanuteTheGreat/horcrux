@@ -20,17 +20,34 @@ def contract(row):
     }
 
 
+def counts(base):
+    """open gaps and routes without a command, read from docs/features at BASE (None = work tree)."""
+    rows = []
+    if base:
+        names = git("ls-tree", "-r", "--name-only", base, "--", "docs/features").split()
+        rows = [json.loads(git("show", f"{base}:{n}")) for n in names if n.endswith(".json")]
+    else:
+        rows = [json.loads(p.read_text()) for p in Path("docs/features").glob("*.json")]
+    return {
+        "open": sum("open" in r for r in rows),
+        "routes_without_command": sum(
+            "route" in r and not r["commands"] and "exception" not in r for r in rows
+        ),
+    }
+
+
 def check(base):
-    limits = "ci/feature-limits.json"
-    if not git("ls-tree", base, "--", limits):
+    # The counts come from the per-feature files themselves, so two branches that
+    # each add a feature never touch one shared number (no merge conflict).
+    if not git("ls-tree", base, "--", "docs/features"):
         print("First feature inventory")
         return
-    previous = json.loads(git("show", f"{base}:{limits}"))
-    current = json.loads(Path(limits).read_text())
-    errors = [
-        f"{key} increased from {value} to {current[key]}"
-        for key, value in previous.items()
-        if current[key] > value
+    errors = []
+    previous, current = counts(base), counts(None)
+    errors += [
+        f"{key} increased from {previous[key]} to {current[key]}"
+        for key in previous
+        if current[key] > previous[key]
     ]
     for change in git(
         "diff", "--no-renames", "--name-status", base, "HEAD", "--", "docs/features"

@@ -32,8 +32,8 @@ before implementing a missing operation.
 Run `bash ci/lanes/check/feature-sync.sh` on a build host. The light lane
 builds the command tree from clap and evaluates privileges in horcrux-auth.
 Use `--write` to refresh generated files and review the diff. Remove stale
-files for retired operations. Lower the counts in `ci/feature-limits.json` as gaps close.
-The full-history privilege job also compares the limits and each changed feature against the merge base. It rejects a newly open gap or a one-sided control change even after regeneration.
+files for retired operations. The counts are read from the feature files; no shared number file exists, so two branches that add features merge without a conflict.
+The full-history privilege job also compares the counts (open gaps, routes without a command) and each changed feature against the merge base. It rejects a newly open gap or a one-sided control change even after regeneration.
 New unmatched features need a file containing the feature key
 and an exception, for example
 `{"feature":"horcrux example","exception":{"reason":"Local recovery must work when the API is offline","review":"2027-03-01"}}`.
