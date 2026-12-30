@@ -61,6 +61,7 @@ class FirstbootSync(unittest.TestCase):
                 "portageq": 'case "$1" in get_repos) echo gentoo; echo horcrux; echo horcrux-local ;; get_repo_path) echo "$TD/repos/$3" ;; repos_config) printf "[horcrux]\\nsync-uri = https://x\\nauto-sync = Yes\\n[horcrux-local]\\nlocation = /x\\nauto-sync = False\\n" ;; esac',
                 "emaint": emaint,
                 "git": "exit 1",
+                "pgrep": "exit 1",      # whatever else runs on the CI host (emerge of other jobs, containers) is not this test's business
             }
             os.makedirs(d + "/repos/horcrux-local/keep")
             open(d + "/repos/horcrux-local/keep/file", "w").write("private overlay content")

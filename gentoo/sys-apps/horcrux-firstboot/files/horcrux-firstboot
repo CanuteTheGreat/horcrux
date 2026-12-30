@@ -92,7 +92,22 @@ done
 # emerge-webrsync of somebody else runs: it says so and waits (at most FIRSTBOOT_YIELD_MAX seconds, 30 min by default, so a stuck process cannot hold
 # the first boot for ever).
 TREE_LOCK=${FIRSTBOOT_TREE_LOCK:-/run/lock/horcrux-tree-sync.lock}
-portage_busy() { pgrep -x emerge >/dev/null 2>&1 || pgrep -x emaint >/dev/null 2>&1 || pgrep -x emerge-webrsync >/dev/null 2>&1; }
+# Only a process of THIS system counts: pgrep sees every process of the machine, also an emerge inside a container (docker/incus/podman, another
+# mount namespace and another Portage tree) of the owner, or of a build host's other jobs; waiting for those blocked the first boot for up to 30 min.
+# A process is "of this system" when its mount namespace is ours. FIRSTBOOT_PROC is /proc (a test points it at a fake tree). Without namespace
+# information (no /proc/self/ns/mnt) every match counts, as before.
+PROC=${FIRSTBOOT_PROC:-/proc}
+portage_busy() {
+	own=$(readlink "$PROC/self/ns/mnt" 2>/dev/null)
+	for n in emerge emaint emerge-webrsync; do
+		for p in $(pgrep -x "$n" 2>/dev/null); do
+			[ "$p" = "$$" ] && continue
+			[ -z "$own" ] && return 0
+			[ "$(readlink "$PROC/$p/ns/mnt" 2>/dev/null)" = "$own" ] && return 0
+		done
+	done
+	return 1
+}
 sync_trees() {
 	waited=0
 	mkdir -p "$(dirname "$TREE_LOCK")" 2>/dev/null

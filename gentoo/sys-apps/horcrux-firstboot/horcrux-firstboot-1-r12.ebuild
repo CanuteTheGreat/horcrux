@@ -9,6 +9,8 @@ DESCRIPTION="Horcrux first boot: waits for a network without a time limit (headl
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r12 (2026-12-30): the wait for "an emerge / emaint of somebody else" counts only processes of THIS system (same mount namespace). pgrep also saw an emerge
+#   inside a container of the owner (or of other jobs on a shared build host), and the first boot waited up to 30 min for a process that cannot touch its tree.
 # -r11 (2026-12-27): ONE writer of the Portage trees at a time. The first-boot tree sync (emerge-webrsync rewrites the live tree) took no lock and did not look for an
 #   owner's `emaint sync` / `emerge`: both together left the tree without its profiles ("/etc/portage/make.profile is not a symlink", sync "Manifest verification failed",
 #   migrate-old-installs run 64276, 3 legs). It now holds /run/lock/horcrux-tree-sync.lock (horcrux-autoupdate-1-r15 holds it too), starts only when no emerge, emaint or

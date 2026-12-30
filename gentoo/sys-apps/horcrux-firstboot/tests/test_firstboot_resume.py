@@ -118,9 +118,21 @@ class FirstbootResume(unittest.TestCase):
         self.assertIn("resuming an interrupted first boot", out)
         self.assertEqual(self.count("eix"), 1)
 
+    def fake_proc(self, pid, mnt):
+        # a /proc of its own: the host's processes are never looked at. self is in mount namespace 1; pid is in `mnt`
+        base = os.path.join(self.t.name, "proc")
+        for who, ns in (("self", "mnt:[1]"), (str(pid), "mnt:[%d]" % mnt)):
+            os.makedirs(os.path.join(base, who, "ns"), exist_ok=True)
+            link = os.path.join(base, who, "ns", "mnt")
+            if os.path.lexists(link):
+                os.remove(link)
+            os.symlink(ns, link)
+        self.env["FIRSTBOOT_PROC"] = base
+        self.script(os.path.join(self.t.name, "bin", "pgrep"), '[ -e "$FAKE/busy" ] && [ "$2" = emaint ] && { echo %d; exit 0; }; exit 1' % pid)
+
     def test_the_tree_sync_waits_for_an_emaint_or_emerge_of_somebody_else(self):
         # migrate-old-installs 64276: an owner's `emaint sync` and this script's emerge-webrsync rewrote one tree together and left it without its profiles
-        self.script(os.path.join(self.t.name, "bin", "pgrep"), '[ -e "$FAKE/busy" ] && [ "$2" = emaint ] && exit 0; exit 1')
+        self.fake_proc(4242, 1)      # same mount namespace as the first boot: this system's own emaint
         open(self.f("busy"), "w").close()
         p = self.start()
         time.sleep(2.5)
@@ -130,6 +142,21 @@ class FirstbootResume(unittest.TestCase):
         self.assertEqual(p.returncode, 0, out)
         self.assertIn("first-boot tree sync waits for it", out)
         self.assertEqual(self.count("webrsync"), 1)
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_an_emerge_inside_a_container_or_of_another_job_on_the_host_does_not_hold_the_first_boot(self):
+        self.fake_proc(4242, 2)      # another mount namespace (a container): cannot touch this system's trees
+        open(self.f("busy"), "w").close()
+        out = self.finish()
+        self.assertNotIn("waits for it", out)
+        self.assertEqual(self.count("webrsync"), 1)
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_an_own_emerge_that_never_ends_holds_the_sync_only_until_the_limit(self):
+        self.fake_proc(4242, 1)
+        open(self.f("busy"), "w").close()
+        out = self.finish()
+        self.assertIn("syncing anyway", out)
         self.assertTrue(os.path.exists(self.marker))
 
     def test_the_tree_sync_waits_for_the_tree_lock_and_gives_up_waiting_after_the_limit(self):
