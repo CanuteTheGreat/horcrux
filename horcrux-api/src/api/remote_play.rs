@@ -412,43 +412,34 @@ async fn wake(state: &Arc<AppState>, vm: &str, why: &str) {
         .await;
 }
 
-async fn cmd_out(cmd: &str, args: &[&str]) -> Option<String> {
-    let out = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::process::Command::new(cmd).args(args).output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+use super::probes::{unprivileged_probe, Probe};
+
+async fn cmd_out(probe: Probe<'_>) -> Option<String> {
+    let out = tokio::time::timeout(Duration::from_secs(5), unprivileged_probe(probe))
+        .await
+        .ok()?
+        .ok()?;
     out.status
         .success()
         .then(|| String::from_utf8_lossy(&out.stdout).to_string())
 }
 
 async fn nft_apply(table: &str, body: &str) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
+    use horcrux_helper::proto::{NftScript, Op};
     let script = rp::nft_apply_script(table, body);
-    let mut child = tokio::process::Command::new("nft")
-        .args(["-f", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("nft: {e}"))?;
-    if let Some(mut i) = child.stdin.take() {
-        i.write_all(script.as_bytes())
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    let out = tokio::time::timeout(Duration::from_secs(10), child.wait_with_output())
-        .await
-        .map_err(|_| "nft did not finish".to_string())?
+    // nft accepts the implicit add syntax already checked by NftScript.
+    let script = NftScript::new(script.strip_prefix("add ").unwrap_or(&script))
         .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call(Op::NftRuleset {
+            script,
+            check_only: false,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|_| ())
+    .map_err(|e| e.to_string())
 }
 
 fn qga_socket(vm: &VmConfig) -> Option<PathBuf> {
@@ -548,12 +539,12 @@ async fn reconcile(state: &Arc<AppState>, listeners: &mut Listeners) {
     let s = settings();
     let sys = std::path::Path::new(SYS_NET);
     let vms = state.vm_manager.list_vms().await;
-    let addrs = cmd_out("ip", &["-j", "-4", "addr", "show"])
+    let addrs = cmd_out(Probe::Ip4)
         .await
         .map(|t| rp::parse_ip_addr_json(&t))
         .unwrap_or_default();
     let host_nets = rp::host_lan_networks(&addrs, sys);
-    let neigh = cmd_out("ip", &["-j", "-4", "neigh", "show"])
+    let neigh = cmd_out(Probe::Neighbors)
         .await
         .map(|t| rp::parse_ip_neigh_json(&t))
         .unwrap_or_default();

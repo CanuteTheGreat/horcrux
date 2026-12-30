@@ -713,15 +713,7 @@ fn same_subnet(a: std::net::IpAddr, b: std::net::IpAddr, plen: u8) -> bool {
 }
 
 async fn ip(args: &[&str]) -> Result<String, String> {
-    let out = tokio::process::Command::new("ip")
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("ip: {e}"))?;
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    super::host_net::network_command("ip", args).await
 }
 
 /// `addr/prefix` and interface for the configured floating address.

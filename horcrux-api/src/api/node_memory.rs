@@ -370,18 +370,13 @@ pub fn ensure_zram(pol: &Policy) -> bool {
     {
         return false;
     }
-    let ok = |c: &str, a: &[&str]| {
-        std::process::Command::new(c)
-            .args(a)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-    };
-    if Path::new("/run/systemd/system").exists() {
-        ok("systemctl", &["start", "zram-swap.service"])
-    } else {
-        ok("rc-service", &["zram-swap", "start"])
-    }
+    use horcrux_helper::proto::{Op, ServiceUnit, ServiceVerb};
+    horcrux_helper::client::backend()
+        .call(Op::ServiceControl {
+            unit: ServiceUnit::ZramSwap,
+            verb: ServiceVerb::Start,
+        })
+        .is_ok_and(|v| v["ok"] == true)
 }
 
 /// Scheduler directories for one guest: its cgroup (OpenRC `horcrux-vms/<id>`, systemd `horcrux-vms.slice/horcrux-vm-<id>-*.scope`).

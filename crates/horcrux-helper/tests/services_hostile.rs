@@ -114,6 +114,14 @@ fn service_policy_precedes_every_tool() {
         );
     }
     assert_eq!(run(json!({"op":"scan_unmount"})).code, Code::Refused);
+    assert_eq!(run(json!({"op":"interface_address","dev":"eth0","addr":"192.0.2.1","prefix":24,"add":false,"nodad":false})).code, Code::Refused);
+    assert_eq!(
+        run(
+            json!({"op":"port_vlans","port":"eth0","first":0,"last":4095,"add":true,"local":false})
+        )
+        .code,
+        Code::Refused
+    );
     assert!(!log.exists());
     assert_eq!(
         run(json!({"op":"service_control","unit":"corosync","verb":"restart"})).code,

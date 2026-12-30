@@ -535,6 +535,21 @@ pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
                 ],
             )?
         }
+        ZfsQuery::Encryption { dataset } => {
+            readable(ctx, dataset.as_str())?;
+            zfs(
+                ctx,
+                &[
+                    "get",
+                    "-H",
+                    "-o",
+                    "value",
+                    "encryption,keystatus",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?
+        }
         ZfsQuery::Version {} => zfs(ctx, &["version"])?,
         ZfsQuery::Pools {} => zpool(
             ctx,

@@ -454,3 +454,12 @@ known hosts. No SSH executable or SSH key is passed to the helper.
 Import cleanup checks the dataset name and child list before requesting a
 managed, idle dataset deletion. The sandbox reads image metadata through
 `image_info`.
+
+Host networking uses the network operations for bridges, VLANs, links and
+ports. Address edits require the exact interface and CIDR in the root policy,
+for example `interface_addresses = ["br0 192.0.2.5/24"]`. This list defaults
+to empty. VLAN membership changes accept only IDs 1 through 4094 on a bridge
+or its port. Bond creation remains unsupported in helper mode.
+Remote play loads its table through the checked nftables ruleset operation.
+The read probes also cover IP neighbors, findmnt and lsblk. ZFS encryption
+properties require a readable dataset. The zram service is policy-gated.

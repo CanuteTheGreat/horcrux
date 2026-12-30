@@ -13,6 +13,8 @@ pub const DEFAULT_SOCKET: &str = "/run/horcrux-helper/helper.sock";
 #[serde(deny_unknown_fields)]
 pub struct PolicyFile {
     #[serde(default)]
+    pub interface_addresses: Vec<String>,
+    #[serde(default)]
     pub scan_roots: Vec<PathBuf>,
     #[serde(default)]
     pub services: Vec<crate::proto::ServiceUnit>,
@@ -206,6 +208,7 @@ fn d_qemu() -> Vec<PathBuf> {
 /// The checked policy plus the facts about the accounts it names.
 #[derive(Debug, Clone)]
 pub struct Policy {
+    pub interface_addresses: Vec<String>,
     pub scan_roots: Vec<PathBuf>,
     pub services: Vec<crate::proto::ServiceUnit>,
     pub allow_reboot: bool,
@@ -378,6 +381,7 @@ impl Policy {
             san_vgs: f.san_vgs,
             san_devices: f.san_devices,
             scan_roots: f.scan_roots,
+            interface_addresses: f.interface_addresses,
             services: f.services,
             allow_reboot: f.allow_reboot,
             ovs_bridges: f.ovs_bridges,

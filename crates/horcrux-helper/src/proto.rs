@@ -801,6 +801,9 @@ impl ZfsName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "what", deny_unknown_fields)]
 pub enum ZfsQuery {
+    Encryption {
+        dataset: ZfsName,
+    },
     DatasetNames {
         dataset: ZfsName,
     },
@@ -1273,7 +1276,7 @@ macro_rules! service_names {
 }
 
 service_names!(ServiceUnit,
-    Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
+    ZramSwap => "zram-swap", Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
     Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd",
     NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
     Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",
@@ -1295,6 +1298,20 @@ service_names!(PowerAction, Reboot => "reboot");
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Ping {},
+    InterfaceAddress {
+        dev: IfName,
+        addr: std::net::IpAddr,
+        prefix: u8,
+        add: bool,
+        nodad: bool,
+    },
+    PortVlans {
+        port: IfName,
+        first: u16,
+        last: u16,
+        add: bool,
+        local: bool,
+    },
     ScanMount {
         image: AbsPath,
         ro: bool,
@@ -1972,6 +1989,8 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Ping {} => "ping",
+            Op::InterfaceAddress { .. } => "interface_address",
+            Op::PortVlans { .. } => "port_vlans",
             Op::ScanMount { .. } => "scan_mount",
             Op::ScanUnmount {} => "scan_unmount",
             Op::FenceAction { .. } => "fence_action",
@@ -2203,6 +2222,8 @@ impl Op {
     pub fn vm(&self) -> Option<&VmId> {
         match self {
             Op::Ping {}
+            | Op::InterfaceAddress { .. }
+            | Op::PortVlans { .. }
             | Op::ScanMount { .. }
             | Op::ScanUnmount {}
             | Op::FenceAction { .. }

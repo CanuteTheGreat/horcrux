@@ -692,7 +692,7 @@ async fn list_interfaces(
     Json(out)
 }
 
-use super::probes::{Probe, unprivileged_probe};
+use super::probes::{unprivileged_probe, Probe};
 
 async fn ip_json(probe: Probe<'_>) -> serde_json::Value {
     match unprivileged_probe(probe).await {
@@ -702,20 +702,97 @@ async fn ip_json(probe: Probe<'_>) -> serde_json::Value {
 }
 
 async fn run(program: &str, args: &[&str]) -> Result<(), String> {
-    let o = Command::new(program)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("{program}: {e}"))?;
-    if o.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{program} {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
+    network_command(program, args).await.map(|_| ())
+}
+
+/// The direct backend keeps the old host commands. The socket accepts only typed changes.
+pub(super) async fn network_command(program: &str, args: &[&str]) -> Result<String, String> {
+    use horcrux_helper::{
+        client,
+        proto::{IfName, Op},
+    };
+    if !matches!(program, "ip" | "bridge") {
+        return Err("unknown network tool".into());
     }
+    if !client::is_remote()
+        || matches!(
+            args,
+            ["-j", "-4" | "-6", "addr", "show"]
+                | ["-o", "addr", "show", "dev", _]
+                | ["-4", "-o", "addr", "show", "dev", _]
+        )
+    {
+        let o = Command::new(program)
+            .args(args)
+            .output()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !o.status.success() {
+            return Err(format!(
+                "{program} {}: {}",
+                args.join(" "),
+                String::from_utf8_lossy(&o.stderr).trim()
+            ));
+        }
+        return Ok(String::from_utf8_lossy(&o.stdout).into_owned());
+    }
+    let iface = |s: &str| IfName::new(s).map_err(|e| e.to_string());
+    let op = match (program, args) {
+        (
+            "ip",
+            ["link", "add", "name", name, "type", "bridge", "vlan_filtering", vf @ ("0" | "1")],
+        ) => Op::BridgeCreate {
+            name: iface(name)?,
+            vlan_filtering: *vf == "1",
+        },
+        ("ip", ["link", "add", "link", parent, "name", name, "type", "vlan", "id", id]) => {
+            Op::VlanCreate {
+                name: iface(name)?,
+                parent: iface(parent)?,
+                id: id.parse().map_err(|_| "invalid VLAN")?,
+            }
+        }
+        ("ip", ["link", "set", port, "master", bridge]) => Op::BridgePortAdd {
+            port: iface(port)?,
+            bridge: iface(bridge)?,
+        },
+        ("ip", ["link", "set", port, "nomaster"]) => Op::BridgePortRemove { port: iface(port)? },
+        ("ip", ["link", "set", name, state @ ("up" | "down")]) => Op::LinkSetState {
+            name: iface(name)?,
+            up: *state == "up",
+        },
+        ("ip", ["link", "del", name]) => Op::LinkDelete { name: iface(name)? },
+        ("ip", ["addr", verb @ ("add" | "del"), cidr, "dev", dev, rest @ ..])
+            if matches!(rest, [] | ["nodad"]) =>
+        {
+            let (addr, prefix) = cidr.split_once('/').ok_or("missing prefix")?;
+            Op::InterfaceAddress {
+                dev: iface(dev)?,
+                addr: addr.parse().map_err(|_| "invalid address")?,
+                prefix: prefix.parse().map_err(|_| "invalid prefix")?,
+                add: *verb == "add",
+                nodad: !rest.is_empty(),
+            }
+        }
+        ("bridge", ["vlan", verb @ ("add" | "del"), "dev", port, "vid", range, rest @ ..])
+            if matches!(rest, [] | ["self"]) =>
+        {
+            let (a, b) = range.split_once('-').unwrap_or((range, range));
+            Op::PortVlans {
+                port: iface(port)?,
+                first: a.parse().map_err(|_| "invalid VLAN")?,
+                last: b.parse().map_err(|_| "invalid VLAN")?,
+                add: *verb == "add",
+                local: !rest.is_empty(),
+            }
+        }
+        _ => return Err("unsupported helper network operation".into()),
+    };
+    tokio::task::spawn_blocking(move || client::backend().call(op))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(|_| String::new())
+        .map_err(|e| e.to_string())
 }
 
 /// Global addresses of interface `dev` (`ip -j addr`).
@@ -834,8 +911,7 @@ pub fn wanted_vlans(b: &ManagedBridge, port: &str) -> BTreeSet<u16> {
 /// What the kernel has on `port` (`bridge -j vlan show dev`).
 async fn kernel_vlans(port: &str) -> BTreeSet<u16> {
     let mut set = BTreeSet::new();
-    if let Ok(o) = unprivileged_probe(Probe::Vlans(port)).await
-    {
+    if let Ok(o) = unprivileged_probe(Probe::Vlans(port)).await {
         if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
             for e in v.as_array().into_iter().flatten() {
                 for x in e["vlans"].as_array().into_iter().flatten() {

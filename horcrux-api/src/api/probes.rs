@@ -1,6 +1,10 @@
 //! Fixed reads under the API account. No joins, password changes or service actions.
 #[derive(Clone, Copy)]
 pub(crate) enum Probe<'a> {
+    Ip4,
+    Neighbors,
+    FindMount(&'a str),
+    BlockType(&'a str),
     Links,
     Addresses(&'a str),
     Ports(&'a str),
@@ -22,10 +26,14 @@ pub(crate) enum Probe<'a> {
 impl<'a> Probe<'a> {
     fn command(self) -> (&'static str, Vec<&'a str>) {
         match self {
-            Self::Links => ("ip",vec!["-j","-d","link","show"]),
-            Self::Addresses(dev) => ("ip",vec!["-j","addr","show","dev",dev]),
-            Self::Ports(name) => ("ip",vec!["-j","link","show","master",name]),
-            Self::Vlans(port) => ("bridge",vec!["-j","vlan","show","dev",port]),
+            Self::Ip4 => ("ip", vec!["-j", "-4", "addr", "show"]),
+            Self::Neighbors => ("ip", vec!["-j", "-4", "neigh", "show"]),
+            Self::FindMount(path) => ("findmnt", vec!["-n", "-o", "SOURCE,FSTYPE", "-T", path]),
+            Self::BlockType(dev) => ("lsblk", vec!["-s", "-n", "-o", "TYPE", dev]),
+            Self::Links => ("ip", vec!["-j", "-d", "link", "show"]),
+            Self::Addresses(dev) => ("ip", vec!["-j", "addr", "show", "dev", dev]),
+            Self::Ports(name) => ("ip", vec!["-j", "link", "show", "master", name]),
+            Self::Vlans(port) => ("bridge", vec!["-j", "vlan", "show", "dev", port]),
             Self::AdInfo => ("net", vec!["ads", "info"]),
             Self::AdTest => ("net", vec!["ads", "testjoin"]),
             Self::Tickets => ("klist", vec![]),
@@ -78,7 +86,15 @@ mod tests {
     #[test]
     fn exact_probe_programs() {
         let programs = [
-            Links, Addresses("a"), Ports("b"), Vlans("c"), AdInfo,
+            Ip4,
+            Neighbors,
+            FindMount("/"),
+            BlockType("/dev/sda"),
+            Links,
+            Addresses("a"),
+            Ports("b"),
+            Vlans("c"),
+            AdInfo,
             AdTest,
             Tickets,
             Keytab("path"),
@@ -95,7 +111,15 @@ mod tests {
         assert_eq!(
             programs,
             [
-                "ip","ip","ip","bridge","net",
+                "ip",
+                "ip",
+                "findmnt",
+                "lsblk",
+                "ip",
+                "ip",
+                "ip",
+                "bridge",
+                "net",
                 "net",
                 "klist",
                 "klist",

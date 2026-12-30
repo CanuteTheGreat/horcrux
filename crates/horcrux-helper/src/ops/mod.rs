@@ -114,6 +114,20 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
         Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
         Op::ScanUnmount {} => scan::unmount(ctx),
+        Op::InterfaceAddress {
+            dev,
+            addr,
+            prefix,
+            add,
+            nodad,
+        } => net::address(ctx, dev, *addr, *prefix, *add, *nodad),
+        Op::PortVlans {
+            port,
+            first,
+            last,
+            add,
+            local,
+        } => net::port_vlans(ctx, port, *first, *last, *add, *local),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,

@@ -99,11 +99,24 @@ fn existing(dir: &Path) -> &Path {
     p
 }
 
-async fn run(bin: &str, args: &[&str]) -> Option<String> {
-    let fut = tokio::process::Command::new(bin)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output();
+use crate::api::probes::{unprivileged_probe, Probe as ReadProbe};
+
+async fn encryption(ds: &str) -> Option<String> {
+    use horcrux_helper::proto::{Op, ZfsName, ZfsQuery};
+    let dataset = ZfsName::new(ds).ok()?;
+    let reply = tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call(Op::ZfsQuery {
+            query: ZfsQuery::Encryption { dataset },
+        })
+    })
+    .await
+    .ok()?
+    .ok()?;
+    Some(reply["text"].as_str()?.to_owned())
+}
+
+async fn run(probe: ReadProbe<'_>) -> Option<String> {
+    let fut = unprivileged_probe(probe);
     let o = tokio::time::timeout(Duration::from_secs(15), fut)
         .await
         .ok()?
@@ -117,7 +130,7 @@ async fn run(bin: &str, args: &[&str]) -> Option<String> {
 /// What `dir` is stored on (the directory need not exist yet).
 pub async fn probe(dir: &Path) -> Probe {
     let at = existing(dir).to_string_lossy().into_owned();
-    let Some(out) = run("findmnt", &["-n", "-o", "SOURCE,FSTYPE", "-T", &at]).await else {
+    let Some(out) = run(ReadProbe::FindMount(&at)).await else {
         return Probe::unknown(format!(
             "cannot tell what {at} is stored on (findmnt failed)"
         ));
@@ -130,13 +143,7 @@ pub async fn probe(dir: &Path) -> Probe {
     }
     if fs == "zfs" {
         let ds = src.as_str();
-        return match run(
-            "zfs",
-            &["get", "-H", "-o", "value", "encryption,keystatus", ds],
-        )
-        .await
-        .and_then(|o| parse_zfs_props(&o))
-        {
+        return match encryption(ds).await.and_then(|o| parse_zfs_props(&o)) {
             Some((enc, key)) if enc != "off" && enc != "-" && key == "available" => {
                 Probe::yes("zfs-native", format!("ZFS dataset {ds}, {enc}"))
             }
@@ -149,7 +156,7 @@ pub async fn probe(dir: &Path) -> Probe {
     }
     let dev = strip_subvol(&src);
     if dev.starts_with("/dev/") {
-        return match run("lsblk", &["-s", "-n", "-o", "TYPE", dev]).await {
+        return match run(ReadProbe::BlockType(dev)).await {
             Some(o) if lsblk_has_crypt(&o) => {
                 Probe::yes("luks", format!("{dev} ({fs}) on a LUKS/dm-crypt volume"))
             }

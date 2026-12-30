@@ -430,20 +430,7 @@ fn run_dir(state: &AppState) -> PathBuf {
 }
 
 async fn sh(program: &str, args: &[&str]) -> Result<String, String> {
-    let o = Command::new(program)
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| format!("{program}: {e}"))?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).to_string())
-    } else {
-        Err(format!(
-            "{program} {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr).trim()
-        ))
-    }
+    super::host_net::network_command(program, args).await
 }
 
 fn pid_of(dir: &FsPath, id: &str) -> Option<u32> {
@@ -465,7 +452,12 @@ fn is_running(dir: &FsPath, id: &str) -> bool {
 
 async fn stop_dnsmasq(dir: &FsPath, id: &str) {
     if let Some(pid) = pid_of(dir, id) {
-        let _ = sh("kill", &["-TERM", &pid.to_string()]).await;
+        if let Ok(n @ 2..) = i32::try_from(pid) {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(n),
+                nix::sys::signal::Signal::SIGTERM,
+            );
+        }
         for _ in 0..50 {
             if pid_of(dir, id).is_none() {
                 break;
@@ -473,7 +465,12 @@ async fn stop_dnsmasq(dir: &FsPath, id: &str) {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
         if pid_of(dir, id).is_some() {
-            let _ = sh("kill", &["-KILL", &pid.to_string()]).await;
+            if let Ok(n @ 2..) = i32::try_from(pid) {
+                let _ = nix::sys::signal::kill(
+                    nix::unistd::Pid::from_raw(n),
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
         }
     }
     let _ = std::fs::remove_file(dir.join(format!("{id}.pid")));

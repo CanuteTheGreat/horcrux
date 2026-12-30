@@ -371,6 +371,80 @@ pub fn module_load(ctx: &Ctx, name: &ModuleName) -> OpResult {
     Ok(serde_json::Value::Null)
 }
 
+pub fn address(
+    ctx: &Ctx,
+    dev: &IfName,
+    addr: IpAddr,
+    prefix: u8,
+    add: bool,
+    nodad: bool,
+) -> OpResult {
+    if prefix > if addr.is_ipv4() { 32 } else { 128 } || (nodad && (!add || addr.is_ipv4())) {
+        return Err(OpError::refused("invalid address prefix or nodad"));
+    }
+    let cidr = format!("{addr}/{prefix}");
+    let pair = format!("{} {cidr}", dev.as_str());
+    if ctx.enforce && !ctx.policy.interface_addresses.contains(&pair) {
+        return Err(OpError::refused("interface address absent from policy"));
+    }
+    let mut args = vec![
+        "addr",
+        if add { "add" } else { "del" },
+        &cidr,
+        "dev",
+        dev.as_str(),
+    ];
+    if nodad {
+        args.push("nodad");
+    }
+    ip(ctx, &args)?;
+    Ok(serde_json::Value::Null)
+}
+
+pub fn port_vlans(
+    ctx: &Ctx,
+    port: &IfName,
+    first: u16,
+    last: u16,
+    add: bool,
+    local: bool,
+) -> OpResult {
+    if !(1..=4094).contains(&first) || !(first..=4094).contains(&last) {
+        return Err(OpError::refused("invalid VLAN range"));
+    }
+    if ctx.enforce {
+        if local {
+            exact(ctx, "self VLAN", port, &[LinkKind::Bridge])?;
+        } else if !ctx
+            .net
+            .sys_class_net
+            .join(port.as_str())
+            .join("brport")
+            .is_dir()
+        {
+            return Err(OpError::refused("not a bridge port"));
+        }
+    }
+    let range = if first == last {
+        first.to_string()
+    } else {
+        format!("{first}-{last}")
+    };
+    let mut args = vec![
+        "vlan",
+        if add { "add" } else { "del" },
+        "dev",
+        port.as_str(),
+        "vid",
+        &range,
+    ];
+    if local {
+        args.push("self");
+    }
+    super::tap::TapEnv::run(&ctx.net.bridge, &args).map_err(OpError::failed)?;
+    Ok(serde_json::Value::Null)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
