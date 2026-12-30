@@ -1,11 +1,13 @@
 name: Bump horcrux-bin
 
-# app-emulation/horcrux-bin installs the prebuilt manager tarball (the daily-image asset). It used to be ONE Portage version for every
-# tarball, so a host with FEATURES=buildpkg + --usepkg/--getbinpkg reinstalled a stale binary package on `emerge -1 horcrux-bin`
-# (lab 2026-11-10). Portage matches binary packages by version, so every new tarball needs a NEW version: this job cuts
-# gentoo/app-emulation/horcrux-bin/horcrux-bin-<X.Y.Z>_pre<YYYYMMDDHHMM>.ebuild (X.Y.Z = Cargo version without -dev; docs/VERSIONING.md; gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh) when the
-# published daily tarball changed; overlay-sync then publishes it to horcrux-overlay. The daily publish has no change signal for this repo
-# (the image workflows upload to the GitHub mirror), so it polls, like overlay-sync. Idempotent: an unchanged tarball changes nothing.
+# app-emulation/horcrux-bin installs the prebuilt manager tarball. Portage matches binary packages by version, so every new tarball needs a NEW
+# version (a host with FEATURES=buildpkg + --usepkg/--getbinpkg reinstalled a stale binary package on `emerge -1 horcrux-bin`, lab 2026-11-10): this job cuts
+# gentoo/app-emulation/horcrux-bin/horcrux-bin-<X.Y.Z>_pre<YYYYMMDDHHMM>.ebuild (X.Y.Z = Cargo version without -dev; docs/VERSIONING.md;
+# gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh) for the newest PAYLOAD that payload-daily.yml published (ci/payload-publish.sh: built from a main
+# commit with green CI, signed, YYYYMMDDHHMM = the commit's time), pinned to its sha256; overlay-sync then publishes it to horcrux-overlay. Images no longer
+# publish a manager tarball of their own (a release tag's versioned one excepted), so nothing older can compete with the payload. It polls, like overlay-sync,
+# and payload-daily dispatches it right after a publish. Idempotent: an unchanged payload changes nothing. (The rolling asset horcrux-manager-daily-x86_64.tar.zst
+# is now only an alias that payload-daily moves to the newest payload for the versions cut before; this job no longer reads it.)
 
 on:
   schedule:
@@ -23,7 +25,7 @@ concurrency:
 
 jobs:
   bump:
-    name: Cut a new horcrux-bin version for the current daily manager tarball
+    name: Cut a new horcrux-bin version for the newest published payload
     runs-on: arm64-light  # light git/curl job; never queue it behind heavy x86 builds
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 15
@@ -34,26 +36,33 @@ jobs:
           fetch-depth: 1
           token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Read the published daily tarballs
+      - name: Read the newest published payload
         id: asset
         run: |
           set -eu
           api=https://api.github.com/repos/CanuteTheGreat/horcrux/releases/tags/daily
           curl -fsS --retry 6 --retry-delay 15 --retry-all-errors --max-time 60 -H 'Accept: application/vnd.github+json' "$api" -o /tmp/rel.json
-          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          python3 -I - <<'PY' >> "$GITHUB_OUTPUT"
           import json, re
           r = json.load(open("/tmp/rel.json"))
           by = {a["name"]: a for a in r["assets"]}
-          x = by.get("horcrux-manager-daily-x86_64.tar.zst")
-          if not x:
-              raise SystemExit("no x86_64 manager tarball on the daily release")
-          stamp = re.sub(r"[^0-9]", "", x["updated_at"])[:12]
           def sha(a):
               d = (a or {}).get("digest") or ""
               return d.split(":", 1)[1] if d.startswith("sha256:") else ""
-          print("stamp=" + stamp)
-          print("sx=" + sha(x))
-          print("sa=" + sha(by.get("horcrux-manager-daily-aarch64.tar.zst")))
+          # A payload (ci/payload-publish.sh, workflow payload-daily) is published as horcrux-manager-<X.Y.Z>_pre<stamp>-<arch>.tar.zst + .asc and
+          # horcrux-payload-<X.Y.Z>_pre<stamp>.meta (uploaded last: no meta = not published yet). The stamp is the commit time, so the version says it.
+          best = None
+          for n in by:
+              m = re.fullmatch(r"horcrux-payload-(\d+\.\d+\.\d+)_pre(\d{12})\.meta", n)
+              if not m: continue
+              base, stamp = m.groups()
+              x = by.get("horcrux-manager-%s_pre%s-x86_64.tar.zst" % (base, stamp)); a = by.get("horcrux-manager-%s_pre%s-aarch64.tar.zst" % (base, stamp))
+              if sha(x) and sha(a) and "horcrux-manager-%s_pre%s-x86_64.tar.zst.asc" % (base, stamp) in by and (best is None or stamp > best[1]):
+                  best = (base, stamp, sha(x), sha(a))
+          if best is None:
+              print("stamp=")
+          else:
+              print("base=" + best[0]); print("stamp=" + best[1]); print("sx=" + best[2]); print("sa=" + best[3])
           PY
 
       - name: Cut the ebuild
@@ -63,8 +72,9 @@ jobs:
         run: |
           set -eu
           d=gentoo/app-emulation/horcrux-bin
-          if [ -z "${{ steps.asset.outputs.sx }}" ]; then echo "::error::the release API gave no sha256 digest for the x86_64 tarball; not cutting a version without a checksum"; exit 1; fi
-          out=$(bash $d/bump-horcrux-bin.sh --stamp "${{ steps.asset.outputs.stamp }}" --sha256-x86_64 "${{ steps.asset.outputs.sx }}" --sha256-aarch64 "${{ steps.asset.outputs.sa }}") || rc=$?
+          if [ -z "${{ steps.asset.outputs.stamp }}" ]; then echo "no payload is published yet (nothing to cut)"; exit 0; fi
+          if [ -z "${{ steps.asset.outputs.sx }}" ] || [ -z "${{ steps.asset.outputs.sa }}" ]; then echo "::error::no sha256 digest for a tarball of the payload; not cutting a version without a checksum"; exit 1; fi
+          out=$(bash $d/bump-horcrux-bin.sh --immutable --base "${{ steps.asset.outputs.base }}" --stamp "${{ steps.asset.outputs.stamp }}" --sha256-x86_64 "${{ steps.asset.outputs.sx }}" --sha256-aarch64 "${{ steps.asset.outputs.sa }}") || rc=$?
           echo "$out"
           case "${rc:-0}" in 0) ;; 2) echo "stamp not newer than the existing ebuild: nothing to do"; exit 0;; *) exit "${rc}";; esac
           case "$out" in unchanged*) exit 0;; esac
@@ -73,7 +83,7 @@ jobs:
           # or test_newest_horcrux_bin_has_its_release fails and installs keep the previous build id
           git add -A $d gentoo/sys-apps/horcrux-release
           pv=$(printf '%s\n' "$out" | sed -n 's#^created .*/horcrux-bin-\(.*\)\.ebuild$#\1#p' | head -1)
-          git commit -q -m "gentoo: horcrux-bin ${pv:-0.1.0_p${{ steps.asset.outputs.stamp }}} for the current daily manager tarball (stale binpkgs never satisfy it) [skip ci]; no version bump"
+          git commit -q -m "gentoo: horcrux-bin ${pv:-${{ steps.asset.outputs.base }}_pre${{ steps.asset.outputs.stamp }}} for the published payload (stale binpkgs never satisfy it) [skip ci]; no version bump"
           if [ "${DRY:-false}" = true ]; then git show --stat HEAD; exit 0; fi
           # The job token (bot) cannot push to main (pre-receive hook answers 500, first real run 2026-11-10): push with a write deploy key
           # of this repo (secret HORCRUX_BUMP_DEPLOY_KEY). The commit message also needs `no version bump` for the repo's version hook.

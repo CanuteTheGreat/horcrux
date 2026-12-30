@@ -41,12 +41,12 @@ RUN --mount=type=cache,target=/cache/target,sharing=locked --mount=type=cache,ta
     for i in 1 2 3; do cargo fetch --locked && break || { echo "cargo fetch failed (try $i), clearing unpacked registry sources (stale half-unpacked crate from an interrupted build)"; rm -rf /usr/local/cargo/registry/src; [ $i = 3 ] && exit 1; }; done; \
     case "$(uname -m)" in x86_64) cpu=x86-64-v2; trip=X86_64_UNKNOWN_LINUX_GNU;; aarch64) cpu=generic; trip=AARCH64_UNKNOWN_LINUX_GNU;; riscv64) cpu=generic-rv64; trip=RISCV64GC_UNKNOWN_LINUX_GNU;; *) echo "unsupported arch"; exit 1;; esac; \
     export CARGO_TARGET_${trip}_RUSTFLAGS="-C target-cpu=$cpu"; \
-    cargo build --release -p horcrux-api -p horcrux-cli -p horcrux-relay; \
+    cargo build --release -p horcrux-api -p horcrux-cli -p horcrux-relay -p horcrux-helper; \
     (cd horcrux-api/horcrux-ui && CARGO_TARGET_DIR=/cache/target-wasm trunk build --release); \
     mkdir -p /out/usr/bin /out/usr/share/horcrux/ui; \
-    cp /cache/target/release/horcrux /cache/target/release/horcrux-api /cache/target/release/horcrux-relay /out/usr/bin/; \
+    cp /cache/target/release/horcrux /cache/target/release/horcrux-api /cache/target/release/horcrux-relay /cache/target/release/horcrux-helperd /out/usr/bin/; \
     /out/usr/bin/horcrux-api incus list >/dev/null; \
-    python3 build/live-iso/common/check-cpu-baseline.py /out/usr/bin/horcrux /out/usr/bin/horcrux-api /out/usr/bin/horcrux-relay; \
+    python3 build/live-iso/common/check-cpu-baseline.py /out/usr/bin/horcrux /out/usr/bin/horcrux-api /out/usr/bin/horcrux-relay /out/usr/bin/horcrux-helperd; \
     cp -r horcrux-api/horcrux-ui/dist/. /out/usr/share/horcrux/ui/; \
     mkdir -p /out/etc/init.d /out/etc/conf.d; \
     printf 'COMMIT=%s\nBUILD_EPOCH=%s\nCHANNEL=%s\nVERSION=%s\n' "$HORCRUX_BUILD_COMMIT" "$HORCRUX_BUILD_EPOCH" "$HORCRUX_BUILD_CHANNEL" \
@@ -68,7 +68,7 @@ COPY crates/horcrux-vm/data/gaming-compat.toml /out/usr/share/horcrux/gaming-com
 RUN set -e; apt-get update && apt-get install -y --no-install-recommends zstd && rm -rf /var/lib/apt/lists/*; \
     mkdir -p /out/usr/share/horcrux/prebuilt; cd /out; chmod 0755 etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence etc/init.d/horcrux-relay; \
     tar --zstd -cf /out/usr/share/horcrux/prebuilt/horcrux-manager-$(uname -m).tar.zst --owner=0 --group=0 \
-        usr/bin/horcrux usr/bin/horcrux-api usr/bin/horcrux-relay usr/share/horcrux/ui usr/share/horcrux/build-info usr/share/horcrux/gpu-quirks.toml usr/share/horcrux/gaming-compat.toml etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence etc/init.d/horcrux-relay etc/conf.d/horcrux-api; \
+        usr/bin/horcrux usr/bin/horcrux-api usr/bin/horcrux-relay usr/bin/horcrux-helperd usr/share/horcrux/ui usr/share/horcrux/build-info usr/share/horcrux/gpu-quirks.toml usr/share/horcrux/gaming-compat.toml etc/init.d/horcrux-api etc/init.d/horcrux-guests etc/init.d/horcrux-ha-fence etc/init.d/horcrux-relay etc/conf.d/horcrux-api; \
     tar --zstd -tf /out/usr/share/horcrux/prebuilt/horcrux-manager-$(uname -m).tar.zst | grep -c . ; ls -l /out/usr/share/horcrux/prebuilt/
 FROM scratch
 COPY --from=app /out/ /out/

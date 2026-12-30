@@ -1,6 +1,7 @@
 #!/bin/bash
 # Cut a new, strictly newer horcrux-bin version for a new manager tarball (see the STALE BINPKGS note in horcrux-bin-0.1.0.ebuild).
-#   bump-horcrux-bin.sh [--dir DIR] [--stamp YYYYMMDDHHMM] [--base X.Y.Z] [--sha256-x86_64 H] [--sha256-aarch64 H] [--keep N]
+#   bump-horcrux-bin.sh [--dir DIR] [--stamp YYYYMMDDHHMM] [--base X.Y.Z] [--sha256-x86_64 H] [--sha256-aarch64 H] [--keep N] [--immutable]
+#   (--immutable: the tarball is the payload's versioned asset horcrux-manager-<version>-<arch>.tar.zst, see ci/payload-publish.sh)
 #   bump-horcrux-bin.sh --release X.Y.Z [--dir DIR] [--sha256-x86_64 H] [--sha256-aarch64 H]
 # Version scheme (docs/VERSIONING.md): a DAILY is horcrux-bin-<base>_pre<stamp>.ebuild, base = the X.Y.Z of the workspace version in Cargo.toml
 # (main carries X.Y.Z-dev between releases, so a daily sorts above the last release and below the release it leads up to), stamp = UTC build
@@ -12,13 +13,14 @@
 # refused (exit 2): Portage versions only go up, an older one would be invisible to `emerge -u`.
 # Also cuts sys-apps/horcrux-release (os-release VERSION/BUILD_ID) with the same version.
 set -eu
-dir="$(cd "$(dirname "$0")" && pwd)"; stamp=""; sx=""; sa=""; keep=3; base=""; rel=""
+dir="$(cd "$(dirname "$0")" && pwd)"; stamp=""; sx=""; sa=""; keep=3; base=""; rel=""; immutable=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --dir) dir=$2; shift 2;;
     --stamp) stamp=$2; shift 2;;
     --base) base=$2; shift 2;;
     --release) rel=$2; shift 2;;
+    --immutable) immutable=1; shift;;
     --sha256-x86_64) sx=$2; shift 2;;
     --sha256-aarch64) sa=$2; shift 2;;
     --keep) keep=$2; shift 2;;
@@ -33,7 +35,7 @@ vcmp() { python3 -I "$relkit" vercmp "$1" "$2"; }
 for h in "$sx" "$sa"; do [ -z "$h" ] || [ "${#h}" = 64 ] || { echo "sha256 must be 64 hex digits" >&2; exit 64; }; done
 tmpl="$dir/horcrux-bin-0.1.0.ebuild"
 [ -s "$tmpl" ] || { echo "no $tmpl" >&2; exit 66; }
-fill() { sed -e "s/^HORCRUX_MANAGER_SHA256_x86_64=\"\"/HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"/" -e "s/^HORCRUX_MANAGER_SHA256_aarch64=\"\"/HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"/" "$1"; }
+fill() { sed -e "s/^HORCRUX_MANAGER_SHA256_x86_64=\"\"/HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"/" -e "s/^HORCRUX_MANAGER_SHA256_aarch64=\"\"/HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"/" ${immutable:+-e 's/^HORCRUX_MANAGER_IMMUTABLE=""/HORCRUX_MANAGER_IMMUTABLE="1"/'} "$1"; }
 # versions of every real ebuild of a package dir (the template 0.1.0 is not one), highest first
 versions() { (cd "$1" && ls "$2"-[0-9]*.ebuild 2>/dev/null | sed -e "s/^$2-//" -e 's/\.ebuild$//' | grep -vx '0\.1\.0' || true) | python3 -I "$relkit" order $(cat) 2>/dev/null | tac; }
 

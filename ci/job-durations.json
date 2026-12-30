@@ -481,6 +481,13 @@
    "usual_min": 1.0
   }
  },
+ "payload-daily.yml": {
+  "gate": {
+   "best_min": 0.3,
+   "samples": 0,
+   "usual_min": 0.5
+  }
+ },
  "privgate.yml": {
   "gate": {
    "best_min": 0.1,

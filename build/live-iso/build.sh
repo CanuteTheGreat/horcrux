@@ -68,7 +68,10 @@ docker build $PLAT -f project/Dockerfile.app --build-arg JOBS=$JOBS $HXARGS -t $
 # the manager tarball (what app-emulation/horcrux-bin installs) is kept next to the ISO so the daily release can publish it: horcrux-bin fetches
 # .../releases/download/daily/horcrux-manager-daily-<arch>.tar.zst on an installed machine, and that asset never existed (404; the 3 test laptops could not
 # install the manager until the lab copied the tarball out of the app image by hand)
-if [ "$PROJECT" = horcrux ]; then
+# Only a release tag keeps it for publishing (the versioned horcrux-manager-vX.Y.Z-<arch> asset). A daily image does NOT publish a manager tarball any more:
+# the package's updates come from the payload (ci/payload-publish.sh, workflow payload-daily), built from a main commit with green CI, and an image
+# that finishes hours later from an older commit must not replace it with an older one (2026-12-30).
+if [ "$PROJECT" = horcrux ] && [ "${GITHUB_REF_TYPE:-}" = tag ]; then
   mkdir -p "$OUT/mgr"; _mc=$(docker create $PLAT "$TAG-app" true 2>/dev/null) \
     && docker cp "$_mc:/out/usr/share/horcrux/prebuilt/." "$OUT/mgr/" >/dev/null 2>&1; [ -z "$_mc" ] || docker rm -f "$_mc" >/dev/null 2>&1 || true
 fi

@@ -33,6 +33,9 @@ HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 # this version was cut for (a replaced daily asset fails loudly instead of installing under the wrong version).
 HORCRUX_MANAGER_SHA256_x86_64=""
 HORCRUX_MANAGER_SHA256_aarch64=""
+# "1" in a version cut for a payload (ci/payload-publish.sh): its tarball is the immutable asset horcrux-manager-${PV}-<arch>.tar.zst of the release `daily`,
+# signed and pinned by the two checksums above, so a mismatch is an error exactly like a release asset. Empty: the rolling daily asset (older cuts, 0.1.0).
+HORCRUX_MANAGER_IMMUTABLE=""
 RESTRICT="network-sandbox mirror strip"    # tarball fetch at src_unpack; the binaries are already stripped/cross built
 LICENSE="GPL-2"
 SLOT="0"
@@ -92,7 +95,9 @@ _tarball_name() { echo "horcrux-manager-$(uname -m).tar.zst"; }
 # daily builds (and the 0.1.0 template) fetch the rolling daily asset; a release fetches the asset of ITS tag, which never changes
 _is_release() { [[ ${PV} != 0.1.0 && ${PV} != *_pre* && ${PV} != *_p[0-9]* ]]; }
 _default_url() {
-	if _is_release; then
+	if [[ -n ${HORCRUX_MANAGER_IMMUTABLE:-} ]]; then
+		echo "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-manager-${PV}-$(uname -m).tar.zst"
+	elif _is_release; then
 		echo "https://github.com/CanuteTheGreat/horcrux/releases/download/v${PV}/horcrux-manager-v${PV}-$(uname -m).tar.zst"
 	else
 		echo "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-manager-daily-$(uname -m).tar.zst"
@@ -111,7 +116,7 @@ src_unpack() {
 		want=${!want_var}
 		if [[ -n ${want} && -z ${HORCRUX_MANAGER_URL} ]]; then
 			got=$(sha256sum "${t}" | cut -d' ' -f1)
-			if [[ ${got} != "${want}" ]] && _is_release; then
+			if [[ ${got} != "${want}" ]] && { _is_release || [[ -n ${HORCRUX_MANAGER_IMMUTABLE:-} ]]; }; then
 				die "the release tarball ${url} does not match the checksum this ebuild was cut for (expected ${want}, got ${got}): a release asset must never change"
 			elif [[ ${got} != "${want}" ]]; then
 				# The daily asset is republished on every main build, several times a day, and the overlay only learns of it at the next

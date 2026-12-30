@@ -1,0 +1,248 @@
+name: Payload daily (updates for installed systems)
+
+# Ron 2026-12-07: "all Gentoo based projects must update via normal emerge, never need a new image"; owner rule: software and kernel come as packages,
+# images only for first installs, security fixes first. Images are built for collections of changes and rarely, so the manager that installed systems get
+# by `emerge -u horcrux-bin` must not come from them. Same shape as Patronus' payload-nightly.yml; ci/payload-publish.sh holds the logic.
+#   1. gate: the newest main commit whose ci.yml run is green; nothing runs unless something the package ships changed since the last payload AND
+#      (the last payload is 20 h old, OR a commit since carries the trailer `Security-Fix: yes` (goes at once), OR this is a manual run with force=yes);
+#      never a version that is not strictly newer than what is out (release assets and horcrux-overlay on GitHub)
+#   2. build the manager natively per architecture with the image's own application stage (build/live-iso/project/Dockerfile.app: the binaries horcrux,
+#      horcrux-api, horcrux-relay, horcrux-helperd, the web UI, the same portable CPU baseline), staged on the GitHub release `daily`
+#   3. check (the gate before publishing): the new package installed over the newest published one on a real installation in a VM, OpenRC and systemd:
+#      the service comes up, the CLI answers, the data stays (tools/vmtest/scenarios/payload_update.py). Red = nothing is published.
+#   4. publish: sign (the release key), attach horcrux-manager-<X.Y.Z>_pre<commit time>-<arch>.tar.zst(.asc) + horcrux-payload-<pv>.meta, and
+#      dispatch bump-horcrux-bin, which cuts the ebuild and (overlay-sync) puts it into horcrux-overlay. Images publish no manager tarball any more.
+# Runs every 15 minutes as a cheap gate (a run that finds nothing to do is one small job), on demand (workflow_dispatch), and never on push.
+# The shared build cache (rw-build-cache) cannot hand over what CI built: it serves only third-party crates and keys them per distro (CI is ubuntu, this
+# build is debian bookworm); the build reuses its own BuildKit cache mounts on the runner instead.
+
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'yes = publish even when nothing relevant changed or the last payload is recent (never an older version than the one that is out)'
+        required: false
+        default: 'no'
+      dry:
+        description: 'yes = build and run the update check, publish nothing (with `sha`: for a branch commit that is not on main yet)'
+        required: false
+        default: 'no'
+      sha:
+        description: 'only with dry=yes: build and check this commit instead of the newest green main commit'
+        required: false
+        default: ''
+
+concurrency:
+  group: "payload-daily-${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Is a payload due?
+    runs-on: arm64-light
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 15
+    outputs:
+      go: ${{ steps.g.outputs.go }}
+      sha: ${{ steps.g.outputs.sha }}
+      stamp: ${{ steps.g.outputs.stamp }}
+      base: ${{ steps.g.outputs.base }}
+      pv: ${{ steps.g.outputs.pv }}
+      old_pv: ${{ steps.g.outputs.old_pv }}
+      dry: ${{ github.event.inputs.dry }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.sha != '' && github.event.inputs.sha || 'main' }}   # a dry run of a branch commit uses that commit's own script
+          fetch-depth: 0
+      - id: g
+        env:
+          PAYLOAD_FORCE: ${{ github.event.inputs.force }}
+          PAYLOAD_DRY: ${{ github.event.inputs.dry }}
+          PAYLOAD_SHA_OVERRIDE: ${{ github.event.inputs.sha }}
+        run: bash ci/payload-publish.sh gate
+
+  build-x86_64:
+    name: Payload x86_64
+    needs: [gate]
+    if: ${{ needs.gate.outputs.go == 'yes' }}
+    runs-on: nightly-x86_64   # the payload is built natively (payload-publish.sh refuses a foreign arch)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Build and stage
+        env:
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -eu
+          command -v zstd >/dev/null || bash ci/apt-install.sh zstd
+          bash ci/payload-publish.sh build x86_64 /tmp/payload-out
+      - uses: actions/upload-artifact@v3
+        with:
+          name: payload-x86_64
+          retention-days: 2
+          path: /tmp/payload-out/horcrux-payload-src-*-x86_64.tar.zst
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+  build-aarch64:
+    name: Payload aarch64
+    needs: [gate]
+    if: ${{ needs.gate.outputs.go == 'yes' }}
+    runs-on: nightly-arm64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 600
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Build and stage
+        env:
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          set -eu
+          command -v zstd >/dev/null || bash ci/apt-install.sh zstd
+          bash ci/payload-publish.sh build aarch64 /tmp/payload-out
+      - uses: actions/upload-artifact@v3
+        with:
+          name: payload-aarch64
+          retention-days: 2
+          path: /tmp/payload-out/horcrux-payload-src-*-aarch64.tar.zst
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+
+  check:
+    name: Update check (${{ matrix.init }})
+    needs: [gate, build-x86_64]
+    if: ${{ needs.gate.outputs.go == 'yes' }}
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: true
+      max-parallel: 1   # one nested-VM lab at a time
+      matrix:
+        init: [openrc, systemd]
+    env:
+      VMTEST_CACHE: /tmp/vmtest-cache
+      OUT: /tmp/payload-check-out
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl zstd >/dev/null
+          ls -l /dev/kvm
+      - uses: actions/download-artifact@v3
+        with:
+          name: payload-x86_64
+          path: payload-in
+      - name: Fetch the newest published image and cut the candidate ebuild
+        env:
+          SHA: ${{ needs.gate.outputs.sha }}
+          BASE: ${{ needs.gate.outputs.base }}
+          STAMP: ${{ needs.gate.outputs.stamp }}
+        run: |
+          set -eu
+          mkdir -p /tmp/pc && cd /tmp/pc
+          cp "$GITHUB_WORKSPACE"/payload-in/*.tar.zst horcrux-manager-x86_64.tar.zst
+          curl -fsSL --retry 3 -o image.iso "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso"
+          curl -fsSL --retry 3 -o image.iso.sha256 "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso.sha256"
+          [ "$(cut -d' ' -f1 image.iso.sha256)" = "$(sha256sum image.iso | cut -d' ' -f1)" ] || { echo "::error::the published image does not match its checksum"; exit 1; }
+          cd "$GITHUB_WORKSPACE"
+          d=/tmp/pc/repo/app-emulation/horcrux-bin; mkdir -p "$d"
+          cp -r gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild gentoo/app-emulation/horcrux-bin/files gentoo/app-emulation/horcrux-bin/metadata.xml "$d"/
+          bash gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh --dir "$d" --immutable --base "$BASE" --stamp "$STAMP" --sha256-x86_64 "$(sha256sum /tmp/pc/horcrux-manager-x86_64.tar.zst | cut -d' ' -f1)"
+          ls "$d"
+      - name: Install the candidate over the newest published package
+        env:
+          PV: ${{ needs.gate.outputs.pv }}
+          OLD_PV: ${{ needs.gate.outputs.old_pv }}
+          SHA: ${{ needs.gate.outputs.sha }}
+        run: |
+          cd tools/vmtest && python3 -u -m vmtest run scenarios/payload_update.py --arg iso=/tmp/pc/image.iso --arg tarball=/tmp/pc/horcrux-manager-x86_64.tar.zst \
+            --arg ebuild_dir=/tmp/pc/repo --arg pv="$PV" --arg old_pv="$OLD_PV" --arg commit="$SHA" --arg init=${{ matrix.init }} --out $OUT/${{ matrix.init }}
+      - name: Evidence (always)
+        if: always()
+        run: |
+          cat $OUT/*/result.json 2>/dev/null | head -c 6000 || true
+          exit 0
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: payload-check-${{ matrix.init }}
+          retention-days: 7
+          path: |
+            /tmp/payload-check-out/*/result.json
+            /tmp/payload-check-out/*/payload-emerge.log
+
+  publish:
+    name: Sign, publish, cut the version
+    needs: [gate, build-x86_64, build-aarch64, check]
+    if: ${{ needs.gate.outputs.go == 'yes' && needs.gate.outputs.dry != 'yes' }}
+    runs-on: arm64-light
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          fetch-depth: 1
+      - uses: actions/download-artifact@v3
+        with:
+          name: payload-x86_64
+          path: /tmp/payload-work
+      - uses: actions/download-artifact@v3
+        with:
+          name: payload-aarch64
+          path: /tmp/payload-work
+      - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Publish
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}   # the key the image release jobs sign with (common/sign-artifacts.sh checks it against keys/release-signing.asc)
+          FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+          PAYLOAD_PV: ${{ needs.gate.outputs.pv }}
+          PAYLOAD_STAMP: ${{ needs.gate.outputs.stamp }}
+        run: |
+          set -eu
+          bash ci/apt-install.sh gnupg zstd
+          bash ci/payload-publish.sh publish /tmp/payload-work
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
