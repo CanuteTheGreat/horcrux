@@ -12,6 +12,8 @@ chmod 600 "$conf/fence.toml"
 if [[ $mode == systemd ]]; then
     cp /deploy/systemd/horcrux-helper.service /etc/systemd/system/
     cat > /etc/systemd/system/corosync.service <<'UNIT'
+[Unit]
+StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 RemainAfterExit=yes
@@ -46,6 +48,7 @@ for install in new upgrade; do
         helper start
         remote deny
         helper stop
+        rm -f /run/horcrux-helper/helper.sock
         test ! -s /run/starts
     else
         cp /deploy/helper/policy.toml "$conf/policy.toml"
@@ -55,6 +58,7 @@ for install in new upgrade; do
     helper start
     remote
     helper stop
+    rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab
     test "$(wc -l < /run/starts)" = 3
 done
