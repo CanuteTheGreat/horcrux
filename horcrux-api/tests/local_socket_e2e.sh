@@ -23,7 +23,7 @@ trap cleanup EXIT
 DEV=(--device /dev/net/tun)
 if [ -e /dev/kvm ] && [ "${HX_NO_KVM:-0}" != 1 ]; then DEV+=(--device /dev/kvm); echo "KVM: yes"; else echo "KVM: no (TCG)"; fi
 docker run -d --name "$NAME" --hostname lsnode --privileged "${DEV[@]}" \
-  --memory 4g "$IMAGE" sleep 7200 >/dev/null
+  --memory 4g ${HX_SIBLING_ARGS:-} "$IMAGE" sleep 7200 >/dev/null   # HX_SIBLING_ARGS: e.g. --cpuset-cpus 0-3 for a loaded-host series
 hx_sibling_apt_prep "$NAME"
 # Never let this container change host-global sysctls (see ci/sysctl-guard.sh).
 bash "$HERE/../../ci/sysctl-guard.sh" harden "$NAME"

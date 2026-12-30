@@ -1544,6 +1544,22 @@ impl LxcManager {
                 container.id
             )));
         }
+        // The state flips to STOPPED while lxc may still be tearing the
+        // container down (monitor, cgroup, mounts): lxc-wait returns when the
+        // container is really in STOPPED, bounded, and says so when it is not.
+        phase("waiting for the old container to end (lxc-wait)");
+        let _ = run(
+            self.lxc("wait", &container.name)
+                .args(["-s", "STOPPED", "-t", "60"]),
+            "lxc-wait",
+        )
+        .await;
+        if self.get_container_status(&container.name).await? != ContainerStatus::Stopped {
+            return Err(Error::Conflict(format!(
+                "container {} is still shutting down (it has not reached STOPPED after 60 s); nothing was started. Force off it?",
+                container.id
+            )));
+        }
         phase("starting the container again");
         self.start_container(container).await
     }

@@ -225,7 +225,7 @@ impl VmManager {
         let vm = self.qemu_vm(id).await?;
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            if !QemuManager::process_running(&vm.id) {
+            if !QemuManager::process_running(&vm.id) && qemu::vm_live_pids(&vm).is_empty() {
                 qemu::cleanup_after_exit(&vm).await;
                 self.record_status(id, VmStatus::Stopped).await?;
                 return Ok(true);
@@ -248,6 +248,78 @@ impl VmManager {
             db.update_vm(&config).await?;
         }
         Ok(config)
+    }
+
+    /// The guest powered off: wait for the REAL end of its QEMU (a process
+    /// that is still closing its disks counts as running: the start's guard
+    /// refuses a second QEMU next to it), with progress, a stated limit and
+    /// a clear answer when it does not end. Only then is the VM recorded as
+    /// stopped. Force off (or `force`) kills what is left.
+    async fn finish_exit(
+        &self,
+        id: &str,
+        vm: &qemu::QemuVm,
+        force: bool,
+        guard: &PowerGuard,
+    ) -> Result<VmConfig> {
+        self.finish_exit_within(id, vm, force, guard, exit_wait_limit())
+            .await
+    }
+
+    async fn finish_exit_within(
+        &self,
+        id: &str,
+        vm: &qemu::QemuVm,
+        force: bool,
+        guard: &PowerGuard,
+        limit: Duration,
+    ) -> Result<VmConfig> {
+        let started = tokio::time::Instant::now();
+        let r = loop {
+            let left = limit.saturating_sub(started.elapsed());
+            let step = left.min(Duration::from_secs(1));
+            match qemu::wait_vm_exited(vm, step, &|_, _| {}).await {
+                Ok(()) => break Ok(()),
+                Err(e) => {
+                    if guard.cancelled() {
+                        return Err(Error::Conflict(format!(
+                            "VM {id}: cancelled, Force off was requested"
+                        )));
+                    }
+                    guard.phase(
+                        &format!(
+                            "the guest powered off; waiting for QEMU (process {}) to close the disks, {} s left",
+                            e.pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
+                            left.as_secs()
+                        ),
+                        Some(left),
+                    );
+                    if left.is_zero() {
+                        break Err(e);
+                    }
+                }
+            }
+        };
+        if let Err(e) = r {
+            if force {
+                tracing::warn!(
+                    "VM {id}: QEMU {:?} still ending after {} s, killing it",
+                    e.pids,
+                    limit.as_secs()
+                );
+                guard.phase("QEMU did not end, forcing it off", None);
+                return self.stop_vm_unguarded(id).await;
+            }
+            return Err(Error::Conflict(format!(
+                "VM {id} is still shutting down: QEMU process {} has not ended after {} s and still \
+                 has the disk open. Nothing was started. Force off? (Force off kills it now: the Force off button, `horcrux vm stop {id}`, or `horcrux vm restart {id} --force`.)",
+                e.pids.iter().map(|p| p.to_string()).collect::<Vec<_>>().join(", "),
+                limit.as_secs(),
+                id = id
+            )));
+        }
+        qemu::cleanup_after_exit(vm).await;
+        self.record_status(id, VmStatus::Stopped).await
     }
 
     /// Clean shutdown (`qm shutdown`): ACPI power button, then wait up to
@@ -293,8 +365,7 @@ impl VmManager {
         let deadline = tokio::time::Instant::now() + timeout;
         while tokio::time::Instant::now() < deadline {
             if !QemuManager::process_running(&vm.id) {
-                qemu::cleanup_after_exit(&vm).await;
-                return self.record_status(id, VmStatus::Stopped).await;
+                return self.finish_exit(id, &vm, force, guard).await;
             }
             if guard.cancelled() {
                 return Err(Error::Conflict(format!(
@@ -304,8 +375,7 @@ impl VmManager {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
         if !QemuManager::process_running(&vm.id) {
-            qemu::cleanup_after_exit(&vm).await;
-            return self.record_status(id, VmStatus::Stopped).await;
+            return self.finish_exit(id, &vm, force, guard).await;
         }
         if force {
             tracing::warn!(
@@ -879,6 +949,16 @@ pub(super) async fn change_medium(disk: &std::path::Path, iso: Option<&str>) -> 
     qmp_command(&sock, cmd).await.map(|_| ())
 }
 
+/// How long a power action waits for a QEMU whose guest has powered off to
+/// really end (default 120 s; `HORCRUX_VM_EXIT_WAIT_SECS` overrides).
+fn exit_wait_limit() -> Duration {
+    std::env::var("HORCRUX_VM_EXIT_WAIT_SECS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(|s| Duration::from_secs(s.clamp(1, 3600)))
+        .unwrap_or(Duration::from_secs(120))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,5 +1062,70 @@ mod tests {
         assert!(prepare_hardware(&mut c).is_ok());
         c.hardware.nets.push(nic(None));
         assert!(prepare_hardware(&mut c).is_err());
+    }
+
+    /// The guest has powered off but QEMU (pidfile already gone) still closes
+    /// its disks: the reboot's wait ends with the process, stays a Conflict
+    /// that says so when it does not end, and never records Stopped early.
+    #[tokio::test]
+    async fn finish_exit_waits_for_the_process_and_answers_when_it_does_not_end() {
+        use std::os::unix::process::CommandExt;
+        let mgr = VmManager::new();
+        let id = format!("hxfin-{}", std::process::id());
+        let mut c = cfg(VmHypervisor::Qemu);
+        c.id = id.clone();
+        c.name = id.clone();
+        c.status = VmStatus::Running;
+        let vm = mgr.qemu.vm_from_config(&c);
+        mgr.vms.write().await.insert(id.clone(), vm.clone());
+        let spawn = |script: &str| {
+            let ch = std::process::Command::new("sh")
+                .arg0("qemu-system-fake")
+                .args(["-c", script, "qemu", "-pidfile", &qemu::pidfile(&id)])
+                .spawn()
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+            ch
+        };
+        let term = |ch: &std::process::Child| {
+            let _ = nix::sys::signal::kill(
+                nix::unistd::Pid::from_raw(ch.id() as i32),
+                nix::sys::signal::Signal::SIGTERM,
+            );
+        };
+        // ends after 3 s
+        let mut ch = spawn("trap 'sleep 3; exit 0' TERM; while true; do sleep 0.05; done");
+        term(&ch);
+        let guard = mgr.power_guard(&id, PowerKind::Reboot).await.unwrap();
+        let t = std::time::Instant::now();
+        let r = mgr
+            .finish_exit_within(&id, &vm, false, &guard, Duration::from_secs(30))
+            .await
+            .unwrap();
+        assert_eq!(r.status, VmStatus::Stopped);
+        assert!(t.elapsed() >= Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(qemu::vm_live_pids(&vm).is_empty());
+        let _ = ch.wait();
+        // never ends
+        mgr.record_status(&id, VmStatus::Running).await.unwrap();
+        let mut ch = spawn("trap '' TERM; while true; do sleep 0.05; done");
+        term(&ch);
+        let err = mgr
+            .finish_exit_within(&id, &vm, false, &guard, Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        assert!(err.to_string().contains("still shutting down"), "{err}");
+        assert!(err.to_string().contains("Force off"), "{err}");
+        assert_eq!(
+            mgr.get_vm(&id)
+                .await
+                .map(|v| v.status)
+                .unwrap_or(VmStatus::Running),
+            VmStatus::Running,
+            "must not be recorded as stopped"
+        );
+        let _ = ch.kill();
+        let _ = ch.wait();
     }
 }

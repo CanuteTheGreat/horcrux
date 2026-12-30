@@ -244,6 +244,100 @@ async fn wait_dead(pids: &[u32], limit: std::time::Duration) -> bool {
     }
 }
 
+/// Wait for the real end of `pid`: a pidfd turns readable when the process
+/// has exited (no polling interval, no sleep). Falls back to short polls when
+/// the kernel has no pidfd_open or the pid is not ours to watch. A zombie
+/// leader with a live worker thread is still "alive" (`pid_alive`), so the
+/// pidfd is only a wake-up and `pid_alive` has the last word.
+async fn wait_pid_end(pid: u32, limit: std::time::Duration) -> bool {
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let deadline = tokio::time::Instant::now() + limit;
+    while pid_alive(pid) {
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let fd =
+            unsafe { nix::libc::syscall(nix::libc::SYS_pidfd_open, pid as nix::libc::pid_t, 0) };
+        let woke = if fd >= 0 {
+            let owned = unsafe { OwnedFd::from_raw_fd(fd as i32) };
+            // SAFETY: `owned` is a valid pidfd that the AsyncFd now owns until it is dropped.
+            match unsafe {
+                tokio::io::unix::AsyncFd::register_with_interest(
+                    owned,
+                    tokio::io::Interest::READABLE,
+                )
+            } {
+                Ok(afd) => tokio::time::timeout(deadline - now, afd.readable())
+                    .await
+                    .is_ok(),
+                Err(_) => false,
+            }
+        } else {
+            false
+        };
+        if !woke {
+            // no pidfd (or the wait timed out): a short poll step
+            tokio::time::sleep(std::time::Duration::from_millis(50).min(deadline - now)).await;
+        } else if pid_alive(pid) {
+            // leader gone, a worker thread still runs: re-check shortly
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+    true
+}
+
+/// Every live QEMU that is (still) part of VM `vm`: by its `-pidfile`
+/// argument and by its disks. The same set `start_vm` refuses to start next
+/// to, so waiting for it to be empty makes the start's guard pass.
+pub fn vm_live_pids(vm: &QemuVm) -> Vec<u32> {
+    let mut pids = qemu_pids_for(&vm.id);
+    for d in vm.all_disks() {
+        for p in qemu_pids_using(&d.path) {
+            if !pids.contains(&p) {
+                pids.push(p);
+            }
+        }
+    }
+    pids
+}
+
+/// The old QEMU of a stop is still ending after the limit.
+#[derive(Debug)]
+pub struct StillEnding {
+    pub pids: Vec<u32>,
+}
+
+/// Wait up to `limit` for every QEMU of the VM to be really gone (its disk
+/// released), calling `progress(pids, seconds_waited)` about once a second.
+/// Returns at once when none is left; `Err(StillEnding)` at the limit.
+pub async fn wait_vm_exited(
+    vm: &QemuVm,
+    limit: std::time::Duration,
+    progress: &(dyn Fn(&[u32], u64) + Send + Sync),
+) -> std::result::Result<(), StillEnding> {
+    let start = tokio::time::Instant::now();
+    let deadline = start + limit;
+    loop {
+        let pids = vm_live_pids(vm);
+        if pids.is_empty() {
+            return Ok(());
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err(StillEnding { pids });
+        }
+        progress(&pids, (now - start).as_secs());
+        let step = (deadline - now).min(std::time::Duration::from_secs(1));
+        // all of them, in parallel, for at most one progress step
+        let _ = tokio::time::timeout(
+            step,
+            futures::future::join_all(pids.iter().map(|p| wait_pid_end(*p, step))),
+        )
+        .await;
+    }
+}
+
 /// The process state letter of `pid` ("D" = uninterruptible sleep).
 fn proc_state(pid: u32) -> char {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
@@ -2063,7 +2157,11 @@ impl QemuManager {
     /// Whether the QEMU process for `vm_id` (per its pidfile) is alive (see
     /// `qemu_running_from_pidfile`: not a zombie, and still QEMU).
     pub fn process_running(vm_id: &str) -> bool {
+        // QEMU unlinks its pidfile early in its exit, while it still closes
+        // the disks: without the pidfile a VM that is still ending would
+        // read as stopped and a restart would start a second QEMU on it.
         qemu_running_from_pidfile(std::path::Path::new(&pidfile(vm_id)))
+            || !qemu_pids_for(vm_id).is_empty()
     }
 
     /// Start a QEMU virtual machine
@@ -5182,6 +5280,144 @@ esac
             "stop_vm kept waiting after QEMU exited: {waited:?}"
         );
         assert!(!std::path::Path::new(&pf).exists(), "pidfile removed");
+    }
+
+    /// A "QEMU" for `vm` that names the VM's -pidfile (found by
+    /// `qemu_pids_for`) but has NO pidfile on disk: what QEMU looks like while
+    /// it closes its disks after it unlinked the pidfile. `script` decides how
+    /// it reacts to SIGTERM.
+    fn ending_qemu(script: &str, vm: &QemuVm) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        let child = std::process::Command::new("sh")
+            .arg0("qemu-system-fake")
+            .args(["-c", script, "qemu", "-pidfile", &pidfile(&vm.id)])
+            .spawn()
+            .unwrap();
+        // let sh install its trap
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        child
+    }
+
+    fn term(child: &std::process::Child) {
+        let _ = nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(child.id() as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        );
+    }
+
+    #[tokio::test]
+    async fn a_qemu_without_pidfile_still_counts_as_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = temp_vm(dir.path(), "nopf");
+        assert!(!QemuManager::process_running(&v.id));
+        let mut c = ending_qemu(
+            "trap 'sleep 1; exit 0' TERM; while true; do sleep 0.05; done",
+            &v,
+        );
+        assert!(
+            QemuManager::process_running(&v.id),
+            "ending QEMU without pidfile must not read as stopped"
+        );
+        term(&c);
+        wait_vm_exited(&v, std::time::Duration::from_secs(10), &|_, _| {})
+            .await
+            .unwrap();
+        assert!(!QemuManager::process_running(&v.id));
+        let _ = c.wait();
+    }
+
+    /// QEMU needing 1, 10 and 60 s to end after the stop: the wait returns
+    /// when (and not before) the process is gone, and reports progress.
+    #[tokio::test]
+    async fn wait_vm_exited_waits_for_a_qemu_that_needs_1_10_and_60_seconds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut tasks = Vec::new();
+        for secs in [1u64, 10, 60] {
+            let v = temp_vm(dir.path(), &format!("late{secs}"));
+            let mut c = ending_qemu(
+                &format!("trap 'sleep {secs}; exit 0' TERM; while true; do sleep 0.05; done"),
+                &v,
+            );
+            let pid = c.id();
+            term(&c);
+            let t = std::time::Instant::now();
+            tasks.push(tokio::spawn(async move {
+                let ticks = std::sync::atomic::AtomicU32::new(0);
+                let r = wait_vm_exited(&v, std::time::Duration::from_secs(120), &|_, _| {
+                    ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                })
+                .await;
+                let took = t.elapsed();
+                let gone = !pid_alive(pid);
+                let _ = tokio::task::spawn_blocking(move || c.wait()).await;
+                (
+                    secs,
+                    r.is_ok(),
+                    gone,
+                    took,
+                    ticks.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            }));
+        }
+        for t in tasks {
+            let (secs, ok, gone, took, ticks) = t.await.unwrap();
+            assert!(ok && gone, "{secs} s: returned before the process ended");
+            assert!(
+                took >= std::time::Duration::from_secs(secs),
+                "{secs} s: returned after only {took:?}"
+            );
+            assert!(
+                took < std::time::Duration::from_secs(secs + 3),
+                "{secs} s: kept waiting after the end: {took:?}"
+            );
+            if secs >= 10 {
+                assert!(
+                    ticks >= (secs as u32) / 2,
+                    "{secs} s: progress was reported {ticks} times"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn wait_vm_exited_says_still_ending_for_a_qemu_that_never_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = temp_vm(dir.path(), "never");
+        let mut c = ending_qemu("trap '' TERM; while true; do sleep 0.05; done", &v);
+        term(&c);
+        let t = std::time::Instant::now();
+        let e = wait_vm_exited(&v, std::time::Duration::from_secs(2), &|_, _| {})
+            .await
+            .unwrap_err();
+        let took = t.elapsed();
+        assert_eq!(e.pids, vec![c.id()]);
+        assert!(
+            took >= std::time::Duration::from_secs(2) && took < std::time::Duration::from_secs(4),
+            "{took:?}"
+        );
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+
+    /// The guard against a second QEMU stays: a start by somebody else while
+    /// the old QEMU still runs is refused (Conflict, 409).
+    #[tokio::test]
+    async fn a_start_next_to_a_running_or_ending_qemu_is_still_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = temp_vm(dir.path(), "second");
+        let mut c = ending_qemu(
+            "trap 'sleep 30; exit 0' TERM; while true; do sleep 0.05; done",
+            &v,
+        );
+        term(&c); // ending, no pidfile
+        let err = QemuManager::new().start_vm(&v).await.unwrap_err();
+        assert!(matches!(err, horcrux_common::Error::Conflict(_)), "{err:?}");
+        assert!(
+            err.to_string().contains("not starting a second one"),
+            "{err}"
+        );
+        let _ = c.kill();
+        let _ = c.wait();
     }
 
     #[tokio::test]
