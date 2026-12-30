@@ -343,6 +343,15 @@ Everything arrives with a normal package update; nothing changes until the owner
   requests). It is red when one of them needs root again.
 * `crates/horcrux-helper/tests/hostile.rs` sends the helper, over the real socket, everything it must refuse: unknown operations,
   `..`, symlinks, other VMs' ids and files, oversized and cut-off frames, floods, and a path swapped while requests go in.
+* `horcrux-api/tests/helper_storage_init_e2e.sh systemd|openrc API HELPERD` runs the storage family against **real ZFS** (kernel module
+  of the host, userland in a privileged container, pools are loop files `hxpool` and `hxsys`, never a disk): switch off (API as root,
+  in-process), switch on (API as the account `horcrux`, helper from the shipped unit or init script), the full volume lifecycle through
+  the REST API in both, an "upgraded" volume made by an older version (refused until `adopt`), and every refusal (wipe the system
+  pool, destroy another product's data in the same pool, a dataset without the mark, a mounted volume, `..`, a free command line),
+  then back to switch off. Needs a host with the ZFS module, so it is a lab step, not part of CI. Traps met: the kernel opens a file
+  vdev with the host's view of the path (bind-mount the pool directory at the same path), a container has no udev (the script makes
+  the `/dev/zvol` nodes itself), pools belong to the host kernel (the script destroys its own pools on exit), Debian is the image for
+  OpenRC (Ubuntu 24.04 and 26.04 have no `openrc` package for arm64).
 * Fuzz targets `helper_request` (the parser) and `helper_command_line` (the command-line check) run in `fuzz.yml`.
 
 ## Files the package ships, and how they were tried
