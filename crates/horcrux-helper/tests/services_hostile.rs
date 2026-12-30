@@ -128,7 +128,49 @@ fn service_policy_precedes_every_tool() {
         Code::Ok
     );
     assert!(matches!(
-        std::fs::read_to_string(log).unwrap().trim(),
+        std::fs::read_to_string(&log).unwrap().trim(),
         "corosync restart" | "restart corosync"
     ));
+    std::fs::remove_file(&log).unwrap();
+    let images = dir.path().join("images");
+    std::fs::create_dir(&images).unwrap();
+    std::fs::create_dir(dir.path().join("run")).unwrap();
+    let image = images.join("lab.raw");
+    std::fs::write(&image, [0u8; 4096]).unwrap();
+    let request = |ro| json!({"op":"scan_mount","image":image,"ro":ro});
+    assert_eq!(run(request(false)).code, Code::Refused);
+    let link = images.join("alias.raw");
+    std::os::unix::fs::symlink(&image, &link).unwrap();
+    assert_eq!(
+        run(json!({"op":"scan_mount","image":link,"ro":true})).code,
+        Code::Refused
+    );
+    assert!(!log.exists());
+    for (name, response) in [
+        ("losetup", "/dev/loop42"),
+        ("lsblk", "/dev/loop4p1 ext4\n/dev/loop42p1 ext4"),
+    ] {
+        std::fs::write(
+            dir.path().join(name),
+            format!(
+                "#!/bin/sh\necho \"$@\" >> '{}'\necho '{}'\n",
+                log.display(),
+                response
+            ),
+        )
+        .unwrap();
+    }
+    assert_eq!(run(request(true)).code, Code::Ok);
+    assert_eq!(run(request(true)).code, Code::Refused);
+    assert_eq!(run(json!({"op":"scan_unmount"})).code, Code::Ok);
+    assert_eq!(
+        run(json!({"op":"sys_group_member","group":"horcrux-audit","user":"alice","add":true}))
+            .code,
+        Code::Ok
+    );
+    let calls = std::fs::read_to_string(log).unwrap();
+    assert!(calls.contains("--read-only --partscan -- "));
+    assert!(calls.contains("-i -t ext4 -o ro,nosuid,nodev,noexec,noload /dev/loop42p1 "));
+    assert!(calls.contains("--detach /dev/loop42"));
+    assert!(calls.contains("-a alice horcrux-audit"));
 }

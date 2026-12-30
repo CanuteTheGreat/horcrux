@@ -658,11 +658,35 @@ impl FencingManager {
             .cloned()
             .unwrap_or_else(|| "private".to_string());
 
+        // Net-SNMP accepts a private per-invocation configuration directory.
+        // Keep it alive across the await and never put the community in argv.
+        if community.is_empty()
+            || community
+                .chars()
+                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '#' | '"' | '\\'))
+        {
+            return FencingResult::Failed("Unsupported SNMP community syntax".into());
+        }
+        let config = match tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+        {
+            Ok(dir) => dir,
+            Err(_) => return FencingResult::Failed("Cannot create SNMP config directory".into()),
+        };
+        if std::fs::write(
+            config.path().join("snmp.conf"),
+            format!("defCommunity {community}\n"),
+        )
+        .is_err()
+        {
+            return FencingResult::Failed("Cannot write SNMP config".into());
+        }
         if matches!(action, FencingAction::Status) {
             let mut cmd = tokio::process::Command::new("snmpget");
-            cmd.arg("-v2c")
-                .arg("-c")
-                .arg(&community)
+            cmd.env("SNMPCONFPATH", config.path())
+                .kill_on_drop(true)
+                .arg("-v2c")
                 .arg(&device.address)
                 .arg(&outlet_oid);
 
@@ -720,9 +744,9 @@ impl FencingManager {
         };
 
         let mut cmd = tokio::process::Command::new("snmpset");
-        cmd.arg("-v2c")
-            .arg("-c")
-            .arg(&community)
+        cmd.env("SNMPCONFPATH", config.path())
+            .kill_on_drop(true)
+            .arg("-v2c")
             .arg(&device.address);
         cmd.arg(&outlet_oid);
         cmd.args(value.split_whitespace());
