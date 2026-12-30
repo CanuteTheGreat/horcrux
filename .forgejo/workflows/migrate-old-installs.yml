@@ -27,13 +27,32 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    # PM 2026-12-30: the big VM workflows are spaced. ci/kvm-gate.py says why a run is skipped; nothing is dropped (see its header).
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 15
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+      leg: ${{ steps.g.outputs.leg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/kvm-gate.py --workflow migrate-old-installs.yml --job Migrate --gap-h 24 --no-rerun-red --legs baseline-openrc-zfs,baseline-openrc-ext4,current-gnome-openrc-zfs,current-gnome-systemd-zfs,current-kde-openrc-zfs,current-kde-systemd-zfs,current-server-openrc-zfs,current-server-systemd-zfs --paths 'gentoo/sys-apps/horcrux-core/**,gentoo/sys-apps/horcrux-be/**,gentoo/sys-apps/horcrux-occlumency/**,crates/horcrux-convert/src/migrate/**,tools/vmtest/scenarios/migrate_old_install.py,tools/vmtest/vmtest/**'
   migrate:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     name: Migrate (${{ matrix.name }})
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 900
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         include:
           - {name: baseline-openrc-zfs,        fs: zfs,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
@@ -48,27 +67,27 @@ jobs:
       OUT: /tmp/migrate-out
     steps:
       - uses: actions/checkout@v4
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
       - name: Job stall guard
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Host deps
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm
       - name: Fetch the image
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
         run: |
           curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
           if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
       - name: Install, update, migrate, go back, power cuts
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
-        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
         run: |
           cat $OUT/*/result.json 2>/dev/null | head -c 8000 || true
           python3 - $OUT/*/result.json <<'PY' || true
@@ -86,10 +105,10 @@ jobs:
           PY
           exit 0
       - name: Job stall guard report
-        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
-        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
         with:
           name: migrate-${{ matrix.name }}
           retention-days: 7

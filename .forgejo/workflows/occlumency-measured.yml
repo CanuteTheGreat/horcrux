@@ -18,6 +18,9 @@ on:
       - 'tools/vmtest/scenarios/occlumency_measured.py'
       - 'horcrux-api/tests/hx_node.py'
       - '.forgejo/workflows/occlumency-measured.yml'
+  # PM 2026-12-30: main pushes are spaced by ci/kvm-gate.py; this daily run tests what the skipped pushes changed (and re-runs a red one), so no commit goes untested
+  schedule:
+    - cron: '20 9 * * *'
   workflow_dispatch:
     inputs:
       only:
@@ -33,6 +36,22 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    # PM 2026-12-30: the big VM workflows are spaced. ci/kvm-gate.py says why a run is skipped; nothing is dropped (see its header).
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 15
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+      leg: ${{ steps.g.outputs.leg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/kvm-gate.py --workflow occlumency-measured.yml --job 'Nested old install' --gap-h 8 --paths 'crates/horcrux-measured/**,gentoo/sys-apps/horcrux-measured/**,tools/measured/**,tools/vmtest/vmtest/**,tools/vmtest/scenarios/occlumency_measured.py,horcrux-api/tests/hx_node.py'
   swtpm:
     # Main follows the path list. Branch pushes exercise edits to this workflow only.
     if: >-
@@ -74,9 +93,10 @@ jobs:
 
   nested:
     # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    needs: gate
     if: >-
-      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-measured.yml"')
+      !cancelled() && needs.gate.outputs.run != 'false' &&
+      (github.event_name != 'push' || github.ref == 'refs/heads/main' || contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-measured.yml"'))
     name: Nested old install (${{ matrix.name }})
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04

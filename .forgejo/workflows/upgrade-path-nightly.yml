@@ -22,7 +22,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    # PM 2026-12-30: the big VM workflows are spaced. ci/kvm-gate.py says why a run is skipped; nothing is dropped (see its header).
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 15
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+      leg: ${{ steps.g.outputs.leg }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/kvm-gate.py --workflow upgrade-path-nightly.yml --job 'Upgrade path' --gap-h 24 --no-rerun-red --legs baseline,current --paths 'gentoo/sys-apps/horcrux-core/**,gentoo/sys-apps/horcrux-be/**,tools/vmtest/**'
   upgrade:
+    needs: gate
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
     name: Upgrade path (${{ matrix.image }})
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
@@ -35,21 +53,21 @@ jobs:
       OUT: /tmp/upgrade-out
     steps:
       - uses: actions/checkout@v4
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image) }}
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
         env:
           JOB_STALL_MIN: "45"
       - name: Host deps
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image) }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm
       - name: Fetch the image
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image) }}
         run: |
           if [ '${{ matrix.image }}' = baseline ]; then
             u="https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso"
@@ -60,7 +78,7 @@ jobs:
           curl -fsSL --retry 3 -o /tmp/image.iso "$u"; ls -l /tmp/image.iso
           if [ -n "${want:-}" ]; then echo "$want  /tmp/image.iso" | sha256sum -c - || { echo "::error::baseline image sha256 mismatch"; exit 1; }; fi
       - name: Install, update with plain emerge, reboot
-        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.image }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image) }}
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/upgrade_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg disk=80G ${{ matrix.image == 'current' && '--arg strict=1' || '' }} --out $OUT/${{ matrix.image }}
       - name: Evidence (always)
         if: always()
@@ -91,5 +109,5 @@ jobs:
             /tmp/upgrade-out/*/result.json
             /tmp/upgrade-out/*/upgrade-*
       - name: Job stall guard report
-        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.image)) || needs.gate.outputs.leg == matrix.image)) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
