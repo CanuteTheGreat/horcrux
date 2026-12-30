@@ -119,14 +119,25 @@ def define(args):
             before = n.execute("portageq best_version / sys-apps/horcrux-netguard", 30)[1].strip()
             packages.bring_up_to_date(m, n, timeout=900, only=("sys-apps/horcrux-netguard",))
             after = n.execute("portageq best_version / sys-apps/horcrux-netguard", 30)[1].strip()
-            on = n.execute(n.init.is_enabled(n._unit("horcrux-netguard")), 30)[0] == 0
+            # "enabled" for a package's own switch-on: `systemctl is-enabled` says "disabled" for a link that the package ships in
+            # /usr/lib/systemd/system/multi-user.target.wants (systemd 249; the unit still starts at boot), so the link counts too, and the
+            # real proof is the next boot below
+            is_en = n.execute(n.init.is_enabled(n._unit("horcrux-netguard")), 30)[0] == 0
+            link = n.execute("ls -l /usr/lib/systemd/system/multi-user.target.wants/horcrux-netguard.service /etc/systemd/system/multi-user.target.wants/horcrux-netguard.service "
+                             "/etc/runlevels/default/horcrux-netguard 2>/dev/null | grep -c horcrux-netguard", 30)[1].strip()
+            on = is_en or link not in ("", "0")
             if not on or before == after:
                 # what the update saw: the log, the overlay's versions, what portage would do now, the binhost config
                 print("== update diagnostics\n" + n.execute(
                     "(tail -25 /var/tmp/vmtest-update.log; ls /var/db/repos/horcrux/sys-apps/horcrux-netguard 2>&1; portageq repos_config / | grep -E '^\\[|location' ; "
                     "emerge -pv --update --usepkgonly --getbinpkg sys-apps/horcrux-netguard 2>&1 | tail -15; cat /etc/portage/binrepos.conf/* 2>&1 | head -20) 2>&1", 120)[1][-3500:], flush=True)
-            m.check("update-switches-the-guard-on", on, f"{before} -> {after}, {n.init.name}: " + ("enabled" if on else "NOT enabled after the package update"))
+            m.check("update-switches-the-guard-on", on, f"{before} -> {after}, {n.init.name}: " + (f"link in the package: {link}, is-enabled: {is_en}" if on else "no enable link after the package update"))
             reboot_node()          # an enabled guard starts at the next boot: the link must hold across it
+            try:
+                n.wait_for_unit("horcrux-netguard", 240)
+                m.check("updated-guard-runs-after-the-reboot", True, "active after the first boot with the updated package")
+            except Exception as e:  # noqa: BLE001
+                m.check("updated-guard-runs-after-the-reboot", False, f"not active after the reboot: {e}")
 
         if inj:
             for f, dest, mode in (("horcrux-netguard", "/usr/sbin/horcrux-netguard", "755"), ("horcrux-netguard.initd", "/etc/init.d/horcrux-netguard", "755"),
