@@ -1,7 +1,7 @@
 # Horcrux: taking root away from the manager service
 
 Status: family 1 (VM start) is built; family 3 (storage) is built for ZFS, images and the cloud-init seed, network mounts, LVM, BtrFS and Ceph RBD (iSCSI/SAN and backup below); family 2 (network) is built for Linux bridges, VLAN links, taps, default route and the Horcrux nftables tables, and not yet for VXLAN, Open vSwitch, CNI, host routes and nft scripts fed through `-f -` (see below); the service switch is **off by default** until every
-family is done. Families 3 to 5 are not started. The live count of what is left is `ci/privilege-ratchet.json`.
+family is done. Family 4 is in progress. The live count of what is left is `ci/privilege-ratchet.json`.
 
 ## The target
 
@@ -61,7 +61,7 @@ resources, or make the helper run a program of its choosing.
 | 1 | **VM start** | `vm_launch`, `vm_stop`, `vm_release`, `vm_forget`, `vm_grant`, `vm_grant_via_socket`, `vm_grant_usb`, `tap_create`, `tap_remove_all` | built |
 | 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built (links, bridges, routes, nft, `nft_ruleset`, Open vSwitch, VXLAN); 2 calls left, see "every call that is left" |
 | 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; `image_*`, `cloud_init_iso`, `mount`/`umount`/`show_mount`/`gluster_query`, `lv_*`/`lvm_query`, `btrfs_*`, `rbd_*`/`ceph_query` (see "Family 3 in detail") | built |
-| 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | not started |
+| 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | service control and reboot policy implemented |
 | 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
 
 Order reasoning: VM start first because it is already separated (`horcrux-isolate` gives every VM its own account; the helper
@@ -402,3 +402,14 @@ under `supervise-daemon`; every other line of the script is the shipped text.
 | block-device disks | `/dev/zvol/**`, `/dev/mapper/*` | `-drive file=/dev/...` |
 
 Not device nodes, so not on this list: the vTPM (swtpm socket in a socket root), macvtap (the API opens the node and passes the file descriptor), hugepage and ivshmem memory files (regular files; a VM that uses them is refused with the reason while the API runs without root). The test `every_device_a_guest_needs_is_on_the_default_policy_list` takes a command line per feature, lets `isolation::scan` say what it needs and fails when a node is not on the list. A policy refusal at VM start answers 424 `helper-policy` with the reason and the way out, not 500.
+
+
+## Service control
+
+The root policy defaults to `services = []` and `allow_reboot = false`, including on upgrade.
+For example, `services = ["corosync", "pacemaker"]` permits only those two units.
+Both policy and request must parse as `ServiceUnit`. The helper chooses the init system,
+accepts start, stop, restart, reload and status, and never accepts flags or unit suffixes.
+The API init adapter refuses runlevel and enablement changes in helper mode.
+`host_power` accepts only the reboot action and requires explicit opt-in.
+The independent HA emergency reset still uses its original sysrq and forced reboot path.

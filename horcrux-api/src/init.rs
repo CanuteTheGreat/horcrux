@@ -33,6 +33,32 @@ pub struct SystemRunner;
 #[async_trait]
 impl CommandRunner for SystemRunner {
     async fn run(&self, program: &str, args: &[&str]) -> Result<CmdOutput, String> {
+        use horcrux_helper::{client, proto::Op};
+        if client::is_remote() {
+            let (unit, verb) = match (program, args) {
+                ("systemctl", [verb, unit]) => {
+                    (unit.strip_suffix(".service").unwrap_or(unit), *verb)
+                }
+                ("rc-service", [unit, verb]) => (*unit, *verb),
+                _ => return Err("unsupported helper init operation".into()),
+            };
+            let verb = if verb == "is-active" { "status" } else { verb };
+            let op = Op::ServiceControl {
+                unit: serde_json::from_value(unit.into())
+                    .map_err(|_| "unsupported helper service")?,
+                verb: serde_json::from_value(verb.into())
+                    .map_err(|_| "unsupported helper service verb")?,
+            };
+            let reply = tokio::task::spawn_blocking(move || client::backend().call(op))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+            return Ok(CmdOutput {
+                code: if reply["ok"] == true { 0 } else { 1 },
+                stdout: reply["stdout"].as_str().unwrap_or_default().to_owned(),
+                stderr: reply["stderr"].as_str().unwrap_or_default().to_owned(),
+            });
+        }
         let out = tokio::process::Command::new(program)
             .args(args)
             .output()

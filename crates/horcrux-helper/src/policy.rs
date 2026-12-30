@@ -12,6 +12,10 @@ pub const DEFAULT_SOCKET: &str = "/run/horcrux-helper/helper.sock";
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyFile {
+    #[serde(default)]
+    pub services: Vec<crate::proto::ServiceUnit>,
+    #[serde(default)]
+    pub allow_reboot: bool,
     /// The account horcrux-api runs as. Only this account (and root) may talk to the helper; the socket belongs to its group.
     pub api_user: String,
     #[serde(default = "d_socket")]
@@ -200,6 +204,8 @@ fn d_qemu() -> Vec<PathBuf> {
 /// The checked policy plus the facts about the accounts it names.
 #[derive(Debug, Clone)]
 pub struct Policy {
+    pub services: Vec<crate::proto::ServiceUnit>,
+    pub allow_reboot: bool,
     pub socket: PathBuf,
     pub sidecar_dir: PathBuf,
     pub run_dir: PathBuf,
@@ -367,6 +373,8 @@ impl Policy {
             san_multipath: f.san_multipath,
             san_vgs: f.san_vgs,
             san_devices: f.san_devices,
+            services: f.services,
+            allow_reboot: f.allow_reboot,
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
             backup_roots: f.backup_roots,

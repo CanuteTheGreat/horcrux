@@ -4,6 +4,8 @@
 #
 # The account horcrux-api runs as when the unprivileged switch is on. Only this account (and root) may talk to the helper.
 api_user = "horcrux"
+# services = []  # e.g. ["corosync", "pacemaker"]
+# allow_reboot = false
 #
 # Defaults, listed so a node owner can see what the helper allows (uncomment and edit to change):
 # socket       = "/run/horcrux-helper/helper.sock"

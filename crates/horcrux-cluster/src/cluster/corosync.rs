@@ -2,8 +2,33 @@
 //! Corosync provides the cluster communication layer and quorum
 use super::node::Node;
 use horcrux_common::Result;
+use horcrux_helper::{
+    client,
+    proto::{Op, ServiceUnit, ServiceVerb},
+};
 use tokio::process::Command;
-use tracing::{error, info};
+use tracing::info;
+
+async fn start_unit(unit: ServiceUnit) -> Result<()> {
+    tokio::task::spawn_blocking(move || {
+        let result = client::backend()
+            .call(Op::ServiceControl {
+                unit,
+                verb: ServiceVerb::Start,
+            })
+            .map_err(|e| horcrux_common::Error::System(e.to_string()))?;
+        if result["ok"] != true {
+            return Err(horcrux_common::Error::System(format!(
+                "Failed to start {}: {}",
+                unit.as_str(),
+                result["stderr"]
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| horcrux_common::Error::System(e.to_string()))?
+}
 
 /// Cluster name and the voting members (node, votes) written to corosync.conf.
 type CorosyncMembers = (String, Vec<(Node, u32)>);
@@ -90,32 +115,9 @@ impl CorosyncManager {
             horcrux_common::Error::System(format!("Failed to write Corosync config: {}", e))
         })?;
 
-        // Start Corosync service
-        let output = Command::new("systemctl")
-            .arg("start")
-            .arg("corosync")
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to start Corosync: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("Failed to start Corosync: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to start Corosync: {}",
-                stderr
-            )));
-        }
-
-        // Start Pacemaker (for HA)
-        Command::new("systemctl")
-            .arg("start")
-            .arg("pacemaker")
-            .output()
-            .await
-            .ok();
+        start_unit(ServiceUnit::Corosync).await?;
+        // Pacemaker remains best effort.
+        let _ = start_unit(ServiceUnit::Pacemaker).await;
 
         info!("Corosync cluster initialized successfully");
         Ok(())

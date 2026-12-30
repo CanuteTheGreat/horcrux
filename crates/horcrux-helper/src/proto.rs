@@ -1223,12 +1223,47 @@ pub struct Request {
     pub call: Op,
 }
 
+/// Only these exact init names can appear in either policy or requests.
+macro_rules! service_names {
+    ($name:ident, $($variant:ident => $wire:literal),+ $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {
+            $(#[serde(rename = $wire)] $variant),+
+        }
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$variant => $wire),+ }
+            }
+        }
+    };
+}
+
+service_names!(ServiceUnit,
+    Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
+    Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd",
+    NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
+    Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",
+    Docker => "docker", Incus => "incus",
+);
+service_names!(ServiceVerb,
+    Start => "start", Stop => "stop", Restart => "restart",
+    Reload => "reload", Status => "status",
+);
+service_names!(PowerAction, Reboot => "reboot");
+
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Op {
     Ping {},
+    ServiceControl {
+        unit: ServiceUnit,
+        verb: ServiceVerb,
+    },
+    HostPower {
+        action: PowerAction,
+    },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
     /// policy's QEMU binaries; `args` is the final command line, checked token by token.
@@ -1874,6 +1909,8 @@ impl Op {
     pub fn name(&self) -> &'static str {
         match self {
             Op::Ping {} => "ping",
+            Op::ServiceControl { .. } => "service_control",
+            Op::HostPower { .. } => "host_power",
             Op::VmLaunch { .. } => "vm_launch",
             Op::VmStop { .. } => "vm_stop",
             Op::VmRelease { .. } => "vm_release",
@@ -2096,6 +2133,8 @@ impl Op {
     pub fn vm(&self) -> Option<&VmId> {
         match self {
             Op::Ping {}
+            | Op::ServiceControl { .. }
+            | Op::HostPower { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }

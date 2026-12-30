@@ -12,6 +12,7 @@ pub mod net;
 pub mod ovs;
 pub mod own;
 pub mod san;
+pub mod services;
 pub mod tap;
 pub mod vm;
 pub mod vxlan;
@@ -95,6 +96,8 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         .as_ref()
         .map(|l| l.lock().unwrap_or_else(|e| e.into_inner()));
     let r = match &req.call {
+        Op::ServiceControl { unit, verb } => services::control(ctx, *unit, *verb),
+        Op::HostPower { action } => services::power(ctx, *action),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,

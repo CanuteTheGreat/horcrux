@@ -6,6 +6,7 @@ authors.workspace = true
 license.workspace = true
 
 [dependencies]
+horcrux-helper = { path = "../horcrux-helper" }
 horcrux-common = { path = "../../horcrux-common" }
 horcrux-core = { path = "../horcrux-core" }
 horcrux-auth = { path = "../horcrux-auth" }

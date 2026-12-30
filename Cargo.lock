@@ -3299,6 +3299,7 @@ dependencies = [
  "horcrux-auth",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-helper",
  "horcrux-monitoring",
  "hostname",
  "num_cpus",
