@@ -1,6 +1,6 @@
 //! Host services (OpenRC on Gentoo, systemd elsewhere): list with state, pid
 //! and memory, and start / stop / restart / enable / disable.
-use super::{init_system, run, user_of, which, Init};
+use super::{init_system, run, user_of, Init};
 use crate::api::tasks;
 use crate::error::ApiError;
 use crate::AppState;
@@ -56,19 +56,12 @@ pub fn parse_rc_service_status(text: &str) -> String {
 }
 
 async fn rc_state(name: &str) -> String {
-    let Some(bin) = which("rc-service") else {
-        return "unknown".into();
-    };
-    // One wedged init script (a `status` that blocks on a lock or a
-    // daemonised child holding the pipe) must not hang the whole listing:
-    // bound each probe and report that service as "unknown".
-    let probe = tokio::process::Command::new(bin)
-        .args([name, "status"])
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
+    use crate::init::{CommandRunner, SystemRunner};
+    let runner = SystemRunner;
+    let args = [name, "status"];
+    let probe = runner.run("rc-service", &args);
     match tokio::time::timeout(std::time::Duration::from_secs(10), probe).await {
-        Ok(Ok(o)) => parse_rc_service_status(&String::from_utf8_lossy(&o.stdout)),
+        Ok(Ok(o)) => parse_rc_service_status(&o.stdout),
         _ => "unknown".into(),
     }
 }

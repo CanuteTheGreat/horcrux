@@ -1280,7 +1280,7 @@ macro_rules! service_names {
 }
 
 service_names!(ServiceUnit,
-    ZramSwap => "zram-swap", Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
+    Guests => "horcrux-guests", ZramSwap => "zram-swap", Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
     Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd",
     NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
     Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",

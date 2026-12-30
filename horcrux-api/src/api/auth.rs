@@ -2359,7 +2359,7 @@ async fn create_system_account(
         comment: req.comment.clone(),
     };
     let undo = |name: String| {
-        let _ = std::process::Command::new("userdel").arg(&name).status();
+        sysgroups::rollback_created_user(&name);
     };
     if let Err(e) = store::insert_user(pool, &user).await {
         undo(name);

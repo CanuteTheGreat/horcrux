@@ -60,6 +60,7 @@ impl CommandRunner for SystemRunner {
             });
         }
         let out = tokio::process::Command::new(program)
+            .kill_on_drop(true)
             .args(args)
             .output()
             .await

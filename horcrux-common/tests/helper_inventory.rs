@@ -264,7 +264,6 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("horcrux-api/src/api/proxmox_import/adopt.rs", "STORAGE"),
     ("horcrux-api/src/api/sdn_cni.rs", "QUERY: CNI plugin calls, short-lived"),
     ("horcrux-api/src/api/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
-    ("horcrux-api/src/api/system_admin/services.rs", "QUERY: rc-service/systemctl"),
     ("horcrux-api/src/api/system_admin/update_policy.rs", "QUERY"),
     ("horcrux-api/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
 ];

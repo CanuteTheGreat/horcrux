@@ -212,6 +212,13 @@ pub fn create_system_user(
     Ok(())
 }
 
+/// Undo creation only on the legacy local provisioning path.
+pub fn rollback_created_user(name: &str) {
+    if valid_system_username(name) && name != "root" && !horcrux_helper::client::is_remote() {
+        let _ = run_tool("userdel", &[name], None);
+    }
+}
+
 /// Set a system account's password (`chpasswd`, root).
 pub fn set_system_password(name: &str, password: &str) -> Result<(), String> {
     if password.contains(['\n', '\r']) {

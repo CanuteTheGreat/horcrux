@@ -1467,7 +1467,7 @@ async fn import_ct(
         2.0,
         format!("copying the root file system ({})", rootfs.path),
     );
-    let mut mounted: Option<PathBuf> = None;
+    let mut mounted = None;
     let rsrc = match (&rootfs.kind, ssh, src) {
         (_, _, Source::Vzdump { path }) => RootfsSource::Tar(PathBuf::from(path)),
         (VolKind::Dir, false, _) => RootfsSource::Dir {
@@ -1488,32 +1488,13 @@ async fn import_ct(
         (VolKind::Block | VolKind::File, false, _) => {
             // a raw rootfs image (LVM-thin, dir storage): mount it read-only
             let mnt = lxc_dir.join(format!(".import-{}-mnt", cfg.id));
-            std::fs::create_dir_all(&mnt)?;
-            let o2 = Command::new("mount")
-                .args(["-o", "ro,noload"])
-                .arg(&rootfs.path)
-                .arg(&mnt)
-                .output()
-                .await?;
-            if !o2.status.success() {
-                let o3 = Command::new("mount")
-                    .args(["-o", "ro"])
-                    .arg(&rootfs.path)
-                    .arg(&mnt)
-                    .output()
-                    .await?;
-                if !o3.status.success() {
-                    let _ = std::fs::remove_dir(&mnt);
-                    return Err(ApiError::BadRequest(format!(
-                        "cannot mount the rootfs image {}: {}",
-                        rootfs.path,
-                        String::from_utf8_lossy(&o3.stderr).trim()
-                    )));
-                }
-            }
-            mounted = Some(mnt.clone());
+            let guard = crate::api::security::vmscan::import_mount(Path::new(&rootfs.path), mnt)
+                .await
+                .map_err(ApiError::BadRequest)?;
+            let path = guard.mountpoint.clone();
+            mounted = Some(guard);
             RootfsSource::Dir {
-                path: mnt,
+                path,
                 src_idmap: idmap,
             }
         }
@@ -1524,10 +1505,7 @@ async fn import_ct(
         }
     };
     let created = lxc.create_container_from(&cfg, rsrc).await;
-    if let Some(mnt) = mounted {
-        let _ = Command::new("umount").arg(&mnt).output().await;
-        let _ = std::fs::remove_dir(&mnt);
-    }
+    drop(mounted);
     let created =
         created.map_err(|e| ApiError::BadRequest(format!("creating the container: {e}")))?;
     let registered = state

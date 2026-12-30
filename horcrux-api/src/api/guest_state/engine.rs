@@ -1775,23 +1775,19 @@ fn ensure_guests_service(data_dir: &Path) {
     // boot pass, which is a no-op when it already ran for this boot.
     tokio::spawn(async {
         tokio::time::sleep(Duration::from_secs(60)).await;
-        let (prog, args): (&str, &[&str]) = if Path::new("/sbin/openrc-run").exists() {
-            ("rc-service", &["horcrux-guests", "start"])
-        } else {
-            (
-                "systemctl",
-                &["start", "--no-block", "horcrux-guests.service"],
-            )
+        use horcrux_helper::{
+            client,
+            proto::{Op, ServiceUnit, ServiceVerb},
         };
-        match tokio::process::Command::new(prog)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await
+        match tokio::task::spawn_blocking(|| {
+            client::backend().call(Op::ServiceControl {
+                unit: ServiceUnit::Guests,
+                verb: ServiceVerb::Start,
+            })
+        })
+        .await
         {
-            Ok(s) if s.success() => info!("guest power: horcrux-guests started"),
+            Ok(Ok(v)) if v["ok"] == true => info!("guest power: horcrux-guests started"),
             other => warn!("guest power: starting horcrux-guests: {other:?}"),
         }
     });
