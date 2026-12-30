@@ -446,7 +446,9 @@ Both policy and request must parse as `ServiceUnit`. The helper chooses the init
 accepts start, stop, restart, reload and status, and never accepts flags or unit suffixes.
 The API init adapter refuses runlevel and enablement changes in helper mode.
 `host_power` accepts only the reboot action and requires explicit opt-in.
-The independent HA emergency reset still uses its original sysrq and forced reboot path.
+The independent HA emergency reset keeps its sysrq write. Its fallback is now the
+reboot(2) system call made by the fence agent itself (the agent is its own root
+service and does not depend on the helper), so no `reboot` process is started.
 
 The helper accepts only quorum and version for `cluster_query` and local sensors for
 `ipmi_query`. The Corosync configuration reload is a write and is excluded.
@@ -465,6 +467,20 @@ inventory's `user` and a password file at `/etc/horcrux/helper/lab/password`.
 SNMP uses `oid`, an optional integer `reboot_value`, and the community in
 `/etc/horcrux/helper/lab/snmp.conf`. Credential files must be private to root.
 The API cannot supply a connection URI, address, OID, password or command.
+
+The HA fencing manager (`FencingManager`) sends `fence_action` for the IPMI, iLO,
+DRAC, SNMP PDU and libvirt device types, and nothing but the node name, the agent
+and the verb (off, soft_off, on, reboot, status) leaves the API. The helper
+refuses a node that is not in `fence.toml`, an agent that differs from the node's
+entry, an inventory address that is not a plain host name or IP address (no URI),
+and any credential file or credential directory that is not private to root. IPMI
+reads its password through `-f FILE` and SNMP its community from a private
+`SNMPCONFPATH`, so no secret is on a command line. Argument layouts are fixed, a
+tool gets 30 seconds, and its output is capped. With the helper switch off the
+same checks run in-process, so a device configured only through the API (address,
+port, interface, outlet or domain options, credentials in the device record) is
+no longer used for these three agent types: add the node to `fence.toml` first.
+Redfish, SSH and watchdog devices are unchanged.
 
 `sys_group_member` only adds or removes a non-root user in a `horcrux-*` group.
 Provisioning accounts, changing passwords and creating groups require an administrator.

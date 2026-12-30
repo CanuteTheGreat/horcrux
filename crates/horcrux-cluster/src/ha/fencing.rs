@@ -379,53 +379,50 @@ impl FencingManager {
             client,
             proto::{FenceAgent, FenceVerb, Op},
         };
-        if client::is_remote() {
-            let agent = match device.agent_type {
-                FencingAgentType::Ipmi | FencingAgentType::Ilo | FencingAgentType::Drac => {
-                    Some(FenceAgent::Ipmi)
-                }
-                FencingAgentType::SnmpPdu => Some(FenceAgent::Snmp),
-                FencingAgentType::Libvirt => Some(FenceAgent::Libvirt),
-                _ => None,
-            };
-            if let Some(agent) = agent {
-                let verb = match action {
-                    FencingAction::Off => FenceVerb::Off,
-                    FencingAction::SoftOff => FenceVerb::SoftOff,
-                    FencingAction::On => FenceVerb::On,
-                    FencingAction::Reboot => FenceVerb::Reboot,
-                    FencingAction::Status => FenceVerb::Status,
-                };
-                let target = device.node.clone();
-                return match tokio::task::spawn_blocking(move || {
-                    client::backend().call(Op::FenceAction {
-                        agent,
-                        target,
-                        verb,
-                        dry_run: false,
-                    })
-                })
-                .await
-                {
-                    Ok(Ok(_)) => FencingResult::Success,
-                    Ok(Err(e)) => FencingResult::Failed(e.to_string()),
-                    Err(e) => FencingResult::Failed(e.to_string()),
-                };
+        let agent = match device.agent_type {
+            FencingAgentType::Ipmi | FencingAgentType::Ilo | FencingAgentType::Drac => {
+                Some(FenceAgent::Ipmi)
             }
+            FencingAgentType::SnmpPdu => Some(FenceAgent::Snmp),
+            FencingAgentType::Libvirt => Some(FenceAgent::Libvirt),
+            _ => None,
+        };
+        // IPMI, iLO, DRAC, SNMP PDU and libvirt: the helper reads the address,
+        // domain, outlet and credentials from its root-owned fence inventory.
+        // Nothing but the node name, the agent and the verb leaves this process.
+        if let Some(agent) = agent {
+            let verb = match action {
+                FencingAction::Off => FenceVerb::Off,
+                FencingAction::SoftOff => FenceVerb::SoftOff,
+                FencingAction::On => FenceVerb::On,
+                FencingAction::Reboot => FenceVerb::Reboot,
+                FencingAction::Status => FenceVerb::Status,
+            };
+            let target = device.node.clone();
+            return match tokio::task::spawn_blocking(move || {
+                client::backend().call(Op::FenceAction {
+                    agent,
+                    target,
+                    verb,
+                    dry_run: false,
+                })
+            })
+            .await
+            {
+                Ok(Ok(_)) => FencingResult::Success,
+                Ok(Err(e)) => FencingResult::Failed(e.to_string()),
+                Err(e) => FencingResult::Failed(e.to_string()),
+            };
         }
         match device.agent_type {
-            FencingAgentType::Ipmi => self.fence_ipmi(device, &action).await,
-            // HP iLO and Dell DRAC/iDRAC both expose a standard IPMI 2.0
-            // LAN interface (lanplus), so they are fenced via ipmitool the
-            // same way as a bare IPMI BMC. This is the real, documented
-            // fencing path used by fence_ilo / fence_drac5 style agents.
-            FencingAgentType::Ilo => self.fence_ipmi(device, &action).await,
-            FencingAgentType::Drac => self.fence_ipmi(device, &action).await,
+            FencingAgentType::Ipmi
+            | FencingAgentType::Ilo
+            | FencingAgentType::Drac
+            | FencingAgentType::SnmpPdu
+            | FencingAgentType::Libvirt => unreachable!("sent to the helper above"),
             FencingAgentType::Redfish => self.fence_redfish(device, &action).await,
             FencingAgentType::Ssh => self.fence_ssh(device, &action).await,
-            FencingAgentType::Libvirt => self.fence_libvirt(device, &action).await,
             FencingAgentType::Watchdog => self.fence_watchdog(device, &action).await,
-            FencingAgentType::SnmpPdu => self.fence_snmp_pdu(device, &action).await,
             FencingAgentType::Manual => FencingResult::ManualRequired,
             FencingAgentType::Hypervisor => {
                 warn!(
@@ -440,100 +437,6 @@ impl FencingManager {
                         .to_string(),
                 )
             }
-        }
-    }
-
-    /// IPMI fencing implementation (also used for iLO/DRAC, which are IPMI-compliant BMCs)
-    async fn fence_ipmi(&self, device: &FencingDevice, action: &FencingAction) -> FencingResult {
-        let action_cmd = match action {
-            FencingAction::Off => "power off",
-            FencingAction::SoftOff => "power soft",
-            FencingAction::On => "power on",
-            FencingAction::Reboot => "power reset",
-            FencingAction::Status => "power status",
-        };
-
-        // Interface can be overridden per-device (e.g. "lan" for very old
-        // BMCs that don't support lanplus), but lanplus (IPMI v2.0 over
-        // LAN) is the standard for IPMI, iLO and iDRAC today.
-        let interface = device
-            .options
-            .get("interface")
-            .cloned()
-            .unwrap_or_else(|| "lanplus".to_string());
-
-        let mut cmd = tokio::process::Command::new("ipmitool");
-        cmd.arg("-I").arg(&interface);
-        cmd.arg("-H").arg(&device.address);
-
-        if let Some(port) = device.port {
-            cmd.arg("-p").arg(port.to_string());
-        }
-        if let Some(ref user) = device.username {
-            cmd.arg("-U").arg(user);
-        }
-        if let Some(ref pass) = device.password {
-            cmd.arg("-E").env("IPMI_PASSWORD", pass);
-        }
-
-        cmd.args(action_cmd.split_whitespace());
-        cmd.stdin(std::process::Stdio::null());
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(self.timeout_secs as u64),
-            cmd.output(),
-        )
-        .await
-        {
-            Ok(Ok(output)) => {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                if output.status.success() {
-                    match action {
-                        FencingAction::Status => {
-                            // ipmitool prints "Chassis Power is on/off" on success;
-                            // surface a failure if the BMC responded but the
-                            // chassis power state can't be determined.
-                            if stdout.to_lowercase().contains("chassis power is") {
-                                FencingResult::Success
-                            } else {
-                                FencingResult::Failed(format!(
-                                    "Unexpected ipmitool status output: {}",
-                                    stdout.trim()
-                                ))
-                            }
-                        }
-                        _ => FencingResult::Success,
-                    }
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    let msg = if stderr.to_lowercase().contains("unauthorized")
-                        || stderr.to_lowercase().contains("authentication")
-                    {
-                        format!(
-                            "IPMI authentication failed for {}: {}",
-                            device.address,
-                            stderr.trim()
-                        )
-                    } else if stderr.to_lowercase().contains("unable to establish")
-                        || stderr.to_lowercase().contains("could not connect")
-                        || stderr.to_lowercase().contains("no route to host")
-                    {
-                        format!(
-                            "IPMI connection failed to {}: {}",
-                            device.address,
-                            stderr.trim()
-                        )
-                    } else {
-                        format!("ipmitool exited with {}: {}", output.status, stderr.trim())
-                    };
-                    FencingResult::Failed(msg)
-                }
-            }
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => FencingResult::Failed(
-                "ipmitool binary not found (emerge sys-power/ipmitool)".to_string(),
-            ),
-            Ok(Err(e)) => FencingResult::Failed(format!("Failed to spawn ipmitool: {}", e)),
-            Err(_) => FencingResult::Timeout,
         }
     }
 
@@ -633,152 +536,6 @@ impl FencingManager {
             Err(e) => fail(e),
         }
     }
-
-    /// SNMP-controlled power distribution unit (PDU) fencing implementation.
-    ///
-    /// Uses `snmpset` (net-snmp) to toggle the outlet's power state OID.
-    /// The outlet OID and SNMP community/version are device-specific and
-    /// must be supplied via `device.options` (`outlet_oid`, `community`,
-    /// `on_value`, `off_value`), since PDU MIBs differ between vendors
-    /// (APC, Raritan, ServerTech, ...).
-    async fn fence_snmp_pdu(
-        &self,
-        device: &FencingDevice,
-        action: &FencingAction,
-    ) -> FencingResult {
-        let Some(outlet_oid) = device.options.get("outlet_oid").cloned() else {
-            return FencingResult::Failed(
-                "SNMP PDU device is missing required option 'outlet_oid'".to_string(),
-            );
-        };
-
-        let community = device
-            .options
-            .get("community")
-            .cloned()
-            .unwrap_or_else(|| "private".to_string());
-
-        // Net-SNMP accepts a private per-invocation configuration directory.
-        // Keep it alive across the await and never put the community in argv.
-        if community.is_empty()
-            || community
-                .chars()
-                .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '#' | '"' | '\\'))
-        {
-            return FencingResult::Failed("Unsupported SNMP community syntax".into());
-        }
-        let config = match tempfile::Builder::new()
-            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
-            .tempdir()
-        {
-            Ok(dir) => dir,
-            Err(_) => return FencingResult::Failed("Cannot create SNMP config directory".into()),
-        };
-        if std::fs::write(
-            config.path().join("snmp.conf"),
-            format!("defCommunity {community}\n"),
-        )
-        .is_err()
-        {
-            return FencingResult::Failed("Cannot write SNMP config".into());
-        }
-        if matches!(action, FencingAction::Status) {
-            let mut cmd = tokio::process::Command::new("snmpget");
-            cmd.env("SNMPCONFPATH", config.path())
-                .kill_on_drop(true)
-                .arg("-v2c")
-                .arg(&device.address)
-                .arg(&outlet_oid);
-
-            return match tokio::time::timeout(
-                std::time::Duration::from_secs(self.timeout_secs as u64),
-                cmd.output(),
-            )
-            .await
-            {
-                Ok(Ok(output)) if output.status.success() => FencingResult::Success,
-                Ok(Ok(output)) => FencingResult::Failed(
-                    String::from_utf8_lossy(&output.stderr).trim().to_string(),
-                ),
-                Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => FencingResult::Failed(
-                    "snmpget binary not found (emerge net-analyzer/net-snmp)".to_string(),
-                ),
-                Ok(Err(e)) => FencingResult::Failed(format!("Failed to spawn snmpget: {}", e)),
-                Err(_) => FencingResult::Timeout,
-            };
-        }
-
-        // Value+type to write for on/off, PDU-MIB dependent (commonly an
-        // INTEGER: 1 = on, 2 = off for the standard PowerNet/RFC1628-style
-        // outlet control OIDs), overridable via options.
-        let (value_opt, value) = match action {
-            FencingAction::Off | FencingAction::SoftOff => (
-                "off_value",
-                device
-                    .options
-                    .get("off_value")
-                    .cloned()
-                    .unwrap_or_else(|| "i 2".to_string()),
-            ),
-            FencingAction::On => (
-                "on_value",
-                device
-                    .options
-                    .get("on_value")
-                    .cloned()
-                    .unwrap_or_else(|| "i 1".to_string()),
-            ),
-            FencingAction::Reboot => {
-                // Not all PDU MIBs support a single reboot OID cleanly;
-                // require an explicit reboot_value rather than guessing.
-                match device.options.get("reboot_value").cloned() {
-                    Some(v) => ("reboot_value", v),
-                    None => {
-                        return FencingResult::Failed(
-                            "SNMP PDU reboot requires option 'reboot_value' to be set".to_string(),
-                        )
-                    }
-                }
-            }
-            FencingAction::Status => unreachable!("handled above"),
-        };
-
-        let mut cmd = tokio::process::Command::new("snmpset");
-        cmd.env("SNMPCONFPATH", config.path())
-            .kill_on_drop(true)
-            .arg("-v2c")
-            .arg(&device.address);
-        cmd.arg(&outlet_oid);
-        cmd.args(value.split_whitespace());
-
-        match tokio::time::timeout(
-            std::time::Duration::from_secs(self.timeout_secs as u64),
-            cmd.output(),
-        )
-        .await
-        {
-            Ok(Ok(output)) => {
-                if output.status.success() {
-                    FencingResult::Success
-                } else {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    FencingResult::Failed(format!(
-                        "snmpset ({}) failed for outlet {}: {}",
-                        value_opt,
-                        outlet_oid,
-                        stderr.trim()
-                    ))
-                }
-            }
-            Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => FencingResult::Failed(
-                "snmpset binary not found (emerge net-analyzer/net-snmp)".to_string(),
-            ),
-            Ok(Err(e)) => FencingResult::Failed(format!("Failed to spawn snmpset: {}", e)),
-            Err(_) => FencingResult::Timeout,
-        }
-    }
-
-    /// SSH fencing implementation
     async fn fence_ssh(&self, device: &FencingDevice, action: &FencingAction) -> FencingResult {
         let cmd = match action {
             FencingAction::Off | FencingAction::SoftOff => device
@@ -831,42 +588,6 @@ impl FencingManager {
             }
             Ok(Err(e)) => FencingResult::Failed(format!("SSH failed: {}", e)),
             Err(_) => FencingResult::Timeout,
-        }
-    }
-
-    /// Libvirt fencing implementation (for testing)
-    async fn fence_libvirt(&self, device: &FencingDevice, action: &FencingAction) -> FencingResult {
-        let domain = device
-            .options
-            .get("domain")
-            .cloned()
-            .unwrap_or_else(|| device.node.clone());
-
-        let virsh_cmd = match action {
-            FencingAction::Off => "destroy",
-            FencingAction::SoftOff => "shutdown",
-            FencingAction::On => "start",
-            FencingAction::Reboot => "reboot",
-            FencingAction::Status => "domstate",
-        };
-
-        let mut cmd = tokio::process::Command::new("virsh");
-
-        if !device.address.is_empty() {
-            cmd.arg("-c").arg(&device.address);
-        }
-
-        cmd.arg(virsh_cmd).arg(&domain);
-
-        match cmd.output().await {
-            Ok(output) => {
-                if output.status.success() {
-                    FencingResult::Success
-                } else {
-                    FencingResult::Failed(String::from_utf8_lossy(&output.stderr).to_string())
-                }
-            }
-            Err(e) => FencingResult::Failed(format!("virsh failed: {}", e)),
         }
     }
 

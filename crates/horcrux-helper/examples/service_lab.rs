@@ -92,6 +92,28 @@ fn main() {
         return net_lab(m == "netdeny", &std::env::args().nth(2).expect("directory"));
     }
     let backend = client::backend();
+    let fence = |agent, target: &str, verb| {
+        backend.call(Op::FenceAction {
+            agent,
+            target: target.into(),
+            verb,
+            dry_run: false,
+        })
+    };
+    if std::env::args().nth(1).as_deref() == Some("fence_refused") {
+        // `fence_refused AGENT NODE`: the lab broke a credential file; an unlisted node is refused too
+        let args: Vec<String> = std::env::args().skip(2).collect();
+        let agent = match args[0].as_str() {
+            "ipmi" => FenceAgent::Ipmi,
+            "snmp" => FenceAgent::Snmp,
+            _ => FenceAgent::Libvirt,
+        };
+        for (agent, target) in [(agent, args[1].as_str()), (FenceAgent::Libvirt, "outside")] {
+            let err = fence(agent, target, FenceVerb::Off).unwrap_err();
+            assert_eq!(err.code, horcrux_helper::proto::Code::Refused);
+        }
+        return;
+    }
     let call = Op::ServiceControl {
         unit: ServiceUnit::Corosync,
         verb: ServiceVerb::Restart,
@@ -112,5 +134,9 @@ fn main() {
         })
         .unwrap();
     assert_eq!(result["dry_run"], true);
-    println!("restart and dry run passed, remote={}", client::is_remote());
+    // real fences against the lab's fake agents
+    fence(FenceAgent::Libvirt, "lab", FenceVerb::Off).unwrap();
+    fence(FenceAgent::Ipmi, "bmc", FenceVerb::Reboot).unwrap();
+    fence(FenceAgent::Snmp, "pdu", FenceVerb::Off).unwrap();
+    println!("restart, dry run and fences passed, remote={}", client::is_remote());
 }

@@ -92,8 +92,10 @@ pub(crate) fn emergency_reset(why: &str) {
     {
         eprintln!("ha-fence: {why}: resetting the node (a fenced QEMU did not die)");
         let _ = std::fs::write("/proc/sysrq-trigger", b"b");
-        // sysrq not compiled in: the reboot syscall via the init tools, still no sync
-        let _ = std::process::Command::new("reboot").arg("-f").spawn();
+        // sysrq not compiled in: the reboot(2) system call itself (what `reboot -f` ends in),
+        // still no sync and no process to start. Returns only on failure.
+        // SAFETY: no pointers; the call either restarts the machine or fails with an errno.
+        let _ = unsafe { libc::reboot(libc::LINUX_REBOOT_CMD_RESTART) };
     }
     #[cfg(test)]
     let _ = why;

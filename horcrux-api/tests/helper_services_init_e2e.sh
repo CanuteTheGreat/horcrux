@@ -7,8 +7,17 @@ mode=${1:?systemd or openrc}
 useradd -U -M horcrux
 install -d -m 755 /etc/horcrux/helper /var/log/horcrux
 conf=/etc/horcrux/helper
-printf '[lab]\nagent="libvirt"\naddress="lab-vm"\n' > "$conf/fence.toml"
+printf '[lab]\nagent="libvirt"\naddress="lab-vm"\n[bmc]\nagent="ipmi"\naddress="192.0.2.5"\nuser="admin"\n[pdu]\nagent="snmp"\naddress="192.0.2.6"\noid="1.3.6.1.4.1.318.1.1.4.4.2.1.3.1"\n' > "$conf/fence.toml"
 chmod 600 "$conf/fence.toml"
+install -d -m 755 "$conf/bmc" "$conf/pdu"
+echo 'hunter2' > "$conf/bmc/password"
+echo 'defCommunity s3cret' > "$conf/pdu/snmp.conf"
+chmod 600 "$conf/bmc/password" "$conf/pdu/snmp.conf"
+# fake fence agents: they only log what they were given
+for t in virsh ipmitool snmpset snmpget; do
+    printf '#!/bin/sh\necho "%s $*" >> /run/fence-log\n[ "%s" = ipmitool ] && echo "Chassis Power is on"\nexit 0\n' "$t" "$t" > "/usr/local/bin/$t"
+    chmod 755 "/usr/local/bin/$t"
+done
 if [[ $mode == systemd ]]; then
     cp /deploy/systemd/horcrux-helper.service /etc/systemd/system/
     cat > /etc/systemd/system/corosync.service <<'UNIT'
@@ -112,6 +121,7 @@ sec_tools
 for install in new upgrade; do
     echo "$mode $install"
     : > /run/starts
+    : > /run/fence-log
     if [[ $install == upgrade ]]; then
         echo 'api_user = "horcrux"' > "$conf/policy.toml"
         helper start
@@ -123,15 +133,28 @@ for install in new upgrade; do
         cp /deploy/helper/policy.toml "$conf/policy.toml"
     fi
     HORCRUX_HELPER=off /usr/bin/service_lab
+    test "$(wc -l < /run/fence-log)" = 3
     echo 'services = ["corosync"]' >> "$conf/policy.toml"
     echo 'interface_addresses = ["hxbr0 192.0.2.1/24"]' >> "$conf/policy.toml"
     helper start
     remote
     net_checks
+    test "$(wc -l < /run/fence-log)" = 6
+    # refusals reach no tool: a group-readable credential, an unlisted node
+    chmod 640 "$conf/bmc/password"
+    remote fence_refused ipmi bmc
+    chmod 600 "$conf/bmc/password"
+    chmod 644 "$conf/pdu/snmp.conf"
+    remote fence_refused snmp pdu
+    chmod 600 "$conf/pdu/snmp.conf"
+    test "$(wc -l < /run/fence-log)" = 6
+    if grep -q -e hunter2 -e s3cret /run/fence-log; then exit 1; fi
+    grep -q -- '-f /etc/horcrux/helper/bmc/password' /run/fence-log
     sec_checks
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab
     sec_off
     test "$(wc -l < /run/starts)" = 3
+    test "$(wc -l < /run/fence-log)" = 9
 done
