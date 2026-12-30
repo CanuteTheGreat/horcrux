@@ -9,7 +9,9 @@ pub fn control(ctx: &Ctx, unit: ServiceUnit, verb: ServiceVerb) -> OpResult {
     }
     let name = unit.as_str();
     let action = verb.as_str();
-    let (tool, args) = if !Path::new("/run/systemd/system").exists()
+    let (tool, args) = if unit == ServiceUnit::Corosync && verb == ServiceVerb::Reload {
+        ("corosync-cfgtool", vec!["-R"])
+    } else if !Path::new("/run/systemd/system").exists()
         && (Path::new("/sbin/rc-service").exists() || Path::new("/usr/sbin/rc-service").exists())
     {
         ("rc-service", vec![name, action])
@@ -115,22 +117,6 @@ pub(super) fn firewall_tail(input: impl std::io::Read) -> Vec<u8> {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn newest_firewall_event_survives_large_log() {
-        let log = format!(
-            "{}{}private message\nhx-fw: last\n",
-            "hx-fw: old\n".repeat(100000),
-            "x".repeat(20000)
-        );
-        let out = String::from_utf8(super::firewall_tail(log.as_bytes())).unwrap();
-        assert!(out.ends_with("hx-fw: last\n"));
-        assert!(!out.contains("private"));
-        assert!(serde_json::to_string(&out).unwrap().len() <= super::own::MAX_OUT);
-    }
-}
-
 pub fn membership(ctx: &Ctx, group: &str, user: &str, add: bool) -> OpResult {
     let valid = |s: &str| {
         s.len() <= 32
@@ -151,4 +137,20 @@ pub fn membership(ctx: &Ctx, group: &str, user: &str, add: bool) -> OpResult {
         &[if add { "-a" } else { "-d" }, user, group],
     )?;
     Ok(serde_json::json!({}))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn newest_firewall_event_survives_large_log() {
+        let log = format!(
+            "{}{}private message\nhx-fw: last\n",
+            "hx-fw: old\n".repeat(100000),
+            "x".repeat(20000)
+        );
+        let out = String::from_utf8(super::firewall_tail(log.as_bytes())).unwrap();
+        assert!(out.ends_with("hx-fw: last\n"));
+        assert!(!out.contains("private"));
+        assert!(serde_json::to_string(&out).unwrap().len() <= super::own::MAX_OUT);
+    }
 }

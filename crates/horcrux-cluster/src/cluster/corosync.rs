@@ -6,7 +6,6 @@ use horcrux_helper::{
     client,
     proto::{ClusterVerb, Op, ServiceUnit, ServiceVerb},
 };
-use tokio::process::Command;
 use tracing::info;
 
 async fn query(verb: ClusterVerb) -> Result<serde_json::Value> {
@@ -16,17 +15,15 @@ async fn query(verb: ClusterVerb) -> Result<serde_json::Value> {
         .map_err(|e| horcrux_common::Error::System(e.to_string()))
 }
 
-async fn start_unit(unit: ServiceUnit) -> Result<()> {
+async fn control(unit: ServiceUnit, verb: ServiceVerb) -> Result<()> {
     tokio::task::spawn_blocking(move || {
         let result = client::backend()
-            .call(Op::ServiceControl {
-                unit,
-                verb: ServiceVerb::Start,
-            })
+            .call(Op::ServiceControl { unit, verb })
             .map_err(|e| horcrux_common::Error::System(e.to_string()))?;
         if result["ok"] != true {
             return Err(horcrux_common::Error::System(format!(
-                "Failed to start {}: {}",
+                "Failed to {} {}: {}",
+                verb.as_str(),
                 unit.as_str(),
                 result["stderr"]
             )));
@@ -99,13 +96,8 @@ impl CorosyncManager {
 
     /// Ask a running corosync to re-read its config (best effort).
     async fn reload() {
-        match Command::new("corosync-cfgtool").arg("-R").output().await {
-            Ok(o) if o.status.success() => {}
-            Ok(o) => tracing::warn!(
-                "corosync-cfgtool -R failed: {}",
-                String::from_utf8_lossy(&o.stderr)
-            ),
-            Err(e) => tracing::warn!("corosync-cfgtool not runnable: {}", e),
+        if let Err(e) = control(ServiceUnit::Corosync, ServiceVerb::Reload).await {
+            tracing::warn!("corosync-cfgtool -R failed: {e}");
         }
     }
 
@@ -122,9 +114,9 @@ impl CorosyncManager {
             horcrux_common::Error::System(format!("Failed to write Corosync config: {}", e))
         })?;
 
-        start_unit(ServiceUnit::Corosync).await?;
+        control(ServiceUnit::Corosync, ServiceVerb::Start).await?;
         // Pacemaker remains best effort.
-        let _ = start_unit(ServiceUnit::Pacemaker).await;
+        let _ = control(ServiceUnit::Pacemaker, ServiceVerb::Start).await;
 
         info!("Corosync cluster initialized successfully");
         Ok(())
