@@ -87,10 +87,9 @@ def define(args):
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 600, 5, f"api health after {what}")
 
         def init_cmd(action, svc):
-            """the init system's own way to enable/start/restart a service (what the guide says per init)"""
-            if init["v"] == "systemd":
-                return {"enable": f"systemctl enable --now {svc}", "restart": f"systemctl restart {svc}", "active": f"systemctl is-active {svc}"}[action]
-            return {"enable": f"rc-update add {svc} default && rc-service {svc} start", "restart": f"rc-service {svc} restart", "active": f"rc-service {svc} status"}[action]
+            """the init system's own way (vmtest.guest) to enable/start/restart a service, as the guide says per init"""
+            u = n._unit(svc)
+            return {"enable": f"{n.init.enable(u)} && {n.init.start(u)}", "restart": n.init.restart(u), "active": n.init.is_active(u)}[action]
 
         def save(name, text):
             open(os.path.join(out, f"step-{name}.txt"), "w", errors="replace").write(text)
@@ -196,7 +195,7 @@ def define(args):
         rc, log = bg("role-apply", f"horcrux role apply --fresh-install {emerge_flag} --claim net,usb,audio --accept-network-loss --host-owned {mgmt}", int(args.get("role_timeout", 3600)))
         m.check("role-apply", rc == 0, log[-900:])
         # LAB DIFFERENCE (see the docstring): the harness's own control channel
-        sh({"systemd": "systemctl enable sshd.service", "openrc": "rc-update add sshd default"}[init["v"]], 60)
+        sh(n.init.enable(n._unit("sshd")), 60)
         m.note("lab-keeps-ssh", True, "the role turned sshd off at boot; the harness turned it back on (a real machine is reached on its console)")
         n.execute("reboot", 10)
         time.sleep(20)

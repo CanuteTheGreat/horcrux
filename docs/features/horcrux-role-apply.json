@@ -23,7 +23,7 @@
             "false"
           ],
           "required": false,
-          "text": "Install the role packages first (emerge --usepkgonly @horcrux-occlumency)",
+          "text": "Install the role packages first (emerge --usepkgonly sys-apps/horcrux-occlumency and its kernel fragment)",
           "values": []
         },
         "fresh-install": {
