@@ -86,6 +86,20 @@ pub fn which(bin: &str) -> Option<PathBuf> {
     None
 }
 
+/// One typed operation of the privileged helper (in this process for a root API, over the socket for an unprivileged one), off the
+/// async threads. The message is the helper's own text.
+pub(crate) async fn helper(op: horcrux_helper::proto::Op) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// The `stdout` text of a helper answer.
+pub(crate) fn helper_text(v: &serde_json::Value) -> String {
+    v["stdout"].as_str().unwrap_or_default().to_string()
+}
+
 /// Run a command to completion (60 s cap). Ok = stdout; Err = a message that
 /// carries stderr.
 pub async fn run(program: &str, args: &[&str]) -> Result<String, String> {

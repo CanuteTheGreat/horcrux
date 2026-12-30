@@ -298,6 +298,40 @@ The `lxc` / `incus` CLI talk to the daemon's unix socket; access is by group mem
 clone.rs (19: qemu-img convert/create/info, zfs snapshot/clone/destroy, lvs/lvcreate/dd/lvremove, btrfs snapshot/delete, genisoimage), hardware.rs resize_image, firmware.rs ensure_efivars, sidecar.rs destroy_owned_zvol (2), snapshot.rs (3 sites covering zfs/lvm/btrfs/ceph/qemu-img snapshot), savestate.rs zfs_out, rbd.rs (all rbd calls), pending.rs hotplug_nic `ip link del`.
 
 
+### Family 4: host security and system tools (auditctl, horcrux-be, AIDE, SMART, scan mounts, role migration)
+
+Ops (all in `crates/horcrux-helper/src/ops/sec.rs`, types in `proto/sec_types.rs`; none takes a path, an option or a shell string):
+
+- `sec_block{table,change}`: `nft -f -` for the intrusion-block set. The helper renders one fixed layout (`add set`, `flush chain`, `add element`, `delete element`) from validated addresses and timeouts; the table must pass `nft_tables`. The existing `nft_ruleset` op could not carry this: its grammar only takes whole `table F T {...}` blocks.
+- `audit_query`, `audit_delete{kind}`, `audit_load{rules,file}`, `audit_remove_file{file}`, `audit_search{reset}`: auditctl and ausearch. A rule set is a typed list (watch or syscalls, fixed key per kind) rendered by the helper; the drop-in is only `/etc/audit/rules.d/NAME.rules` (NAME one component) and is written by the helper, 0644 root, so the API needs no write access to `/etc/audit`. The ausearch checkpoint belongs to the helper. Policy: `audit` (default true).
+- `integrity_run{verb,params}`: AIDE with a configuration the helper writes from typed fields (paths, excludes, nice, timeout). With enforcement the database directory must equal policy `integrity_dir` and be a root-owned directory closed to group and others; the helper moves `aide.db.new` to `aide.db` after a good init or accept. Large output is published as a 0644 file under `run/horcrux-helper-out`.
+- `host_admin{verb}`: `sshd -T`, `nft list tables`, `nft list ruleset`, `journalctl --rotate`, `journalctl --vacuum-time=1s`. The journal verbs need policy `log_maintenance` (default true).
+- `boot_env{verb}`: `horcrux-be` list, snapshot, rollback, activate, pin, destroy, destroy-snapshot; names are validated, no option can be passed. Writes need policy `boot_environments` (default true).
+- `disk_smart{device,verb}`: `smartctl` info, test status, start test, enable. Whole disks only (partitions, loop, ram, dm, md, nbd and optical are refused; the node must be a block device when enforcing). Start and enable need `smart_control` (default true).
+- `update_engine{verb,setting}`: the fixed `horcrux-update-policy` tool with a policy document the helper builds from typed fields.
+- `role_migrate{verb}`: `horcrux role migrate start|back` with a closed set of labels. Converts the whole host, so policy `allow_role_migrate` defaults to **false**. Under systemd it runs as a transient unit (`horcrux-role-migrate`) outside the helper's sandbox; under OpenRC it is detached with setsid, log in `/var/log/horcrux/migrate.log`.
+- `scan_mount` / `scan_unmount` (existing ops, extended): raw images through loop devices, qcow2 and other virtual disks through `qemu-nbd --read-only` (replaces the API's own `qemu-nbd`, `mount`, `umount`), more file systems (btrfs, ntfs, f2fs), encrypted volumes refused with the reason. Enforcing mode accepts only scan roots and `.raw`/`.img`/`.qcow2`; a root API (switch off) may name any file it can read.
+
+Also removed from the API as a spawn: `dpkg-query` (the API reads `/var/lib/dpkg/status`), `lsblk`-based scan parsing (the helper does it). `AuditSettings::validate` now only takes a one-component rules file and printable extra watch paths.
+
+Unit changes (`deploy/systemd/horcrux-helper.service`): capabilities `CAP_AUDIT_CONTROL`, `CAP_AUDIT_READ`, `CAP_SYS_RAWIO`; `ReadWritePaths=-/etc/audit/rules.d`.
+Limits: `ProtectKernelModules=yes` stops `modprobe nbd`, so qcow2 scans need the `nbd` module loaded at boot; a custom AIDE `db_dir` needs a matching `integrity_dir` in the policy; only one scan or import mount at a time (also with the switch off); smartctl and auditctl were run against fake tools only in the lab, not against a real disk or audit daemon; falco is not converted (see below).
+
+### Family 4: every call that is left in security and system tools, and why
+
+Unprivileged by nature (stay, in the counted API crate):
+- security/mod.rs:361 scanner `version`: grype/trivy `--version` probe, reads nothing privileged.
+- security/mod.rs:546 grype/trivy scan: runs as the API user on images or guest trees it can read. Caveat: root-only files inside a container rootfs or guest tree are not readable by the API account when the switch is on, so those findings can be missing. Not hidden: converting it would mean running a scanner as root on untrusted data.
+- security/pentest.rs:809 decompress: xz/gzip of the API's own download.
+- security/pentest.rs:931 gpg verify: own keyring, own files.
+- security/runtime.rs:483 `falco --version`: probe.
+- node_disks.rs:202 `lsblk`: world-readable block device listing.
+
+Needs root and is NOT converted (open, stated plainly):
+- security/runtime.rs:516 falco: a long-running eBPF/kmod sensor. A typed op would have to be a supervised service start, which belongs to a service-control design of its own.
+- system_admin/mod.rs:111 `run_secs`, the generic runner. After this change none of its callers runs auditctl, horcrux-be, sshd, journalctl-clear, nft in the security area or `sh -c` (non-Ceph). What still goes through it: network mutations (`ip`, `bridge`, `nft` in system_admin/host.rs and sdn_zones.rs, sdn_cni.rs; network family, root needed, not converted), unprivileged reads (df, apt list and search, timedatectl, locale, `ip route show`, `--version` probes, journalctl reads, rc-service and systemctl list, lxc-info, docker/podman image listing, qemu-img and xorriso on the API's own files) and Ceph (group 4 of the services plan). Those callers sit behind this one counted line: the count undercounts them, and the ratchet does not see them.
+
+
 ## What stays root at the end, and why
 
 Only `horcrux-helperd` and the things it starts for the moment they need it:

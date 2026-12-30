@@ -32,7 +32,7 @@ pub mod runtime;
 pub mod vmscan;
 pub mod vulnscan;
 
-use super::system_admin::{data_dir, run, which};
+use super::system_admin::{data_dir, which};
 use crate::error::ApiError;
 use crate::AppState;
 use axum::{
@@ -800,19 +800,28 @@ async fn delete_scan(Path(id): Path<String>) -> Result<StatusCode, ApiError> {
 
 async fn facts(state: &AppState) -> hardening::Facts {
     let sshd = if which("sshd").is_some() {
-        run("sshd", &["-T"])
-            .await
-            .ok()
-            .map(|o| hardening::parse_sshd_t(&o))
+        super::system_admin::helper(horcrux_helper::proto::Op::HostAdmin {
+            verb: horcrux_helper::proto::HostVerb::SshdConfig,
+        })
+        .await
+        .ok()
+        .map(|o| hardening::parse_sshd_t(&super::system_admin::helper_text(&o)))
     } else {
         None
     };
     let firewall_tables = if which("nft").is_some() {
         Some(
-            run("nft", &["list", "tables"])
-                .await
-                .map(|o| o.lines().filter(|l| l.starts_with("table ")).count() as u32)
-                .unwrap_or(0),
+            super::system_admin::helper(horcrux_helper::proto::Op::HostAdmin {
+                verb: horcrux_helper::proto::HostVerb::NftTables,
+            })
+            .await
+            .map(|o| {
+                super::system_admin::helper_text(&o)
+                    .lines()
+                    .filter(|l| l.starts_with("table "))
+                    .count() as u32
+            })
+            .unwrap_or(0),
         )
     } else {
         None

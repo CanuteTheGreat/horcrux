@@ -20,6 +20,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
+use horcrux_helper::proto::{AbsPath, Op, SmartTest, SmartVerb};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -194,36 +195,44 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<DiskInfo>, String> {
     Ok(out)
 }
 
-async fn run(cmd: &str, args: &[&str]) -> Result<(i32, String, String), ApiError> {
+/// `lsblk` is a read of the kernel's own block device list, open to every account: it runs under the API's identity.
+async fn lsblk() -> Result<Vec<DiskInfo>, ApiError> {
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        tokio::process::Command::new(cmd).args(args).output(),
+        tokio::process::Command::new("lsblk")
+            .args([
+                "-J",
+                "-b",
+                "-o",
+                "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,ROTA,TRAN,FSTYPE,MOUNTPOINT,LABEL,FSUSED",
+            ])
+            .output(),
     )
     .await
-    .map_err(|_| ApiError::Internal(format!("{cmd} timed out")))?
-    .map_err(|e| ApiError::Internal(format!("cannot run {cmd}: {e}")))?;
-    Ok((
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    ))
+    .map_err(|_| ApiError::Internal("lsblk timed out".into()))?
+    .map_err(|e| ApiError::Internal(format!("cannot run lsblk: {e}")))?;
+    if !out.status.success() {
+        return Err(ApiError::Internal(format!(
+            "lsblk failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        )));
+    }
+    parse_lsblk(&String::from_utf8_lossy(&out.stdout)).map_err(ApiError::Internal)
 }
 
-async fn lsblk() -> Result<Vec<DiskInfo>, ApiError> {
-    let (code, out, err) = run(
-        "lsblk",
-        &[
-            "-J",
-            "-b",
-            "-o",
-            "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,ROTA,TRAN,FSTYPE,MOUNTPOINT,LABEL,FSUSED",
-        ],
-    )
-    .await?;
-    if code != 0 {
-        return Err(ApiError::Internal(format!("lsblk failed: {err}")));
-    }
-    parse_lsblk(&out).map_err(ApiError::Internal)
+/// One `smartctl` verb on a whole disk through the helper (reading a disk's S.M.A.R.T. data and starting a test need root):
+/// (exit code, stdout, stderr).
+async fn smartctl(disk: &str, verb: SmartVerb) -> Result<(i32, String, String), ApiError> {
+    let device = AbsPath::new(disk).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let v = super::system_admin::helper(Op::DiskSmart { device, verb })
+        .await
+        .map_err(|e| ApiError::Internal(format!("cannot run smartctl: {e}")))?;
+    let text = |k: &str| v[k].as_str().unwrap_or_default().to_string();
+    Ok((
+        v["code"].as_i64().unwrap_or(-1) as i32,
+        text("stdout"),
+        text("stderr"),
+    ))
 }
 
 async fn disk_by_id(id: &str) -> Result<DiskInfo, ApiError> {
@@ -428,7 +437,7 @@ pub fn parse_smartctl(disk: &DiskInfo, json: &str) -> SmartDiskInfo {
 async fn smart_of(disk: &DiskInfo) -> SmartDiskInfo {
     // smartctl exits non-zero with bit flags for "something found": the
     // JSON is what matters.
-    match run("smartctl", &["-j", "-a", &disk.path]).await {
+    match smartctl(&disk.path, SmartVerb::Info {}).await {
         Ok((_, out, _)) if out.trim_start().starts_with('{') => parse_smartctl(disk, &out),
         _ => parse_smartctl(disk, "{}"),
     }
@@ -487,7 +496,12 @@ async fn start_test(
         }
     };
     let d = disk_by_id(&id).await?;
-    let (code, out, err) = run("smartctl", &["-t", kind, &d.path]).await?;
+    let test = match kind {
+        "short" => SmartTest::Short,
+        "long" => SmartTest::Long,
+        _ => SmartTest::Conveyance,
+    };
+    let (code, out, err) = smartctl(&d.path, SmartVerb::StartTest { test }).await?;
     // Bits 0-2 of smartctl's exit status are command-line/device-open/
     // SMART-command failures.
     if code < 0 || code & 0b111 != 0 {
@@ -504,7 +518,7 @@ async fn start_test(
 
 async fn test_status(Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
     let d = disk_by_id(&id).await?;
-    let (_, out, _) = run("smartctl", &["-j", "-c", "-l", "selftest", &d.path]).await?;
+    let (_, out, _) = smartctl(&d.path, SmartVerb::TestStatus {}).await?;
     let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
     let running = v
         .pointer("/ata_smart_data/self_test/status/value")
@@ -523,7 +537,7 @@ async fn test_status(Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
 
 async fn set_smart(id: &str, on: bool) -> Result<Json<SmartDiskInfo>, ApiError> {
     let d = disk_by_id(id).await?;
-    let (code, out, err) = run("smartctl", &["-s", if on { "on" } else { "off" }, &d.path]).await?;
+    let (code, out, err) = smartctl(&d.path, SmartVerb::Enable { on }).await?;
     if code < 0 || code & 0b111 != 0 {
         return Err(ApiError::Conflict(format!(
             "smartctl -s failed on {}: {}",

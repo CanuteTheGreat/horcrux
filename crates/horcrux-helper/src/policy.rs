@@ -20,6 +20,24 @@ pub struct PolicyFile {
     pub services: Vec<crate::proto::ServiceUnit>,
     #[serde(default)]
     pub allow_reboot: bool,
+    /// May the helper load and delete Horcrux's Linux audit rules (`audit_load`, `audit_delete`)? Queries are always allowed.
+    #[serde(default = "d_true")]
+    pub audit: bool,
+    /// May the helper change boot environments (snapshot, rollback, activate, pin, destroy)? Listing is always allowed.
+    #[serde(default = "d_true")]
+    pub boot_environments: bool,
+    /// May the helper rotate and empty the systemd journal (`host_admin` `journal_rotate`, `journal_vacuum_all`)? Reading is always allowed.
+    #[serde(default = "d_true")]
+    pub log_maintenance: bool,
+    /// The one directory of the file integrity baseline (root-owned and closed to the API account; created by the helper).
+    #[serde(default = "d_integrity_dir")]
+    pub integrity_dir: PathBuf,
+    /// May the helper start `horcrux role migrate` (a host role conversion)? Off by default, also after an upgrade.
+    #[serde(default)]
+    pub allow_role_migrate: bool,
+    /// May the helper start S.M.A.R.T. self-tests and switch S.M.A.R.T. on or off? Reading is always allowed.
+    #[serde(default = "d_true")]
+    pub smart_control: bool,
     /// The account horcrux-api runs as. Only this account (and root) may talk to the helper; the socket belongs to its group.
     pub api_user: String,
     #[serde(default = "d_socket")]
@@ -214,6 +232,12 @@ fn d_devices() -> Vec<String> {
 fn d_vxlan_devices() -> Vec<String> {
     vec!["*".into()]
 }
+fn d_integrity_dir() -> PathBuf {
+    PathBuf::from("/var/lib/horcrux/security/aide")
+}
+fn d_true() -> bool {
+    true
+}
 fn d_nft() -> Vec<String> {
     vec!["horcrux".into(), "horcrux_*".into(), "hx_policy".into()]
 }
@@ -231,6 +255,12 @@ pub struct Policy {
     pub scan_roots: Vec<PathBuf>,
     pub services: Vec<crate::proto::ServiceUnit>,
     pub allow_reboot: bool,
+    pub audit: bool,
+    pub boot_environments: bool,
+    pub log_maintenance: bool,
+    pub integrity_dir: PathBuf,
+    pub allow_role_migrate: bool,
+    pub smart_control: bool,
     pub socket: PathBuf,
     pub sidecar_dir: PathBuf,
     pub run_dir: PathBuf,
@@ -360,6 +390,7 @@ impl Policy {
             .chain(&p.backup_roots)
             .chain(&p.dhcp_roots)
             .chain([&p.mgmt_tool, &p.netguard_tool])
+            .chain(std::iter::once(&p.integrity_dir))
         {
             if !r.is_absolute()
                 || r.components()
@@ -408,6 +439,12 @@ impl Policy {
             interface_addresses: f.interface_addresses,
             services: f.services,
             allow_reboot: f.allow_reboot,
+            audit: f.audit,
+            boot_environments: f.boot_environments,
+            log_maintenance: f.log_maintenance,
+            integrity_dir: f.integrity_dir,
+            allow_role_migrate: f.allow_role_migrate,
+            smart_control: f.smart_control,
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
             backup_roots: f.backup_roots,

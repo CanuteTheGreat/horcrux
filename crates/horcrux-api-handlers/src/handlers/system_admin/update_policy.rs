@@ -10,13 +10,14 @@
 //!
 //! Without the web service the same works locally, as root: `horcrux-api update-policy show|set` (`horcrux updates ...`).
 //! `HORCRUX_SYSROOT` / `HORCRUX_DATA_DIR` move the files under a scratch root for tests.
-use super::{rooted, user_of, which};
-use crate::error::ApiError;
+use super::{helper, rooted, user_of, which};
 use crate::handlers::tasks;
+use crate::error::ApiError;
 use crate::AppState;
 use axum::{extract::State, routing::get, routing::post, Extension, Json, Router};
 use horcrux_core::db::config_store::ConfigStore;
 use horcrux_core::update_policy as up;
+use horcrux_helper::proto::{Op, UpdateEngineVerb, UpdateMode, UpdateSetting, UpdateTrack};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -165,36 +166,53 @@ async fn history(db: &horcrux_core::db::Database) -> Vec<Change> {
     v.into_iter().take(10).map(|(_, c)| c).collect()
 }
 
-/// Run the engine (`horcrux-update-policy`); None when it is not installed.
-fn engine(args: &[&str]) -> Option<Result<String, String>> {
-    engine_with(args, None)
+/// Run the engine (`horcrux-update-policy`) through the helper's `update_engine` operation (the Portage mask it writes is root's);
+/// None when it is not installed.
+async fn engine(verb: UpdateEngineVerb) -> Option<Result<String, String>> {
+    engine_with(verb, None).await
 }
 
 /// Like `engine`, handing it the setting just read, so it never has to open the database a second time (and cannot use an older copy).
-fn engine_with(args: &[&str], policy: Option<&up::UpdatePolicy>) -> Option<Result<String, String>> {
-    let bin = std::env::var_os("HX_UP_TOOL")
-        .map(PathBuf::from)
-        .or_else(|| which("horcrux-update-policy"))?;
-    let mut cmd = std::process::Command::new(bin);
-    cmd.args(args);
-    if let Some(p) = policy {
-        if let Ok(j) = serde_json::to_string(&view(p)) {
-            cmd.env("HX_UP_POLICY_JSON", j);
-        }
+async fn engine_with(
+    verb: UpdateEngineVerb,
+    policy: Option<&up::UpdatePolicy>,
+) -> Option<Result<String, String>> {
+    if std::env::var_os("HX_UP_TOOL").is_none() && which("horcrux-update-policy").is_none() {
+        return None;
     }
-    Some(match cmd.output() {
-        Ok(o) if o.status.success() => Ok(String::from_utf8_lossy(&o.stdout).to_string()),
-        Ok(o) => Err(format!(
-            "{}{}",
-            String::from_utf8_lossy(&o.stdout),
-            String::from_utf8_lossy(&o.stderr)
-        )),
-        Err(e) => Err(e.to_string()),
+    let setting = policy.map(|p| UpdateSetting {
+        track: match p.track {
+            up::Track::Stable => UpdateTrack::Stable,
+            up::Track::Testing => UpdateTrack::Testing,
+            up::Track::Daily => UpdateTrack::Daily,
+        },
+        updates: match p.updates {
+            up::Updates::None => UpdateMode::None,
+            up::Updates::InSeries => UpdateMode::InSeries,
+            up::Updates::All => UpdateMode::All,
+        },
+        source: p.source.clone(),
+        updated_at: p.updated_at,
+        updated_by: p.updated_by.clone(),
+    });
+    Some(match helper(Op::UpdateEngine { verb, setting }).await {
+        Ok(v) => {
+            let (out, err) = (
+                v["stdout"].as_str().unwrap_or_default(),
+                v["stderr"].as_str().unwrap_or_default(),
+            );
+            if v["ok"].as_bool() == Some(true) {
+                Ok(out.to_string())
+            } else {
+                Err(format!("{out}{err}"))
+            }
+        }
+        Err(e) => Err(e),
     })
 }
 
-fn available_tracks() -> Option<Vec<Value>> {
-    let out = engine(&["tracks", "--json"])?.ok()?;
+async fn available_tracks() -> Option<Vec<Value>> {
+    let out = engine(UpdateEngineVerb::Tracks).await?.ok()?;
     serde_json::from_str(&out).ok()
 }
 
@@ -218,7 +236,7 @@ pub async fn set(
         // never an empty track: only a track that has a build is accepted (the engine reads the synced overlay); without the engine
         // (a node that does not use Portage) there is nothing to check against
         if p.track != old.track {
-            if let Some(tracks) = available_tracks() {
+            if let Some(tracks) = available_tracks().await {
                 let ok = tracks
                     .iter()
                     .any(|x| x["track"] == p.track.as_str() && x["available"] == true);
@@ -251,7 +269,7 @@ pub async fn set(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     log_change(&store, by, &describe(&old), &p, via).await;
     // the policy must hold in Portage itself: write the mask now, not at the next run
-    let applied = match engine_with(&["apply"], Some(&p)) {
+    let applied = match engine_with(UpdateEngineVerb::Apply, Some(&p)).await {
         None => "no policy tool installed".to_string(),
         Some(Ok(s)) => s.trim().to_string(),
         Some(Err(e)) => format!("the Portage mask could not be written: {}", e.trim()),
@@ -328,7 +346,7 @@ async fn put_policy(
 
 async fn get_status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {
     let p = load(&state.database).await.map_err(ApiError::Internal)?;
-    let Some(out) = engine_with(&["status", "--json"], Some(&p)) else {
+    let Some(out) = engine_with(UpdateEngineVerb::Status, Some(&p)).await else {
         return Err(ApiError::NotAvailable {
             reason: "update-policy-missing",
             message: "This node does not have the update policy tool, so tracks and versions cannot be shown.".into(),

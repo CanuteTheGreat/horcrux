@@ -67,3 +67,11 @@ api_user = "horcrux"
 # The management link tool and the rollback timer the API may ask for (fixed paths; the API's own configuration never names a program):
 # mgmt_tool     = "/usr/bin/console-menu"
 # netguard_tool = "/usr/sbin/horcrux-netguard"
+
+# Host security and system tools. All of these are about named operations, never a command line.
+# audit = true                 # audit_query / audit_load / audit_delete: auditctl rules in the fixed Horcrux layout (file /etc/audit/rules.d/NAME.rules)
+# boot_environments = true     # boot_env writes (snapshot, rollback, activate, pin, destroy) through horcrux-be; reads are always allowed
+# log_maintenance = true       # host_admin journal_rotate / journal_vacuum_all
+# smart_control = true         # disk_smart start_test / enable on whole disks (reads are always allowed)
+# allow_role_migrate = false   # role_migrate start/back: converts the whole host, so off until the owner turns it on
+# integrity_dir = "/var/lib/horcrux/security/aide"  # AIDE baseline directory (root-owned, closed to the API); integrity_run refuses any other

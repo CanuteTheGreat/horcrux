@@ -73,6 +73,42 @@ net_checks() {
     HORCRUX_HELPER=off /usr/bin/service_lab net /run/net-lab/dhcp-off
     test "$(lines dnsmasq)$(lines mgmt)$(lines guard)" = 112
 }
+# stand-ins for the security tools: each records who ran it and with what; the audit drop-in must come from root
+sec_tools() {
+    install -d -m 755 /usr/local/sbin /etc/audit/rules.d
+    for t in auditctl horcrux-be nft sshd journalctl horcrux-update-policy; do
+        printf '#!/bin/sh\necho "uid=$(id -u) %s $@" >> /run/sec-calls\n[ "%s" = nft ] && cat >/dev/null\nexit 0\n' "$t" "$t" > /usr/local/sbin/$t
+        chmod 755 /usr/local/sbin/$t
+    done
+}
+sec_remote() {
+    : > /run/sec-calls
+    runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/sec_lab "$@"
+    test "$(grep -vc '^uid=0 ' /run/sec-calls)" = 0
+}
+sec_checks() {
+    # on: the API account asked, root's helper did it; the drop-in is root's and closed to the API account
+    sec_remote
+    grep -q 'uid=0 auditctl -R ' /run/sec-calls
+    grep -q 'uid=0 horcrux-be snapshot lab1' /run/sec-calls
+    grep -q 'uid=0 nft -f -' /run/sec-calls
+    test "$(stat -c %U /etc/audit/rules.d/50-horcrux.rules)" = root
+    ! runuser -u horcrux -- sh -c 'test -w /etc/audit/rules.d'
+    sed 's/ -R .*/ -R FILE/' /run/sec-calls > /run/sec-on
+    rm -f /etc/audit/rules.d/50-horcrux.rules
+    sec_remote deny
+    test ! -s /run/sec-calls
+}
+sec_off() {
+    # off: the same operations in the root process, the same tool calls
+    : > /run/sec-calls
+    HORCRUX_HELPER=off /usr/bin/sec_lab
+    sed 's/ -R .*/ -R FILE/' /run/sec-calls > /run/sec-off
+    cmp /run/sec-on /run/sec-off
+    # no `deny` run here: a root API in the same process is not under the policy, only the helper refuses
+    rm -f /etc/audit/rules.d/50-horcrux.rules
+}
+sec_tools
 for install in new upgrade; do
     echo "$mode $install"
     : > /run/starts
@@ -92,8 +128,10 @@ for install in new upgrade; do
     helper start
     remote
     net_checks
+    sec_checks
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab
+    sec_off
     test "$(wc -l < /run/starts)" = 3
 done

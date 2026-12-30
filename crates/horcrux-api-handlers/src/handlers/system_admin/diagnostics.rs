@@ -371,7 +371,12 @@ async fn execute(state: &Arc<AppState>, name: &str) -> DiagnosticTestResult {
                     Some("nftables userspace tools missing".into()),
                 );
             }
-            match run("nft", &["list", "ruleset"]).await {
+            match super::helper(horcrux_helper::proto::Op::HostAdmin {
+                verb: horcrux_helper::proto::HostVerb::NftRuleset,
+            })
+            .await
+            .map(|v| super::helper_text(&v))
+            {
                 Ok(o) => res(
                     o.contains("chain"),
                     if o.contains("chain") {

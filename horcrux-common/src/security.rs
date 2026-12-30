@@ -679,13 +679,19 @@ impl AuditSettings {
         if !self.rules_file.starts_with("/etc/audit/rules.d/")
             || !self.rules_file.ends_with(".rules")
             || self.rules_file.contains("..")
+            || self.rules_file["/etc/audit/rules.d/".len()..].contains('/')
         {
             return Err("audit.rules_file: a /etc/audit/rules.d/*.rules path".into());
         }
         for p in &self.extra_watch {
-            if !p.starts_with('/') || p.contains(char::is_whitespace) || p.contains("..") {
+            if !p.starts_with('/')
+                || p.len() > 200
+                || p.contains("..")
+                || p.chars()
+                    .any(|c| !c.is_ascii_graphic() || c == '"' || c == '\'')
+            {
                 return Err(format!(
-                    "audit.extra_watch: {p:?} is not an absolute path without spaces"
+                    "audit.extra_watch: {p:?} is not an absolute path of printable characters without spaces or quotes"
                 ));
             }
         }

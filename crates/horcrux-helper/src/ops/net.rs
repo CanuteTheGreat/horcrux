@@ -290,7 +290,7 @@ pub fn route_default_set(ctx: &Ctx, via: &IpAddr, dev: &IfName) -> OpResult {
     Ok(serde_json::Value::Null)
 }
 
-fn table_allowed(ctx: &Ctx, t: &str) -> bool {
+pub(super) fn table_allowed(ctx: &Ctx, t: &str) -> bool {
     !ctx.enforce || ctx.policy.nft_tables.iter().any(|g| glob_match(g, t))
 }
 
@@ -321,7 +321,6 @@ pub fn nft(ctx: &Ctx, cmd: &NftCmd) -> OpResult {
 
 /// A whole ruleset (`nft -f -`, or `-c -f -` for a dry run). Every table it names must be on the policy's list.
 pub fn nft_ruleset(ctx: &Ctx, script: &NftScript, check_only: bool) -> OpResult {
-    use std::io::Write;
     for (_, t) in script.tables() {
         if !table_allowed(ctx, &t) {
             return Err(OpError::refused(format!(
@@ -329,6 +328,12 @@ pub fn nft_ruleset(ctx: &Ctx, script: &NftScript, check_only: bool) -> OpResult 
             )));
         }
     }
+    nft_feed(ctx, script.as_str(), check_only)
+}
+
+/// Feed a script the caller has already checked (tables against the policy) to `nft -f -`.
+pub(super) fn nft_feed(ctx: &Ctx, script: &str, check_only: bool) -> OpResult {
+    use std::io::Write;
     let mut c = Command::new(&ctx.net.nft[0]);
     c.args(&ctx.net.nft[1..]);
     if check_only {
@@ -342,7 +347,7 @@ pub fn nft_ruleset(ctx: &Ctx, script: &NftScript, check_only: bool) -> OpResult 
         .spawn()
         .map_err(|e| OpError::failed(format!("{}: {e}", ctx.net.nft[0])))?;
     if let Some(mut si) = child.stdin.take() {
-        si.write_all(script.as_str().as_bytes())
+        si.write_all(script.as_bytes())
             .map_err(|e| OpError::failed(e.to_string()))?;
     }
     let out = child

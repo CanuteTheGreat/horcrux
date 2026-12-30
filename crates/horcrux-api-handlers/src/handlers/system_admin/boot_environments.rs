@@ -12,7 +12,7 @@
 //! * `DELETE /api/system/boot-environments/snapshots/:be/:snap`
 //!
 //! A node without `horcrux-be` or without a ZFS root answers a structured 424, never a 500. Nothing here reboots.
-use super::{run_secs, user_of, which};
+use super::{helper, helper_text, user_of, which};
 use crate::error::ApiError;
 use crate::AppState;
 use axum::{
@@ -20,6 +20,7 @@ use axum::{
     routing::{delete, get, post},
     Extension, Json, Router,
 };
+use horcrux_helper::proto::{BeName, BeSnapshot, BeTarget, BootEnvVerb, Op};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -99,12 +100,21 @@ fn no_zfs_root() -> ApiError {
     )
 }
 
-/// Run `horcrux-be`; a failure is a 409 with its message (the CLI's messages are written for people).
-async fn be(args: &[&str]) -> Result<String, ApiError> {
+/// Run one `horcrux-be` verb through the helper; a failure is a 409 with its message (the CLI's messages are written for people).
+async fn be(verb: BootEnvVerb) -> Result<String, ApiError> {
     need_tool()?;
-    run_secs("horcrux-be", args, 300)
+    helper(Op::BootEnv { verb })
         .await
+        .map(|v| helper_text(&v))
         .map_err(|e| be_error(&e))
+}
+
+/// The names were checked by `name_or_400` / `target_or_400` already; the helper's types check them again.
+fn be_name(n: &str) -> Result<BeName, ApiError> {
+    BeName::new(n).map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+fn snapshot_of(n: &str) -> Result<BeSnapshot, ApiError> {
+    BeSnapshot::new(n).map_err(|e| ApiError::BadRequest(e.to_string()))
 }
 
 /// Map a failed `horcrux-be` run to an API error. A vanished boot environment or snapshot is a 404 in
@@ -126,9 +136,12 @@ fn be_error(e: &str) -> ApiError {
 
 async fn list() -> Res<Value> {
     need_tool()?;
-    let out = run_secs("horcrux-be", &["list", "--json"], 60)
-        .await
-        .map_err(|_| no_zfs_root())?;
+    let out = helper(Op::BootEnv {
+        verb: BootEnvVerb::List {},
+    })
+    .await
+    .map(|v| helper_text(&v))
+    .map_err(|_| no_zfs_root())?;
     let v: Value = serde_json::from_str(out.trim())
         .map_err(|e| ApiError::Internal(format!("horcrux-be list --json: {e}")))?;
     if v.get("running").is_none_or(Value::is_null) && v.get("active").is_none_or(Value::is_null) {
@@ -143,13 +156,15 @@ struct SnapshotReq {
 }
 
 async fn snapshot(u: AuthExt, body: Option<Json<SnapshotReq>>) -> Res<Value> {
-    let name = body.and_then(|b| b.0.name).filter(|n| !n.is_empty());
-    let mut args = vec!["snapshot"];
-    if let Some(n) = name.as_deref() {
-        name_or_400(n, "snapshot name")?;
-        args.push(n);
-    }
-    let out = be(&args).await?;
+    let n = body.and_then(|b| b.0.name).filter(|n| !n.is_empty());
+    let named = match n.as_deref() {
+        Some(n) => {
+            name_or_400(n, "snapshot name")?;
+            Some(be_name(n)?)
+        }
+        None => None,
+    };
+    let out = be(BootEnvVerb::Snapshot { name: named }).await?;
     tracing::info!(user = %user_of(&u), "boot environment snapshot: {}", out.trim());
     Ok(Json(json!({ "ok": true, "message": out.trim() })))
 }
@@ -162,7 +177,7 @@ struct RollbackReq {
 
 async fn rollback(u: AuthExt, body: Option<Json<RollbackReq>>) -> Res<Value> {
     let b = body.map(|b| b.0).unwrap_or_default();
-    let mut args = vec!["rollback"];
+    let mut snapshot = None;
     if let Some(s) = b.snapshot.as_deref().filter(|s| !s.is_empty()) {
         if !s.contains('@') {
             return Err(ApiError::BadRequest(
@@ -170,14 +185,18 @@ async fn rollback(u: AuthExt, body: Option<Json<RollbackReq>>) -> Res<Value> {
             ));
         }
         target_or_400(s)?;
-        args.push(s);
+        snapshot = Some(snapshot_of(s)?);
     }
+    let mut named = None;
     if let Some(n) = b.name.as_deref().filter(|n| !n.is_empty()) {
         name_or_400(n, "name")?;
-        args.push("--name");
-        args.push(n);
+        named = Some(be_name(n)?);
     }
-    let out = be(&args).await?;
+    let out = be(BootEnvVerb::Rollback {
+        snapshot,
+        name: named,
+    })
+    .await?;
     tracing::info!(user = %user_of(&u), "boot environment rollback: {}", out.trim().replace('\n', " | "));
     Ok(Json(json!({
         "ok": true,
@@ -188,7 +207,10 @@ async fn rollback(u: AuthExt, body: Option<Json<RollbackReq>>) -> Res<Value> {
 
 async fn activate(u: AuthExt, Path(name): Path<String>) -> Res<Value> {
     name_or_400(&name, "boot environment")?;
-    let out = be(&["activate", &name]).await?;
+    let out = be(BootEnvVerb::Activate {
+        name: be_name(&name)?,
+    })
+    .await?;
     tracing::info!(user = %user_of(&u), "boot environment activate {name}");
     Ok(Json(
         json!({ "ok": true, "message": out.trim(), "reboot_required": true }),
@@ -203,14 +225,22 @@ struct PinReq {
 
 async fn pin(u: AuthExt, Json(b): Json<PinReq>) -> Res<Value> {
     target_or_400(&b.target)?;
-    let out = be(&[if b.pinned { "pin" } else { "unpin" }, &b.target]).await?;
+    let target = BeTarget::new(&b.target).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let out = be(BootEnvVerb::Pin {
+        target,
+        pinned: b.pinned,
+    })
+    .await?;
     tracing::info!(user = %user_of(&u), "boot environment {} {}", if b.pinned { "pin" } else { "unpin" }, b.target);
     Ok(Json(json!({ "ok": true, "message": out.trim() })))
 }
 
 async fn destroy(u: AuthExt, Path(name): Path<String>) -> Res<Value> {
     name_or_400(&name, "boot environment")?;
-    be(&["destroy", &name]).await?;
+    be(BootEnvVerb::Destroy {
+        name: be_name(&name)?,
+    })
+    .await?;
     tracing::info!(user = %user_of(&u), "boot environment destroy {name}");
     Ok(Json(json!({ "ok": true })))
 }
@@ -219,7 +249,10 @@ async fn destroy_snapshot(u: AuthExt, Path((b, s)): Path<(String, String)>) -> R
     name_or_400(&b, "boot environment")?;
     name_or_400(&s, "snapshot")?;
     let t = format!("{b}@{s}");
-    be(&["destroy-snapshot", &t]).await?;
+    be(BootEnvVerb::DestroySnapshot {
+        snapshot: snapshot_of(&t)?,
+    })
+    .await?;
     tracing::info!(user = %user_of(&u), "boot environment destroy-snapshot {t}");
     Ok(Json(json!({ "ok": true })))
 }

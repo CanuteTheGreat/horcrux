@@ -9,7 +9,7 @@
 //! Turning `audit.enabled` on or off (API or declarative `security:`) writes
 //! or removes the rule file and loads it before the settings are stored, so
 //! a node that cannot do it refuses the change with the reason.
-use super::super::system_admin::{data_dir, rooted, run_secs, which};
+use super::super::system_admin::{data_dir, helper, helper_text, rooted, which};
 use super::ids::{self, EventQuery, EventStore, IdsState};
 use crate::error::ApiError;
 use crate::AppState;
@@ -21,6 +21,10 @@ use axum::{
 };
 use horcrux_common::security::{
     AuditSettings, IdsStatus, IntegritySettings, SecurityEvent, SecuritySettings, Severity,
+};
+use horcrux_helper::proto::{
+    AbsPath, AuditKind, AuditQueryVerb, AuditRulesFile, IntegrityParams, IntegrityPath,
+    IntegrityVerb, Op,
 };
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -54,68 +58,6 @@ fn update_state(f: impl FnOnce(&mut IdsState)) {
     }
 }
 
-/// Lower a child's CPU (nice) and IO (idle class) priority before exec.
-fn low_priority(cmd: &mut tokio::process::Command, nice: u8) {
-    let nice = nice as i32;
-    // SAFETY: only async-signal-safe libc calls between fork and exec.
-    unsafe {
-        cmd.pre_exec(move || {
-            nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, nice);
-            nix::libc::syscall(
-                nix::libc::SYS_ioprio_set,
-                1 as nix::libc::c_long,
-                0 as nix::libc::c_long,
-                (3 << 13) as nix::libc::c_long,
-            );
-            Ok(())
-        });
-    }
-}
-
-/// Run with a timeout; Ok((exit code, stdout, stderr)).
-async fn run_low(
-    bin: &std::path::Path,
-    args: &[String],
-    nice: u8,
-    secs: u64,
-) -> Result<(i32, String, String), String> {
-    // Scan and detection tools (ClamAV, YARA, ...) load big rule sets: they do not start when the host is short of memory,
-    // and run in the probe cgroup with a hard limit and no swap.
-    let grant = tokio::task::spawn_blocking(|| {
-        horcrux_common::helper_guard::admit(horcrux_common::helper_guard::Class::Probe, 0)
-    })
-    .await
-    .map_err(|e| e.to_string())?
-    .map_err(|e| format!("not run: {e}"))?;
-    let mut cmd = tokio::process::Command::new(bin);
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true);
-    low_priority(&mut cmd, nice);
-    grant.apply(cmd.as_std_mut());
-    let out = tokio::time::timeout(Duration::from_secs(secs), cmd.output())
-        .await
-        .map_err(|_| {
-            format!(
-                "{} took longer than {secs} s and was stopped",
-                bin.display()
-            )
-        })?
-        .map_err(|e| format!("{}: {e}", bin.display()))?;
-    if grant.hit_limit() {
-        return Err(format!(
-            "memory limit reached: {} needed more than {} MB and was stopped",
-            bin.display(),
-            grant.limit_mb
-        ));
-    }
-    Ok((
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout).to_string(),
-        String::from_utf8_lossy(&out.stderr).to_string(),
-    ))
-}
-
 // ------------------------------------------------------------ audit
 
 fn audit_missing() -> ApiError {
@@ -130,6 +72,21 @@ pub fn audit_installed() -> bool {
     which("auditctl").is_some() && which("ausearch").is_some()
 }
 
+async fn remove_rules_file(path: &str) {
+    if let Ok(file) = AuditRulesFile::new(path) {
+        let _ = helper(Op::AuditRemoveFile { file }).await;
+    }
+}
+
+/// Drop the rules that carry one of our keys (by key only: other tools' rules stay).
+async fn delete_our_rules() {
+    for k in horcrux_common::security::AUDIT_KINDS {
+        if let Some(kind) = AuditKind::parse(k) {
+            let _ = helper(Op::AuditDelete { kind }).await;
+        }
+    }
+}
+
 /// Write/remove the rule file and (re)load the kernel rules for a settings
 /// change. Called before the new settings are stored.
 pub async fn apply_audit(old: &AuditSettings, new: &AuditSettings) -> Result<(), ApiError> {
@@ -141,42 +98,36 @@ pub async fn apply_audit(old: &AuditSettings, new: &AuditSettings) -> Result<(),
             return Err(audit_missing());
         }
         // Turning off on a node that lost the tools: just drop the file.
-        let _ = std::fs::remove_file(rooted(&old.rules_file));
+        remove_rules_file(&old.rules_file).await;
         return Ok(());
     }
-    let status = run_secs("auditctl", &["-s"], 20).await.unwrap_or_default();
+    let status = helper(Op::AuditQuery {
+        verb: AuditQueryVerb::Status,
+    })
+    .await
+    .map(|v| helper_text(&v))
+    .unwrap_or_default();
     if ids::is_locked(&status) {
         return Err(ApiError::Conflict(
             "The kernel audit rules are locked until the next reboot (audit.immutable / -e 2). The change is applied at boot from the rule file; reboot the node to change them now.".into(),
         ));
     }
     // Drop our previous rules (by key only: other tools' rules stay).
-    for k in horcrux_common::security::AUDIT_KINDS {
-        let key = format!("hx-{k}");
-        let _ = run_secs("auditctl", &["-D", "-k", &key], 20).await;
-    }
+    delete_our_rules().await;
     if old.enabled && old.rules_file != new.rules_file {
-        let _ = std::fs::remove_file(rooted(&old.rules_file));
+        remove_rules_file(&old.rules_file).await;
     }
-    let file = rooted(&new.rules_file);
     if !new.enabled {
-        let _ = std::fs::remove_file(&file);
+        remove_rules_file(&new.rules_file).await;
         return Ok(());
     }
-    let text = ids::render_rules(new, &|p| rooted(p).exists());
-    if let Some(d) = file.parent() {
-        std::fs::create_dir_all(d)
-            .map_err(|e| ApiError::Internal(format!("{}: {e}", d.display())))?;
-    }
-    std::fs::write(&file, &text)
-        .map_err(|e| ApiError::Internal(format!("{}: {e}", file.display())))?;
-    let path = file.display().to_string();
-    if let Err(e) = run_secs("auditctl", &["-R", &path], 60).await {
+    let set = ids::rule_set(new, &|p| rooted(p).exists()).map_err(ApiError::BadRequest)?;
+    let file =
+        AuditRulesFile::new(&new.rules_file).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // the helper writes the drop-in (`augenrules` merges it at boot) and loads the rules; a failed load leaves no file behind
+    if let Err(e) = helper(Op::AuditLoad { rules: set, file }).await {
         // Leave nothing half-loaded behind.
-        for k in horcrux_common::security::AUDIT_KINDS {
-            let _ = run_secs("auditctl", &["-D", "-k", &format!("hx-{k}")], 20).await;
-        }
-        let _ = std::fs::remove_file(&file);
+        delete_our_rules().await;
         return Err(ApiError::BadRequest(format!(
             "loading the audit rules failed: {e}"
         )));
@@ -197,40 +148,27 @@ pub async fn apply_audit(old: &AuditSettings, new: &AuditSettings) -> Result<(),
             s.audit_watermark = (now, 0, 0);
             s.audit_error = None;
         });
-        let _ = std::fs::remove_file(checkpoint());
+        // the first collection starts from the beginning of the logs (the watermark keeps older events out)
+        RESET_CHECKPOINT.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     Ok(())
 }
 
-fn checkpoint() -> std::path::PathBuf {
-    dd().join("security").join("ausearch.checkpoint")
-}
+/// Set when audit was just turned on: the helper forgets its `ausearch` checkpoint at the next collection.
+static RESET_CHECKPOINT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Take in new audit events. Returns the events added.
 pub async fn collect(state: &AppState, s: &SecuritySettings) -> Result<Vec<SecurityEvent>, String> {
-    let bin = which("ausearch").ok_or("ausearch is not installed")?;
-    let cp = checkpoint();
-    if let Some(d) = cp.parent() {
-        let _ = std::fs::create_dir_all(d);
-    }
-    let args: Vec<String> = [
-        "--checkpoint",
-        &cp.display().to_string(),
-        "--start",
-        "checkpoint",
-        "--format",
-        "raw",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    let (mut code, mut out, mut err) = run_low(&bin, &args, 10, 300).await?;
-    // 10-12: the checkpoint no longer matches the logs (rotated): start over;
-    // the watermark keeps already-seen events out.
-    if (10..=12).contains(&code) {
-        let _ = std::fs::remove_file(&cp);
-        (code, out, err) = run_low(&bin, &args, 10, 300).await?;
-    }
+    which("ausearch").ok_or("ausearch is not installed")?;
+    // the helper runs `ausearch` with its own checkpoint, in the probe cgroup, and leaves the raw events in a file it names
+    let reset = RESET_CHECKPOINT.swap(false, std::sync::atomic::Ordering::Relaxed);
+    let v = helper(Op::AuditSearch { reset }).await?;
+    let code = v["code"].as_i64().unwrap_or(-1) as i32;
+    let err = v["stderr"].as_str().unwrap_or_default().to_string();
+    let out = match v["file"].as_str() {
+        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+        None => String::new(),
+    };
     // 1 = no matches.
     if code != 0 && code != 1 {
         return Err(format!("ausearch exited with {code}: {}", err.trim()));
@@ -337,6 +275,42 @@ fn db_path(s: &IntegritySettings) -> std::path::PathBuf {
     ids::aide_db_dir(s, &dd()).join("aide.db")
 }
 
+/// One AIDE run through the helper's `integrity_run` operation: (exit code, report or version text, stderr).
+async fn aide_run(
+    verb: IntegrityVerb,
+    bin: &std::path::Path,
+    params: Option<IntegrityParams>,
+) -> Result<(i32, String, String), String> {
+    let params = match params {
+        Some(p) => p,
+        None => IntegrityParams {
+            paths: vec![IntegrityPath::new("/").map_err(|e| e.to_string())?],
+            exclude: vec![],
+            db_dir: None,
+            nice: 0,
+            timeout_secs: 20,
+        },
+    };
+    // the program the settings name; only a root API that calls the operation itself uses it, the daemon runs its own `aide`
+    let program = AbsPath::new(&bin.to_string_lossy()).ok();
+    let v = helper(Op::IntegrityRun {
+        verb,
+        params,
+        program,
+    })
+    .await?;
+    let code = v["code"].as_i64().unwrap_or(-1) as i32;
+    let text = match v["file"].as_str() {
+        Some(f) => std::fs::read_to_string(f).map_err(|e| format!("{f}: {e}"))?,
+        None => v["stdout"].as_str().unwrap_or_default().to_string(),
+    };
+    Ok((
+        code,
+        text,
+        v["stderr"].as_str().unwrap_or_default().to_string(),
+    ))
+}
+
 fn aide_version_cache() -> &'static Mutex<Option<String>> {
     static V: OnceLock<Mutex<Option<String>>> = OnceLock::new();
     V.get_or_init(|| Mutex::new(None))
@@ -346,7 +320,7 @@ async fn aide_version(bin: &std::path::Path) -> String {
     if let Some(v) = aide_version_cache().lock().ok().and_then(|g| g.clone()) {
         return v;
     }
-    let v = run_low(bin, &["--version".into()], 0, 20)
+    let v = aide_run(IntegrityVerb::Version, bin, None)
         .await
         .map(|(_, o, e)| {
             format!("{o}\n{e}")
@@ -408,17 +382,19 @@ async fn run_integrity(
 ) -> Result<(), String> {
     let is = &s.integrity;
     let db = ids::aide_db_dir(is, &dd());
-    std::fs::create_dir_all(&db).map_err(|e| format!("{}: {e}", db.display()))?;
-    let conf = db.join("aide.conf");
-    std::fs::write(&conf, ids::render_aide_conf(is, &db))
-        .map_err(|e| format!("{}: {e}", conf.display()))?;
+    let verb = match what {
+        "init" => IntegrityVerb::Init,
+        "accept" => IntegrityVerb::Accept,
+        _ => IntegrityVerb::Check,
+    };
     let flag = match what {
         "init" => "--init",
         "accept" => "--update",
         _ => "--check",
     };
-    let args = vec![format!("--config={}", conf.display()), flag.to_string()];
-    let (code, out, err) = run_low(bin, &args, is.nice, is.timeout_secs as u64).await?;
+    // the helper writes the configuration and, after a good init or accept, puts the new baseline in place
+    let params = ids::integrity_params(is, &db)?;
+    let (code, out, err) = aide_run(verb, bin, Some(params)).await?;
     // 0 = no differences, 1-7 = added/removed/changed bits, 14+ = errors.
     if !(0..14).contains(&code) {
         let tail: Vec<&str> = err.lines().rev().take(4).collect();
@@ -428,11 +404,8 @@ async fn run_integrity(
         ));
     }
     let now = chrono::Utc::now().timestamp();
-    let new_db = db.join("aide.db.new");
     match what {
         "init" | "accept" => {
-            std::fs::rename(&new_db, db.join("aide.db"))
-                .map_err(|e| format!("{}: {e}", new_db.display()))?;
             update_state(|x| {
                 x.integrity_initialized_at = Some(now);
                 x.integrity_last_differences = Some(0);
@@ -526,10 +499,12 @@ pub async fn audit_facts() -> (bool, bool, u32) {
     let running = super::super::system_admin::services::is_active("auditd")
         .await
         .unwrap_or(false);
-    let loaded = run_secs("auditctl", &["-l"], 20)
-        .await
-        .map(|o| ids::count_loaded(&o))
-        .unwrap_or(0);
+    let loaded = helper(Op::AuditQuery {
+        verb: AuditQueryVerb::List,
+    })
+    .await
+    .map(|o| ids::count_loaded(&helper_text(&o)))
+    .unwrap_or(0);
     (true, running, loaded)
 }
 

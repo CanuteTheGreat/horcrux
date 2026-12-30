@@ -674,10 +674,7 @@ fn resolve(pm: Pm, name: &str) -> Result<String, ApiError> {
 async fn is_installed(pm: Pm, id: &str) -> bool {
     match pm {
         Pm::Portage => portage_installed(&sysroot()).iter().any(|p| p.atom == id),
-        Pm::Apt => run("dpkg-query", &["-W", "-f=${db:Status-Abbrev}", id])
-            .await
-            .map(|s| s.starts_with("ii"))
-            .unwrap_or(false),
+        Pm::Apt => super::versions::dpkg_version(id).is_some(),
     }
 }
 

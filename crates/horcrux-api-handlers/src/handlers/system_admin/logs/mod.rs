@@ -775,12 +775,21 @@ async fn clear(
     let who = user_of(&u);
     let s = load_settings(&state).await;
     let r: Result<String, String> = match detect(&s) {
-        Some(Source::Journald) => match run("journalctl", &["--rotate"]).await {
-            Ok(_) => run("journalctl", &["--vacuum-time=1s"])
+        Some(Source::Journald) => {
+            use horcrux_helper::proto::{HostVerb, Op};
+            match super::helper(Op::HostAdmin {
+                verb: HostVerb::JournalRotate,
+            })
+            .await
+            {
+                Ok(_) => super::helper(Op::HostAdmin {
+                    verb: HostVerb::JournalVacuumAll,
+                })
                 .await
-                .map(|o| format!("journald vacuumed: {}", o.trim())),
-            Err(e) => Err(e),
-        },
+                .map(|o| format!("journald vacuumed: {}", super::helper_text(&o).trim())),
+                Err(e) => Err(e),
+            }
+        }
         Some(Source::File(f)) => std::fs::OpenOptions::new()
             .write(true)
             .truncate(true)

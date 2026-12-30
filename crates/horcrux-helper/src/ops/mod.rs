@@ -16,6 +16,7 @@ pub mod ovs;
 pub mod own;
 pub mod san;
 pub mod scan;
+pub mod sec;
 pub mod services;
 pub mod tap;
 pub mod vm;
@@ -133,6 +134,22 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             miimon,
             xmit_hash_policy,
         } => net::bond_create(ctx, name, *mode, *miimon, *xmit_hash_policy),
+        Op::SecBlock { table, change } => sec::sec_block(ctx, table, change),
+        Op::AuditQuery { verb } => sec::audit_query(ctx, *verb),
+        Op::AuditDelete { kind } => sec::audit_delete(ctx, *kind),
+        Op::AuditLoad { rules, file } => sec::audit_load(ctx, rules, file),
+        Op::AuditRemoveFile { file } => sec::audit_remove_file(ctx, file),
+        Op::BootEnv { verb } => sec::boot_env(ctx, verb),
+        Op::AuditSearch { reset } => sec::audit_search(ctx, *reset),
+        Op::IntegrityRun {
+            verb,
+            params,
+            program,
+        } => sec::integrity_run(ctx, *verb, params, program.as_ref()),
+        Op::HostAdmin { verb } => sec::host_admin(ctx, *verb),
+        Op::RoleMigrate { verb } => sec::role_migrate(ctx, verb),
+        Op::DiskSmart { device, verb } => sec::disk_smart(ctx, device, verb),
+        Op::UpdateEngine { verb, setting } => sec::update_engine(ctx, *verb, setting.as_ref()),
         Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
         Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
         Op::ScanUnmount {} => scan::unmount(ctx),

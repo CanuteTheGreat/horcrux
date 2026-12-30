@@ -639,53 +639,29 @@ pub fn filter_events(obs: &[Obs], q: &EventQuery) -> Vec<TimelineEvent> {
 
 // ------------------------------------------------------------ blocks
 
-/// nft script that makes sure the table exists and blocks `ips` for `secs`.
-pub fn block_script(table: &str, adds: &[(IpAddr, u64)]) -> String {
-    let mut s = format!(
-        "add table inet {table}\n\
-         add set inet {table} blocked4 {{ type ipv4_addr; flags timeout; }}\n\
-         add set inet {table} blocked6 {{ type ipv6_addr; flags timeout; }}\n\
-         add chain inet {table} input {{ type filter hook input priority -150; policy accept; }}\n\
-         flush chain inet {table} input\n\
-         add rule inet {table} input ip saddr @blocked4 drop\n\
-         add rule inet {table} input ip6 saddr @blocked6 drop\n"
-    );
-    for (ip, secs) in adds {
-        let set = if ip.is_ipv4() { "blocked4" } else { "blocked6" };
-        s.push_str(&format!(
-            "add element inet {table} {set} {{ {ip} timeout {secs}s }}\n"
-        ));
-    }
-    s
+/// Change the block table through the helper's `sec_block` operation: one fixed layout (two timeout sets, two drop rules in the
+/// table's input chain), only in a table the helper's policy lists.
+async fn nft(table: &str, change: horcrux_helper::proto::BlockChange) -> Result<(), String> {
+    use horcrux_helper::proto::{NftTable, Op};
+    let table = NftTable::new(table).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call(Op::SecBlock { table, change })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|_| ())
+    .map_err(|e| format!("nft: {e}"))
 }
 
-async fn nft(script: &str) -> Result<(), String> {
-    use tokio::io::AsyncWriteExt;
-    let bin = which("nft").ok_or("nftables (nft) is not installed on this node")?;
-    let mut child = tokio::process::Command::new(bin)
-        .args(["-f", "-"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("nft: {e}"))?;
-    if let Some(mut si) = child.stdin.take() {
-        si.write_all(script.as_bytes())
-            .await
-            .map_err(|e| format!("nft: {e}"))?;
-    }
-    let out = tokio::time::timeout(Duration::from_secs(20), child.wait_with_output())
-        .await
-        .map_err(|_| "nft timed out".to_string())?
-        .map_err(|e| format!("nft: {e}"))?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "nft: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
+fn block_add(adds: &[(IpAddr, u64)]) -> horcrux_helper::proto::BlockChange {
+    horcrux_helper::proto::BlockChange::Add {
+        adds: adds
+            .iter()
+            .map(|(addr, secs)| horcrux_helper::proto::BlockAdd {
+                addr: *addr,
+                secs: *secs,
+            })
+            .collect(),
     }
 }
 
@@ -790,7 +766,7 @@ pub async fn add_block(
         return Err(ApiError::BadRequest("minutes: 1 to 10080".into()));
     }
     let secs = minutes as u64 * 60;
-    nft(&block_script(&s.block_table, &[(ip, secs)]))
+    nft(&s.block_table, block_add(&[(ip, secs)]))
         .await
         .map_err(|e| ApiError::NotAvailable {
             reason: "firewall-missing",
@@ -834,12 +810,11 @@ pub async fn add_block(
 pub async fn remove_block(state: &AppState, ip: IpAddr, by: &str) -> Result<bool, ApiError> {
     let s = load_settings(state).await.detection;
     let ip = normalize_ip(ip);
-    let set = if ip.is_ipv4() { "blocked4" } else { "blocked6" };
     // The element may already be gone (timeout) or the table never created.
-    let _ = nft(&format!(
-        "delete element inet {} {set} {{ {ip} }}\n",
-        s.block_table
-    ))
+    let _ = nft(
+        &s.block_table,
+        horcrux_helper::proto::BlockChange::Remove { addr: ip },
+    )
     .await;
     let _g = blocks_lock().lock().await;
     let all = blocks_load();
@@ -877,7 +852,7 @@ async fn reapply_blocks(state: &AppState) {
         .iter()
         .filter_map(|b| Some((b.ip.parse().ok()?, (b.until - t).max(1) as u64)))
         .collect();
-    if let Err(e) = nft(&block_script(&s.block_table, &adds)).await {
+    if let Err(e) = nft(&s.block_table, block_add(&adds)).await {
         tracing::warn!("security blocks: could not re-apply: {e}");
     }
 }
@@ -1422,13 +1397,11 @@ mod tests {
 
     #[test]
     fn nft_script_has_table_sets_drop_rules_and_timeouts() {
-        let s = block_script(
-            "horcrux_secblock",
-            &[
-                ("203.0.113.9".parse().unwrap(), 1800),
-                ("2001:db8::7".parse().unwrap(), 60),
-            ],
-        );
+        let s = block_add(&[
+            ("203.0.113.9".parse().unwrap(), 1800),
+            ("2001:db8::7".parse().unwrap(), 60),
+        ])
+        .script("horcrux_secblock");
         assert!(s.contains("add table inet horcrux_secblock\n"));
         assert!(s.contains("hook input priority -150"));
         assert!(s.contains("ip saddr @blocked4 drop"));

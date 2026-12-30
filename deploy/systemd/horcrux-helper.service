@@ -20,14 +20,16 @@ KillMode=process
 # Root, but only with what the operations need: chown/ACLs on the files of a VM (CHOWN, FOWNER, DAC_OVERRIDE), becoming the VM's
 # account (SETUID, SETGID, SETPCAP), signals and /proc of VM processes (KILL, SYS_PTRACE), taps, bridges, nftables (NET_ADMIN, NET_RAW),
 # memlock and rlimits for QEMU (SYS_RESOURCE), the DHCP/DNS server's ports 53 and 67 (NET_BIND_SERVICE; it drops to its own account), the ZFS ioctls on /dev/zfs and mounts (SYS_ADMIN: the kernel asks for it for every `zfs` verb).
-CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_NET_BIND_SERVICE
+# Host security tools: auditctl/ausearch (AUDIT_CONTROL, AUDIT_READ), smartctl ioctls (SYS_RAWIO). /etc is read-only for the unit except the audit
+# drop-in directory the audit_load op writes. `modprobe nbd` (scan of qcow2 images) is refused by ProtectKernelModules: load the nbd module at boot.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_CHOWN CAP_DAC_OVERRIDE CAP_DAC_READ_SEARCH CAP_FOWNER CAP_KILL CAP_NET_ADMIN CAP_NET_RAW CAP_SETGID CAP_SETUID CAP_SETPCAP CAP_SYS_PTRACE CAP_SYS_RESOURCE CAP_NET_BIND_SERVICE CAP_AUDIT_CONTROL CAP_AUDIT_READ CAP_SYS_RAWIO
 # No MemoryDenyWriteExecute / RestrictRealtime: the filters of this unit are inherited by the scope QEMU starts in, and QEMU's TCG
 # needs writable+executable memory.
 NoNewPrivileges=yes
 ProtectSystem=full
 # The management link tool writes the node's network configuration for the init system's own stack (netifrc, systemd-networkd,
 # NetworkManager, dhcpcd) and its record; the rollback timer keeps its files under /var/lib/horcrux. Everything else below /etc stays read-only.
-ReadWritePaths=-/etc/conf.d -/etc/init.d -/etc/runlevels -/etc/systemd/network -/etc/systemd/system -/etc/NetworkManager -/etc/dhcpcd.conf -/etc/horcrux
+ReadWritePaths=-/etc/conf.d -/etc/init.d -/etc/runlevels -/etc/systemd/network -/etc/systemd/system -/etc/NetworkManager -/etc/dhcpcd.conf -/etc/horcrux -/etc/audit/rules.d
 ProtectHome=read-only
 PrivateTmp=yes
 ProtectKernelModules=yes

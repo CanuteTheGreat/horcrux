@@ -114,36 +114,39 @@ pub fn start_args(
     Ok(a)
 }
 
-fn spawn_cli(args: &[String]) -> Result<(), ApiError> {
-    use std::os::unix::process::CommandExt;
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open("/var/log/horcrux/migrate.log")
-        .map_err(|e| ApiError::Internal(format!("/var/log/horcrux/migrate.log: {e}")))?;
-    let mut cmd = std::process::Command::new("horcrux");
-    cmd.args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(
-            log.try_clone()
-                .map_err(|e| ApiError::Internal(e.to_string()))?,
-        )
-        .stderr(log);
-    // SAFETY: setsid is async-signal-safe and runs in the forked child only: the run outlives a restart of this process.
-    unsafe {
-        cmd.pre_exec(|| {
-            nix::unistd::setsid()
-                .map(|_| ())
-                .map_err(std::io::Error::from)
+/// Start `horcrux role migrate ...` detached, through the helper's `role_migrate` operation (it converts the host: root's work; the
+/// helper's policy must allow it with `allow_role_migrate = true`). Its output goes to `/var/log/horcrux/migrate.log`.
+fn spawn_cli(verb: horcrux_helper::proto::RoleMigrateVerb) -> Result<(), ApiError> {
+    horcrux_helper::client::backend()
+        .call(horcrux_helper::proto::Op::RoleMigrate { verb })
+        .map(|_| ())
+        .map_err(|e| ApiError::Internal(format!("cannot start the migration: {e}")))
+}
+
+/// The typed form of the choices of `start_args`.
+fn start_verb(b: &StartBody) -> Result<horcrux_helper::proto::RoleMigrateVerb, ApiError> {
+    use horcrux_helper::proto::{MigrateClass, MigrateGuest, MigrateLabel, RoleMigrateVerb};
+    let bad = |e: horcrux_helper::proto::ProtoError| ApiError::ValidationError(e.to_string());
+    let mut labels = Vec::new();
+    for l in &b.labels {
+        labels.push(MigrateLabel {
+            guest: MigrateGuest::new(&l.guest).map_err(bad)?,
+            class: MigrateClass::parse(&l.class).ok_or_else(|| {
+                ApiError::ValidationError(format!(
+                    "\"{}\" is not a class for an adopted guest (work, personal, vault, untrusted)",
+                    l.class
+                ))
+            })?,
         });
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        ApiError::Internal(format!("cannot start `horcrux {}`: {e}", args.join(" ")))
-    })?;
-    std::thread::spawn(move || {
-        let _ = child.wait();
-    });
-    Ok(())
+    let mut keep_server = Vec::new();
+    for k in &b.keep_server {
+        keep_server.push(MigrateGuest::new(k).map_err(bad)?);
+    }
+    Ok(RoleMigrateVerb::Start {
+        labels,
+        keep_server,
+    })
 }
 
 async fn start(
@@ -170,7 +173,7 @@ async fn start(
         )
         .map_err(ApiError::Internal)?;
         let a = start_args(&inv, &b).map_err(ApiError::ValidationError)?;
-        spawn_cli(&a)?;
+        spawn_cli(start_verb(&b)?)?;
         Ok(a)
     })
     .await
@@ -203,7 +206,7 @@ async fn back() -> Result<(axum::http::StatusCode, Json<serde_json::Value>), Api
                 "a migration run is already active; resume or roll it back first".into(),
             ));
         }
-        spawn_cli(&["role".into(), "migrate".into(), "back".into()])
+        spawn_cli(horcrux_helper::proto::RoleMigrateVerb::Back {})
     })
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))??;

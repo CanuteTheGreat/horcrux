@@ -71,14 +71,28 @@ pub struct Versions {
     pub components: Vec<Component>,
 }
 
-fn dpkg_version(pkg: &str) -> Option<String> {
-    let out = std::process::Command::new("dpkg-query")
-        .args(["-W", "-f=${Status}|${Version}", pkg])
-        .output()
-        .ok()?;
-    let s = String::from_utf8_lossy(&out.stdout);
-    let (status, ver) = s.split_once('|')?;
-    (status.ends_with("installed") && !ver.is_empty()).then(|| ver.to_string())
+/// The installed version of a Debian package, read from dpkg's own database (`/var/lib/dpkg/status`, world readable), as
+/// `dpkg-query -W -f='${Status}|${Version}'` reports it: only a package whose status ends in `installed`.
+pub(crate) fn dpkg_version(pkg: &str) -> Option<String> {
+    let text = std::fs::read_to_string(super::rooted("/var/lib/dpkg/status")).ok()?;
+    dpkg_version_in(&text, pkg)
+}
+
+pub(crate) fn dpkg_version_in(status_db: &str, pkg: &str) -> Option<String> {
+    status_db.split("\n\n").find_map(|stanza| {
+        let (mut name, mut status, mut version) = (None, None, None);
+        for line in stanza.lines() {
+            match line.split_once(": ") {
+                Some(("Package", v)) => name = Some(v.trim()),
+                Some(("Status", v)) => status = Some(v.trim()),
+                Some(("Version", v)) => version = Some(v.trim()),
+                _ => {}
+            }
+        }
+        (name == Some(pkg) && status.is_some_and(|s| s.ends_with("installed")))
+            .then(|| version.filter(|v| !v.is_empty()).map(str::to_string))
+            .flatten()
+    })
 }
 
 fn read_trim(p: &Path) -> Option<String> {
@@ -217,6 +231,22 @@ mod tests {
 
     use super::super::portage_tree::tests::vdb;
     use super::*;
+
+    #[test]
+    fn dpkg_status_database_gives_the_installed_version_only() {
+        let db = "Package: qemu-system-x86\nStatus: install ok installed\nVersion: 1:9.2.0-1\n\n\
+                  Package: libvirt-daemon\nStatus: deinstall ok config-files\nVersion: 10.0.0\n\n\
+                  Package: lxc\nStatus: install ok unpacked\nVersion: 6.0\n\n\
+                  Package: docker.io\nStatus: install ok installed\nDescription: a Version: tricky\nVersion: 26.1\n";
+        assert_eq!(
+            dpkg_version_in(db, "qemu-system-x86").as_deref(),
+            Some("1:9.2.0-1")
+        );
+        assert_eq!(dpkg_version_in(db, "libvirt-daemon"), None);
+        assert_eq!(dpkg_version_in(db, "lxc"), None);
+        assert_eq!(dpkg_version_in(db, "docker.io").as_deref(), Some("26.1"));
+        assert_eq!(dpkg_version_in(db, "qemu"), None);
+    }
 
     #[test]
     fn horcrux_version_is_the_installed_package() {

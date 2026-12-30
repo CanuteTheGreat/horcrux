@@ -1298,6 +1298,8 @@ service_names!(PowerAction, Reboot => "reboot");
 
 pub mod svc_net_types;
 pub use svc_net_types::*;
+pub mod sec_types;
+pub use sec_types::*;
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
@@ -1395,6 +1397,62 @@ pub enum Op {
     },
     HostPower {
         action: PowerAction,
+    },
+    /// The detection engine's block table: its policy-listed table, one fixed layout (two timeout sets, two drop rules).
+    SecBlock {
+        table: NftTable,
+        change: BlockChange,
+    },
+    /// `auditctl -s` or `-l`.
+    AuditQuery {
+        verb: AuditQueryVerb,
+    },
+    /// `auditctl -D -k hx-KIND`: only Horcrux's own keys.
+    AuditDelete {
+        kind: AuditKind,
+    },
+    /// Write this fixed-layout rule set to its drop-in file and load it (`auditctl -R` of a file the helper writes). A failed load
+    /// removes the drop-in again.
+    AuditLoad {
+        rules: AuditRuleSet,
+        file: AuditRulesFile,
+    },
+    /// Remove a rules drop-in the helper may write.
+    AuditRemoveFile {
+        file: AuditRulesFile,
+    },
+    /// `sshd -T`, `nft list tables`, `nft list ruleset`, `journalctl --rotate` or `journalctl --vacuum-time=1s`: one verb, no arguments.
+    HostAdmin {
+        verb: HostVerb,
+    },
+    /// `ausearch --checkpoint ... --start checkpoint --format raw` with the helper's own checkpoint; `reset` forgets the checkpoint first.
+    AuditSearch {
+        reset: bool,
+    },
+    /// AIDE `--init`, `--check`, `--update` or `--version` with a configuration the helper renders; init and accept move the new
+    /// baseline into place. `program` names another AIDE only for a root API that calls the operation itself.
+    IntegrityRun {
+        verb: IntegrityVerb,
+        params: IntegrityParams,
+        program: Option<AbsPath>,
+    },
+    /// One `horcrux-be` verb with typed names.
+    BootEnv {
+        verb: BootEnvVerb,
+    },
+    /// `horcrux role migrate start|back`, detached.
+    RoleMigrate {
+        verb: RoleMigrateVerb,
+    },
+    /// One `smartctl` verb on a whole block device.
+    DiskSmart {
+        device: AbsPath,
+        verb: SmartVerb,
+    },
+    /// `horcrux-update-policy tracks|status|apply` with the setting as fixed fields.
+    UpdateEngine {
+        verb: UpdateEngineVerb,
+        setting: Option<UpdateSetting>,
     },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
@@ -2060,6 +2118,18 @@ impl Op {
             Op::IpmiQuery { .. } => "ipmi_query",
             Op::ServiceControl { .. } => "service_control",
             Op::HostPower { .. } => "host_power",
+            Op::SecBlock { .. } => "sec_block",
+            Op::AuditQuery { .. } => "audit_query",
+            Op::AuditDelete { .. } => "audit_delete",
+            Op::AuditLoad { .. } => "audit_load",
+            Op::AuditRemoveFile { .. } => "audit_remove_file",
+            Op::BootEnv { .. } => "boot_env",
+            Op::AuditSearch { .. } => "audit_search",
+            Op::IntegrityRun { .. } => "integrity_run",
+            Op::HostAdmin { .. } => "host_admin",
+            Op::RoleMigrate { .. } => "role_migrate",
+            Op::DiskSmart { .. } => "disk_smart",
+            Op::UpdateEngine { .. } => "update_engine",
             Op::VmLaunch { .. } => "vm_launch",
             Op::VmStop { .. } => "vm_stop",
             Op::VmRelease { .. } => "vm_release",
@@ -2301,6 +2371,18 @@ impl Op {
             | Op::IpmiQuery { .. }
             | Op::ServiceControl { .. }
             | Op::HostPower { .. }
+            | Op::SecBlock { .. }
+            | Op::AuditQuery { .. }
+            | Op::AuditDelete { .. }
+            | Op::AuditLoad { .. }
+            | Op::AuditRemoveFile { .. }
+            | Op::BootEnv { .. }
+            | Op::AuditSearch { .. }
+            | Op::IntegrityRun { .. }
+            | Op::HostAdmin { .. }
+            | Op::RoleMigrate { .. }
+            | Op::DiskSmart { .. }
+            | Op::UpdateEngine { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }
@@ -2436,6 +2518,13 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         )));
     }
     match &r.call {
+        Op::SecBlock { change, .. } => change.check()?,
+        Op::AuditLoad { rules, .. } => rules.check()?,
+        Op::RoleMigrate { verb } => verb.check()?,
+        Op::IntegrityRun { params, .. } => params.check()?,
+        Op::UpdateEngine {
+            setting: Some(s), ..
+        } => s.check()?,
         Op::VmLaunch { args, .. } => {
             if args.is_empty() || args.len() > MAX_ARGS {
                 return Err(ProtoError::Refused(

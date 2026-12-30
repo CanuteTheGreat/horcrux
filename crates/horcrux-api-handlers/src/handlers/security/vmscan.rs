@@ -6,22 +6,20 @@
 //!   guest's package inventory (`horcrux-guest-agent --inventory`, run through
 //!   the QEMU guest-agent channel). The node turns that into an SBOM and the
 //!   scanner reads it (`sbom:`). No host access to the guest file system.
-//! * **Stopped VM** (`vm_disk_scan`): the disk is attached read-only through
-//!   `qemu-nbd --read-only` (the image is never written), the guest file
-//!   system is mounted read-only, scanned with `dir:`, then unmounted and
-//!   disconnected. An encrypted guest volume (LUKS, BitLocker) is skipped
+//! * **Stopped VM** (`vm_disk_scan`): the helper's `scan_mount` attaches the
+//!   disk read-only (loop device, or `qemu-nbd --read-only` for qcow2; the
+//!   image is never written), mounts the guest file system read-only, it is
+//!   scanned with `dir:`, then `scan_unmount` gives everything back. An encrypted guest volume (LUKS, BitLocker) is skipped
 //!   with a clear reason — Horcrux never unlocks a guest disk.
 //!
 //! `prepare` produces the scanner input (an SBOM file, or a mounted
 //! directory) wrapped in a guard that unmounts / removes it on drop; the
 //! caller runs the scanner and drops the guard.
-use super::super::system_admin::{data_dir, which};
+use super::super::system_admin::data_dir;
 use super::vulnscan::ScanInput;
 use crate::vm::devices::qga_exec;
 use crate::vm::display::DisplayRuntime;
-use horcrux_common::security::{
-    encrypted_fstype, GuestInventory, ScanTarget, ScanTargetKind, VulnScanSettings,
-};
+use horcrux_common::security::{GuestInventory, ScanTarget, ScanTargetKind, VulnScanSettings};
 use horcrux_common::{VmConfig, VmHypervisor, VmStatus};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -238,69 +236,17 @@ fn b64_decode(s: &str) -> Option<Vec<u8>> {
 
 // ------------------------------------------------- stopped VM: disk mount
 
-/// One block device row from `lsblk -J`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Part {
-    pub path: String,
-    pub fstype: String,
-    pub kind: String,
+/// Mount a stopped VM's disk read-only through the helper's `scan_mount` operation and return the mount guard. The helper attaches
+/// the image (a read-only loop device for a raw image, a read-only `qemu-nbd` export for qcow2 and other virtual disks), skips an
+/// encrypted guest volume with the reason, mounts the guest file system read-only with `nosuid,nodev,noexec` at its own directory
+/// and gives everything back at `scan_unmount`.
+async fn scan_mount(disk: &Path, _secs: u64) -> Result<Prepared, String> {
+    // every tool the helper runs for it has its own 30 s deadline
+    helper_mount(disk).await.map(Prepared::Dir)
 }
 
-/// Parse `lsblk -J -o PATH,FSTYPE,TYPE <dev>` recursively into a flat list.
-pub fn parse_lsblk(json_text: &str) -> Vec<Part> {
-    fn walk(v: &Value, out: &mut Vec<Part>) {
-        for d in v["blockdevices"].as_array().into_iter().flatten() {
-            collect(d, out);
-        }
-    }
-    fn collect(d: &Value, out: &mut Vec<Part>) {
-        out.push(Part {
-            path: d["path"].as_str().unwrap_or("").to_string(),
-            fstype: d["fstype"].as_str().unwrap_or("").to_string(),
-            kind: d["type"].as_str().unwrap_or("").to_string(),
-        });
-        for c in d["children"].as_array().into_iter().flatten() {
-            collect(c, out);
-        }
-    }
-    let v: Value = serde_json::from_str(json_text).unwrap_or(Value::Null);
-    let mut out = Vec::new();
-    walk(&v, &mut out);
-    out
-}
-
-/// If any volume is an encrypted file system, the reason to skip the whole VM.
-pub fn encrypted_reason(parts: &[Part]) -> Option<String> {
-    parts.iter().find_map(|p| {
-        encrypted_fstype(&p.fstype).map(|r| format!("the guest disk is encrypted ({r})"))
-    })
-}
-
-/// File systems the scan can mount read-only.
-pub fn is_mountable(fstype: &str) -> bool {
-    matches!(
-        fstype,
-        "ext2" | "ext3" | "ext4" | "xfs" | "btrfs" | "vfat" | "ntfs" | "ntfs3" | "f2fs"
-    )
-}
-
-/// Mount a stopped VM's disk read-only and return the mount guard.
-async fn scan_mount(disk: &Path, secs: u64) -> Result<Prepared, String> {
-    if horcrux_helper::client::is_remote() {
-        return helper_mount(disk).await.map(Prepared::Dir);
-    }
-    // nbd and mounting need root; refuse clearly otherwise.
-    if !is_root() {
-        return Err("stopped-VM disk scanning needs root on the node".into());
-    }
-    if which("qemu-nbd").is_none() {
-        return Err("qemu-nbd is not installed (app-emulation/qemu with the nbd use flag)".into());
-    }
-    let fut = mount_and_probe(disk);
-    match tokio::time::timeout(Duration::from_secs(secs.max(10)), fut).await {
-        Ok(r) => r,
-        Err(_) => Err(format!("preparing the disk scan took longer than {secs} s")),
-    }
+fn unmount() -> Result<serde_json::Value, horcrux_helper::client::HelperError> {
+    horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ScanUnmount {})
 }
 
 async fn helper_mount(disk: &Path) -> Result<Mount, String> {
@@ -315,167 +261,15 @@ async fn helper_mount(disk: &Path) -> Result<Mount, String> {
             .call(Op::ScanMount { image, ro: true })
             .map_err(|e| e.to_string())?;
         let mountpoint = PathBuf::from(reply["mountpoint"].as_str().ok_or("missing scan mount")?);
-        Ok(Mount {
-            mountpoint,
-            _nbd: None,
-        })
+        Ok(Mount { mountpoint })
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// A raw rootfs import holds this guard through the copy, including error paths.
-pub async fn import_mount(disk: &Path, direct: PathBuf) -> Result<Mount, String> {
-    if horcrux_helper::client::is_remote() {
-        return helper_mount(disk).await;
-    }
-    std::fs::create_dir_all(&direct).map_err(|e| e.to_string())?;
-    let src = disk.to_str().ok_or("invalid image path")?;
-    let dst = direct.to_str().ok_or("invalid mount path")?;
-    if run_out("mount", &["-o", "ro,noload", src, dst])
-        .await
-        .is_err()
-    {
-        if let Err(e) = run_out("mount", &["-o", "ro", src, dst]).await {
-            let _ = std::fs::remove_dir(&direct);
-            return Err(e);
-        }
-    }
-    Ok(Mount {
-        mountpoint: direct,
-        _nbd: None,
-    })
-}
-
-async fn mount_and_probe(disk: &Path) -> Result<Prepared, String> {
-    let fmt = qemu_img_format(disk).await.unwrap_or_else(|| "raw".into());
-    let dev = connect_nbd(disk, &fmt).await?;
-    // From here on, always disconnect on an error path.
-    let guard = NbdGuard { dev: dev.clone() };
-    // Give the kernel a moment to scan the partition table.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let lsblk = run_out("lsblk", &["-J", "-o", "PATH,FSTYPE,TYPE", &dev])
-        .await
-        .unwrap_or_default();
-    let parts = parse_lsblk(&lsblk);
-    if let Some(reason) = encrypted_reason(&parts) {
-        return Err(format!(
-            "{reason}; scan the running guest through its agent instead"
-        ));
-    }
-    // Candidate file systems: the whole device if it has one, else partitions.
-    let candidates: Vec<&Part> = parts
-        .iter()
-        .filter(|p| is_mountable(&p.fstype) && (p.kind == "part" || p.kind == "disk"))
-        .collect();
-    if candidates.is_empty() {
-        return Err("no mountable guest file system was found on the disk".into());
-    }
-    let mp = mkmount_dir()?;
-    for p in &candidates {
-        if mount_ro(&p.path, &p.fstype, &mp).await.is_ok() {
-            // A root file system has an os-release or a package database.
-            if looks_like_root(&mp) {
-                let m = Mount {
-                    mountpoint: mp,
-                    _nbd: Some(guard),
-                };
-                return Ok(Prepared::Dir(m));
-            }
-            let _ = run_out("umount", &[mp.to_string_lossy().as_ref()]).await;
-        }
-    }
-    // Fall back to the first that mounts at all (e.g. a single-fs appliance).
-    for p in &candidates {
-        if mount_ro(&p.path, &p.fstype, &mp).await.is_ok() {
-            let m = Mount {
-                mountpoint: mp,
-                _nbd: Some(guard),
-            };
-            return Ok(Prepared::Dir(m));
-        }
-    }
-    let _ = std::fs::remove_dir(&mp);
-    Err("the guest file system could not be mounted read-only".into())
-}
-
-/// A file system that holds an OS (so `dir:` finds real packages).
-fn looks_like_root(mp: &Path) -> bool {
-    mp.join("etc/os-release").exists()
-        || mp.join("var/lib/dpkg/status").exists()
-        || mp.join("var/lib/rpm").is_dir()
-        || mp.join("lib/apk/db/installed").exists()
-        || mp.join("var/db/pkg").is_dir()
-        || mp.join("Windows/System32").is_dir()
-}
-
-async fn qemu_img_format(disk: &Path) -> Option<String> {
-    let out = run_out(
-        "qemu-img",
-        &["info", "--output=json", disk.to_string_lossy().as_ref()],
-    )
-    .await
-    .ok()?;
-    let v: Value = serde_json::from_str(&out).ok()?;
-    v["format"].as_str().map(|s| s.to_string())
-}
-
-/// Attach the disk read-only to a free /dev/nbdN and return the device.
-async fn connect_nbd(disk: &Path, fmt: &str) -> Result<String, String> {
-    let _ = run_out("modprobe", &["nbd", "max_part=16"]).await;
-    for i in 0..16 {
-        let dev = format!("/dev/nbd{i}");
-        let size = std::fs::read_to_string(format!("/sys/class/block/nbd{i}/size"))
-            .map(|s| s.trim().to_string())
-            .unwrap_or_default();
-        if size != "0" {
-            continue; // in use
-        }
-        let r = run_out(
-            "qemu-nbd",
-            &[
-                "--read-only",
-                "--format",
-                fmt,
-                "--connect",
-                &dev,
-                disk.to_string_lossy().as_ref(),
-            ],
-        )
-        .await;
-        if r.is_ok() {
-            return Ok(dev);
-        }
-    }
-    Err("no free nbd device to attach the disk read-only".into())
-}
-
-async fn mount_ro(dev: &str, fstype: &str, mp: &Path) -> Result<(), String> {
-    // Read-only, never execute or honour setuid/dev nodes from the guest, and
-    // never replay a journal (the backing nbd export is read-only).
-    let opts = match fstype {
-        "ext2" | "ext3" | "ext4" => "ro,noload,noexec,nosuid,nodev",
-        "xfs" => "ro,norecovery,noexec,nosuid,nodev",
-        "ntfs" | "ntfs3" => "ro,noexec,nosuid,nodev",
-        _ => "ro,noexec,nosuid,nodev",
-    };
-    run_out(
-        "mount",
-        &["-t", fstype, "-o", opts, dev, mp.to_string_lossy().as_ref()],
-    )
-    .await
-    .map(|_| ())
-}
-
-fn mkmount_dir() -> Result<PathBuf, String> {
-    let base = data_dir().join("security").join("vm-mounts");
-    std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
-    let p = base.join(format!(
-        "m{}",
-        std::process::id().wrapping_add(rand_suffix())
-    ));
-    std::fs::create_dir_all(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(p)
+/// A raw rootfs import holds this guard through the copy, including error paths. The mount directory is the helper's.
+pub async fn import_mount(disk: &Path, _direct: PathBuf) -> Result<Mount, String> {
+    helper_mount(disk).await
 }
 
 fn rand_suffix() -> u32 {
@@ -483,29 +277,6 @@ fn rand_suffix() -> u32 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos())
         .unwrap_or(0)
-}
-
-fn is_root() -> bool {
-    // SAFETY: geteuid is always safe.
-    unsafe { nix::libc::geteuid() == 0 }
-}
-
-async fn run_out(prog: &str, args: &[&str]) -> Result<String, String> {
-    let out = tokio::process::Command::new(prog)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| format!("{prog}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(format!(
-            "{prog} failed: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
 }
 
 /// Removes a temp file on drop.
@@ -532,38 +303,14 @@ impl Drop for TempFile {
     }
 }
 
-/// Disconnects a /dev/nbdN export on drop.
-pub struct NbdGuard {
-    dev: String,
-}
-
-impl Drop for NbdGuard {
-    fn drop(&mut self) {
-        let _ = std::process::Command::new("qemu-nbd")
-            .args(["--disconnect", &self.dev])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    }
-}
-
-/// Unmounts and removes the mount dir on drop (the nbd guard disconnects after).
+/// Gives the helper's scan mount (and the device behind it) back on drop.
 pub struct Mount {
     pub mountpoint: PathBuf,
-    _nbd: Option<NbdGuard>,
 }
 
 impl Drop for Mount {
     fn drop(&mut self) {
-        if horcrux_helper::client::is_remote() {
-            let _ =
-                horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ScanUnmount {});
-            return;
-        }
-        let _ = std::process::Command::new("umount")
-            .arg(&self.mountpoint)
-            .status();
-        let _ = std::fs::remove_dir(&self.mountpoint);
+        let _ = unmount();
     }
 }
 
@@ -645,23 +392,6 @@ mod tests {
         // "hello" base64 = aGVsbG8=
         assert_eq!(decode_b64(Some(&json!("aGVsbG8="))), "hello");
         assert_eq!(decode_b64(None), "");
-    }
-
-    #[test]
-    fn lsblk_is_parsed_and_encryption_detected() {
-        let j = r#"{"blockdevices":[{"path":"/dev/nbd0","fstype":null,"type":"disk","children":[
-            {"path":"/dev/nbd0p1","fstype":"vfat","type":"part"},
-            {"path":"/dev/nbd0p2","fstype":"crypto_LUKS","type":"part"}]}]}"#;
-        let parts = parse_lsblk(j);
-        assert_eq!(parts.len(), 3);
-        assert_eq!(parts[2].fstype, "crypto_LUKS");
-        let reason = encrypted_reason(&parts).unwrap();
-        assert!(reason.contains("LUKS"));
-        // a plain disk is not flagged
-        let plain = r#"{"blockdevices":[{"path":"/dev/nbd0","fstype":null,"type":"disk","children":[
-            {"path":"/dev/nbd0p1","fstype":"ext4","type":"part"}]}]}"#;
-        assert!(encrypted_reason(&parse_lsblk(plain)).is_none());
-        assert!(is_mountable("ext4") && is_mountable("ntfs") && !is_mountable("crypto_LUKS"));
     }
 
     #[test]
