@@ -2527,6 +2527,9 @@ class Runner:
             time.sleep(5)
         self.step("console-menu-set-static-ip", rc == 0 and o.strip().startswith("1") and addr in o and nic in t,
                   f"{nic} {addr} static via /etc/dhcpcd.conf; ssh still works" + ("" if rc == 0 and addr in o and nic in t else f" [rc={rc} out={o.strip()[:160]!r} menu={t[-160:]!r}]"))
+        # The menu restarts patronus-web for option 3, and on OpenRC that refuses with "cannot start patronus-web as dhcpcd would
+        # not start" while dhcpcd is still (re)starting after option 2 (run 68491, aarch64 TCG). Wait until dhcpcd is settled.
+        ssh(FWD_SSH, self.key, "command -v rc-service >/dev/null || exit 0; for i in $(seq 1 45); do rc-service dhcpcd status 2>&1 | grep -q started && exit 0; sleep 2; done; exit 0")
         # option 3: reset the web admin password; the new one must log in (hash compatible with the product), the old one not
         if self.P.get("web_user"):
             t = self.opt(vm, "3", [("User name", self.P["web_user"]), ("New admin password", PW2), ("Confirm", PW2), ("same password for the root console", "n")])
