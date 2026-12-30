@@ -187,8 +187,41 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         def same(a, b, ignore=()):
             return {k: v for k, v in a.items() if k not in ignore} == {k: v for k, v in b.items() if k not in ignore}
 
-        def diff_note(a, b):
-            return "; ".join(k for k in a if a[k] != b.get(k))
+        def diff_note(a, b, ignore=()):
+            return "; ".join(k for k in a if k not in ignore and a[k] != b.get(k))
+
+        OWNER_KEYS = ("id", "vm_id", "name", "description", "created_at", "parent_snapshot", "vm_state", "memory_included", "memory_snapshot")
+
+        def snap_list(v):
+            return [x for x in (v if isinstance(v, list) else v.get("snapshots", []) if isinstance(v, dict) else []) if isinstance(x, dict)]
+
+        def snap_owner(per_guest):
+            """per guest: the owner's part of every snapshot (identity, name, time, state, disks held: name + type, never sizes of a newer measure)"""
+            out = {}
+            for g, v in per_guest.items():
+                rows = []
+                for x in snap_list(v):
+                    row = {k: x.get(k) for k in OWNER_KEYS}
+                    row["disks"] = sorted((d.get("disk_id"), d.get("snapshot_name"), str(d.get("storage_type"))) for d in x.get("disk_snapshots", []) if isinstance(d, dict))
+                    rows.append(row)
+                out[g] = sorted(rows, key=lambda r: str(r["id"]))
+            return out
+
+        def snap_diff(a, b):
+            """the failure text: every owner key that differs with both values, and the keys only one answer has"""
+            lines = []
+            for g in a:
+                ra = {str(x.get("id")): x for x in snap_list(a[g])}
+                rb = {str(x.get("id")): x for x in snap_list(b.get(g))}
+                for i in sorted(set(ra) | set(rb)):
+                    if i not in ra or i not in rb:
+                        lines.append(f"{g}/{i}: {'LOST' if i in ra else 'NEW'}")
+                        continue
+                    for k in sorted(set(ra[i]) | set(rb[i])):
+                        if ra[i].get(k) != rb[i].get(k):
+                            tag = "owner" if k in OWNER_KEYS or k == "disk_snapshots" else "other"
+                            lines.append(f"{g}/{ra[i].get('name')} {tag} key {k}: {json.dumps(ra[i].get(k))[:160]} -> {json.dumps(rb[i].get(k))[:160]}")
+            return "; ".join(lines)[:1500] or "all owner fields equal"
 
         # the newer API may describe a snapshot with more fields than the old one: the guests, their disks' bytes and files, the rules and
         # the snapshot NAMES must be the same (run 20622: the update alone changed the snapshot bodies, `differs: snapshots`, nothing was lost)
@@ -265,10 +298,24 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health after the update")
             after = collect()
             ok, o = nothing_switched("update")
-            m.check("update-alone-never-switches", ok and stable(orig, after), f"switched files: {o[:300]} | differs: {diff_note(orig, after)}")
+            m.check("update-alone-never-switches", ok and same(orig, after, ignore=("snapshots",)), f"switched files: {o[:300]} | differs: {diff_note(orig, after, ignore=('snapshots',))}")
             if orig["snapshots"] != after["snapshots"]:
                 m.note("update-changed-snapshot-bodies", True, f"names kept; before {json.dumps(orig['snapshots'])[:500]} after {json.dumps(after['snapshots'])[:500]}")
             m.check("update-keeps-guest-data", same(orig["data"], after["data"]), diff_note(orig["data"], after["data"]))
+            # what belongs to the owner in a snapshot: its identity, name, time, state, the disks it holds. A newer version may ANSWER with more fields (e.g. settings_saved,
+            # false for a snapshot made by an older version): those are listed in the text but are no failure.
+            so, sa = snap_owner(orig["snapshots"]), snap_owner(after["snapshots"])
+            m.check("update-keeps-snapshots", so == sa and all(so.values()), snap_diff(orig["snapshots"], after["snapshots"]))
+            # a snapshot must still WORK after the update: ruin the first megabyte of a guest disk (stopped guest), restore the seeded snapshot, the guest data are the original again
+            g0 = GUESTS[0]
+            sid = next((x.get("id") for x in snap_list(after["snapshots"].get(g0)) if x.get("name") == "before-migrate"), None)
+            p0 = n.succeed(f"{env}python3 /root/hx_node.py api GET /vms/{g0} | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())[\"body\"][\"disks\"][0][\"path\"])'").strip()
+            n.succeed(f"qemu-io -f $(qemu-img info --output=json {p0} | python3 -c 'import json,sys; print(json.load(sys.stdin)[\"format\"])') -c 'write -P 0x5a 0 1M' {p0}", timeout=120)
+            ruined = n.succeed(f"{env}/root/sig.sh {g0}", timeout=300).strip().splitlines()
+            r = hx("POST", f"/vms/{g0}/snapshots/{sid}/restore", {}, ok=False)
+            restored = n.succeed(f"{env}/root/sig.sh {g0}", timeout=300).strip().splitlines()
+            m.check("snapshot-restore-after-update", sid is not None and r["status"] < 300 and ruined != orig["data"][g0] and restored[1:] == orig["data"][g0][1:],
+                    f"snapshot {sid} restore status {r['status']} {json.dumps(r['body'])[:200]} | files before {orig['data'][g0][1:]} | after ruin {ruined[1:]} | after restore {restored[1:]}")
             orig = after
         else:
             m.note("update-skipped", True, "update=0: no normal update was run in this leg")
