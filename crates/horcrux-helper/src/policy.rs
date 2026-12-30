@@ -119,6 +119,16 @@ pub struct PolicyFile {
     /// Devices (globs, as `devices`) a shared VG may be created on. Empty = none.
     #[serde(default)]
     pub san_devices: Vec<String>,
+    /// Directories the DHCP/DNS servers of Horcrux networks keep their configuration, pid and lease files in (root-owned, closed to
+    /// the API). The helper renders the configuration itself and starts `dnsmasq` only from here.
+    #[serde(default = "d_dhcp_roots")]
+    pub dhcp_roots: Vec<PathBuf>,
+    /// The management link tool (`--mgmt-apply`) and the rollback timer tool. Fixed paths of the root policy; the API's own
+    /// configuration never names a program.
+    #[serde(default = "d_mgmt_tool")]
+    pub mgmt_tool: PathBuf,
+    #[serde(default = "d_netguard_tool")]
+    pub netguard_tool: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -129,6 +139,15 @@ pub enum DiskOwnerMode {
     Require,
 }
 
+fn d_dhcp_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/dhcp".into()]
+}
+fn d_mgmt_tool() -> PathBuf {
+    "/usr/bin/console-menu".into()
+}
+fn d_netguard_tool() -> PathBuf {
+    "/usr/sbin/horcrux-netguard".into()
+}
 fn d_modules() -> Vec<String> {
     vec!["vhost_vsock".into(), "vhost_net".into(), "tun".into()]
 }
@@ -243,6 +262,9 @@ pub struct Policy {
     pub ovs_bridges: Vec<String>,
     pub vxlan_devices: Vec<String>,
     pub backup_roots: Vec<PathBuf>,
+    pub dhcp_roots: Vec<PathBuf>,
+    pub mgmt_tool: PathBuf,
+    pub netguard_tool: PathBuf,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -336,6 +358,8 @@ impl Policy {
             .chain(&p.mount_roots)
             .chain(&p.iscsi_target_roots)
             .chain(&p.backup_roots)
+            .chain(&p.dhcp_roots)
+            .chain([&p.mgmt_tool, &p.netguard_tool])
         {
             if !r.is_absolute()
                 || r.components()
@@ -387,6 +411,9 @@ impl Policy {
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
             backup_roots: f.backup_roots,
+            dhcp_roots: f.dhcp_roots,
+            mgmt_tool: f.mgmt_tool,
+            netguard_tool: f.netguard_tool,
             callers: vec![0],
             api: None,
             untrusted: vec![],

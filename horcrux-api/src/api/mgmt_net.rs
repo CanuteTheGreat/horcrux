@@ -34,7 +34,6 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tokio::io::AsyncWriteExt;
 
 pub const BOND_MODES: &[&str] = &[
     "active-backup",
@@ -369,6 +368,51 @@ async fn show(State(state): State<Arc<AppState>>) -> Result<Json<MgmtView>, ApiE
     }))
 }
 
+/// The record as the helper's typed description (a name or an address that is not one is refused here, as validation).
+fn wire_record(r: &MgmtRecord) -> Result<horcrux_helper::proto::MgmtRecordWire, ApiError> {
+    let mut v = serde_json::to_value(r).map_err(|e| ApiError::Internal(e.to_string()))?;
+    // an empty text means "not set" for these
+    for k in ["address", "gateway", "stack"] {
+        if v[k].as_str().is_some_and(|s| s.trim().is_empty()) {
+            v.as_object_mut().map(|o| o.remove(k));
+        }
+    }
+    serde_json::from_value(v)
+        .map_err(|e| ApiError::ValidationError(format!("management record: {e}")))
+}
+
+/// One typed call to the helper (or, with the switch off, to the same code in this process, with the tool paths of this node's own
+/// configuration). The answer of a tool is `{code, stdout, stderr}`.
+async fn tool_call(
+    op: horcrux_helper::proto::Op,
+    mgmt: Option<std::path::PathBuf>,
+    guard: Option<std::path::PathBuf>,
+    limit_secs: u64,
+) -> Result<serde_json::Value, ApiError> {
+    use horcrux_helper::{client, proto::Code};
+    tokio::task::spawn_blocking(move || {
+        let call =
+            || client::backend().call_within(op, std::time::Duration::from_secs(limit_secs + 30));
+        if client::is_remote() {
+            call()
+        } else {
+            horcrux_helper::ops::mgmt::with_direct_tools(mgmt, guard, call)
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| match e.code {
+        Code::Refused => ApiError::ValidationError(e.message),
+        _ => ApiError::Internal(e.message),
+    })
+}
+
+fn last_json(text: &str) -> Option<serde_json::Value> {
+    text.lines()
+        .rev()
+        .find_map(|l| serde_json::from_str(l).ok())
+}
+
 /// Run the node tool with `record` on stdin; Ok(result json) or the refusal.
 pub async fn run_tool(
     cfg: &crate::config::ManagementNetworkConfig,
@@ -382,44 +426,29 @@ pub async fn run_tool(
             hint: "It ships with the Horcrux installer image (console-menu); set [management_network] tool_path if it lives elsewhere".into(),
         });
     }
-    let mut cmd = tokio::process::Command::new(&cfg.tool_path);
-    cmd.arg("--mgmt-apply").arg("-");
-    if apply_now {
-        cmd.arg("--live");
-    }
-    cmd.stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| ApiError::Internal(format!("{}: {e}", cfg.tool_path.display())))?;
-    let body = serde_json::to_vec(record).map_err(|e| ApiError::Internal(e.to_string()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&body)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-    }
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(cfg.tool_timeout_secs),
-        child.wait_with_output(),
+    let secs = u32::try_from(cfg.tool_timeout_secs.clamp(1, 600)).unwrap_or(120);
+    let r = tool_call(
+        horcrux_helper::proto::Op::MgmtApply {
+            record: wire_record(record)?,
+            live: apply_now,
+            timeout_secs: secs,
+        },
+        Some(cfg.tool_path.clone()),
+        None,
+        u64::from(secs),
     )
     .await
-    .map_err(|_| {
-        ApiError::Internal(format!(
+    .map_err(|e| match e {
+        ApiError::Internal(m) if m.contains("took longer than") => ApiError::Internal(format!(
             "management link tool took longer than {} s",
             cfg.tool_timeout_secs
-        ))
-    })?
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let v: serde_json::Value = stdout
-        .lines()
-        .rev()
-        .find_map(|l| serde_json::from_str(l).ok())
-        .unwrap_or(serde_json::Value::Null);
-    if out.status.code() == Some(2) {
+        )),
+        e => e,
+    })?;
+    let stdout = r["stdout"].as_str().unwrap_or("");
+    let stderr = r["stderr"].as_str().unwrap_or("");
+    let v = last_json(stdout).unwrap_or(serde_json::Value::Null);
+    if r["code"].as_i64() == Some(2) {
         let errs: Vec<String> = v["errors"]
             .as_array()
             .map(|a| {
@@ -430,10 +459,10 @@ pub async fn run_tool(
             .unwrap_or_default();
         return Err(ApiError::ValidationError(errs.join("; ")));
     }
-    if !out.status.success() {
+    if r["code"].as_i64() != Some(0) {
         return Err(ApiError::Internal(format!(
             "management link tool failed: {}",
-            String::from_utf8_lossy(&out.stderr)
+            stderr
                 .trim()
                 .chars()
                 .rev()
@@ -446,7 +475,7 @@ pub async fn run_tool(
     }
     let mut v = v;
     v["log"] = serde_json::Value::Array(
-        String::from_utf8_lossy(&out.stderr)
+        stderr
             .lines()
             .map(|l| serde_json::Value::String(l.trim().to_string()))
             .filter(|l| !l.as_str().unwrap_or("").is_empty())
@@ -463,41 +492,34 @@ pub async fn run_guarded(
     secs: u64,
     tool_timeout_secs: u64,
 ) -> Result<serde_json::Value, ApiError> {
-    let mut child = tokio::process::Command::new(tool)
-        .args([
-            "try-apply",
-            "/dev/stdin",
-            "--timeout",
-            &secs.to_string(),
-            "--confirm",
+    use horcrux_helper::proto::{GuardConfirm, Op};
+    let confirm = match confirm {
+        "auto" => GuardConfirm::Auto,
+        "manual" => GuardConfirm::Manual,
+        _ => return Err(ApiError::ValidationError("confirm: auto or manual".into())),
+    };
+    let limit = (tool_timeout_secs + secs).clamp(1, 1800);
+    let out = tool_call(
+        Op::NetguardTryApply {
+            record: wire_record(record)?,
             confirm,
-        ])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ApiError::Internal(format!("{}: {e}", tool.display())))?;
-    let body = serde_json::to_vec(record).map_err(|e| ApiError::Internal(e.to_string()))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&body)
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?;
-    }
-    let out = tokio::time::timeout(
-        std::time::Duration::from_secs(tool_timeout_secs + secs),
-        child.wait_with_output(),
+            rollback_secs: u32::try_from(secs).unwrap_or(0),
+            timeout_secs: u32::try_from(limit).unwrap_or(1800),
+        },
+        None,
+        Some(tool.to_path_buf()),
+        limit,
     )
     .await
-    .map_err(|_| ApiError::Internal("the network change took too long".into()))?
-    .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let text = String::from_utf8_lossy(&out.stdout).into_owned();
-    let json = text
-        .lines()
-        .rev()
-        .find_map(|l| serde_json::from_str::<serde_json::Value>(l).ok());
-    if !out.status.success() {
+    .map_err(|e| match e {
+        ApiError::Internal(m) if m.contains("took longer than") => {
+            ApiError::Internal("the network change took too long".into())
+        }
+        e => e,
+    })?;
+    let text = out["stdout"].as_str().unwrap_or("").to_string();
+    let json = last_json(&text);
+    if out["code"].as_i64() != Some(0) {
         let tail: String = text
             .trim()
             .chars()
@@ -530,14 +552,23 @@ async fn answer_change(verb: &'static str) -> Result<Json<serde_json::Value>, Ap
             hint: "Install it with: emerge --ask sys-apps/horcrux-netguard".into(),
         });
     }
-    let out = tokio::process::Command::new(&tool)
-        .arg(verb)
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    use horcrux_helper::proto::{GuardVerb, Op};
+    let out = tool_call(
+        Op::NetguardAnswer {
+            verb: if verb == "confirm" {
+                GuardVerb::Confirm
+            } else {
+                GuardVerb::Rollback
+            },
+        },
+        None,
+        Some(tool),
+        60,
+    )
+    .await?;
     Ok(Json(serde_json::json!({
-        "ok": out.status.success(),
-        "message": String::from_utf8_lossy(&out.stdout).trim(),
+        "ok": out["code"].as_i64() == Some(0),
+        "message": out["stdout"].as_str().unwrap_or("").trim(),
     })))
 }
 

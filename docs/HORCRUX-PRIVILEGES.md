@@ -439,6 +439,28 @@ Provisioning accounts, changing passwords and creating groups require an adminis
 mounts ext, XFS or FAT read-only with nosuid, nodev and noexec at
 `/run/horcrux-scan`, and only releases the device it allocated.
 
+### DHCP/DNS server, management link and rollback timer
+
+`dnsmasq_run` takes a typed network (interface, server address and prefix, range, gateway, DNS servers, domain, lease time,
+static leases, DNS records) and a directory. The helper writes `<id>.conf` itself from those fields, so no option the API did not
+name can appear: no `conf-dir`, `dhcp-script`, `user` or `addn-hosts`, and no value can end a line (host names, domains, lease
+times and MACs are character classes). The directory must lie below a `dhcp_roots` entry (default `/var/lib/horcrux/dhcp`), no
+link on the way, every directory closed to the API. The interface must be a bridge or VLAN link and `<interface> <address>/<prefix>`
+must be in `interface_addresses`. `dnsmasq` is found in the helper's fixed `PATH` and started with exactly
+`--conf-file=<dir>/<id>.conf`. `dnsmasq_stop` signals only the process of the pid record in that directory whose command line is
+`dnsmasq --conf-file=<dir>/<id>.conf`; `purge` also removes the configuration and leases. The API keeps reading pids and leases
+(world readable) and keeps its own address notes in `<data_dir>/dhcp`.
+
+`mgmt_apply`, `netguard_try_apply` and `netguard_answer` run the node's management link tool and the rollback timer. The programs
+are the policy's `mgmt_tool` (default `/usr/bin/console-menu`) and `netguard_tool` (default `/usr/sbin/horcrux-netguard`), never
+`[management_network] tool_path` or `HORCRUX_NETGUARD_TOOL` of the API (those still apply with the switch off). The arguments are
+fixed (`--mgmt-apply - [--live]`, `try-apply /dev/stdin --timeout S --confirm auto|manual`, `confirm`, `rollback`), the verbs and
+modes are enums, and the tool's stdin is the typed record serialised by the helper (at most 16 NICs, interfaces and addresses
+validated, the frame at most 64 KiB). The tool runs with a cleared environment and a deadline; the answer is its exit code and the
+end of both streams. The unit keeps `KillMode=process`, so the rollback guard that `try-apply` starts and the `dnsmasq` daemons
+outlive a restart of the helper. The unit adds `CAP_NET_BIND_SERVICE` (ports 53 and 67) and write access to the
+network configuration files the management tool edits (`ReadWritePaths`).
+
 ### What stays under the API account
 
 `api/probes.rs` runs only fixed reads. The host link, address, port and VLAN
@@ -459,9 +481,14 @@ Host networking uses the network operations for bridges, VLANs, links and
 ports. Address edits require the exact interface and CIDR in the root policy,
 for example `interface_addresses = ["br0 192.0.2.5/24"]`. This list defaults
 to empty. VLAN membership changes accept only IDs 1 through 4094 on a bridge
-or its port. Bond creation remains unsupported in helper mode.
+or its port. Bond creation remains unsupported in helper mode (`bond_create` exists for the root API that runs
+the operations itself and answers `refused` in the daemon).
 Remote play loads its table through the checked nftables ruleset operation.
-The read probes also cover IP neighbors, findmnt and lsblk. ZFS encryption
+The read probes also cover IP neighbors, findmnt and lsblk, and the address table
+(`ip -j -4|-6 addr show`, `ip [-4] -o addr show dev X`) that the host network page and the
+cluster console address read. The change calls of those pages are always typed operations, also
+with the switch off: the root API runs the same code in its own process (`Ctx::direct`: no policy
+check, no kind check by name, the tool's own answer for "exists" and "not found", as before). ZFS encryption
 properties require a readable dataset. The zram service is policy-gated.
 
 For local copies, `image_flatten` converts a readable source to a new qcow2

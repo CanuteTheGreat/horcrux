@@ -30,12 +30,15 @@ use axum::{
     routing::{delete, get, post},
     Extension, Json, Router,
 };
+use horcrux_helper::proto::{
+    AbsPath, DnsLabel, DnsName, DnsRecordWire, DnsmasqNet, IfName, LeaseTime, MacAddr, Op,
+    StaticLeaseWire,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
 
 const KIND: &str = "dhcp_network";
 
@@ -327,74 +330,69 @@ pub fn normalize_and_validate(n: &mut DhcpNetwork) -> Result<(), String> {
 
 // ----------------------------------------------------------- dnsmasq config
 
-/// The dnsmasq configuration of a network (pure, unit tested).
-pub fn render_conf(n: &DhcpNetwork, dir: &FsPath) -> String {
-    let (server, len) = parse_cidr(&n.address).unwrap_or((Ipv4Addr::UNSPECIFIED, 24));
-    let netmask = Ipv4Addr::from(mask_of(len));
-    let mut c = vec![
-        "# Managed by Horcrux - changes are overwritten".to_string(),
-        format!("interface={}", n.iface()),
-        "bind-interfaces".into(),
-        "except-interface=lo".into(),
-        format!("listen-address={server}"),
-        "no-hosts".into(),
-        format!("pid-file={}", dir.join(format!("{}.pid", n.id)).display()),
-        format!(
-            "dhcp-leasefile={}",
-            dir.join(format!("{}.leases", n.id)).display()
-        ),
-        "dhcp-authoritative".into(),
-        format!(
-            "dhcp-range={},{},{},{}",
-            n.range_start, n.range_end, netmask, n.lease_time
-        ),
-    ];
-    match &n.gateway {
-        Some(g) => c.push(format!("dhcp-option=3,{g}")),
-        None => c.push("dhcp-option=3".into()),
-    }
-    if !n.dns_enabled {
-        c.push("port=0".into());
-    }
-    let dns: Vec<String> = if !n.dns_servers.is_empty() {
-        n.dns_servers.clone()
-    } else if n.dns_enabled {
-        vec![server.to_string()]
-    } else {
-        vec![]
+/// The typed description of a network that the helper turns into a dnsmasq configuration (it writes the text itself; nothing
+/// of it is composed here).
+pub fn wire(n: &DhcpNetwork) -> Result<DnsmasqNet, String> {
+    let e = |e: horcrux_helper::proto::ProtoError| e.to_string();
+    let (server, len) = parse_cidr(&n.address)?;
+    let ips = |l: &[String]| -> Result<Vec<IpAddr>, String> {
+        l.iter()
+            .map(|d| {
+                d.trim()
+                    .parse()
+                    .map_err(|_| format!("{d:?} is not an IP address"))
+            })
+            .collect()
     };
-    if dns.is_empty() {
-        c.push("dhcp-option=6".into());
-    } else {
-        c.push(format!("dhcp-option=6,{}", dns.join(",")));
-    }
-    if n.dns_enabled {
-        if !n.upstream_dns.is_empty() {
-            c.push("no-resolv".into());
-            for u in &n.upstream_dns {
-                c.push(format!("server={u}"));
-            }
-        }
-        if let Some(d) = &n.domain {
-            c.push(format!("domain={d}"));
-            c.push(format!("local=/{d}/"));
-            c.push("expand-hosts".into());
-        }
-        for r in &n.dns_records {
-            c.push(format!("host-record={},{}", r.name, r.ip));
-        }
-    } else if let Some(d) = &n.domain {
-        c.push(format!("dhcp-option=15,{d}"));
-    }
-    for l in &n.static_leases {
-        match &l.hostname {
-            // `id:*`: match by MAC only. Clients that send a DUID client-id (dhcpcd's
-            // default) would otherwise not match their static lease.
-            Some(h) => c.push(format!("dhcp-host={},id:*,{},{}", l.mac, l.ip, h)),
-            None => c.push(format!("dhcp-host={},id:*,{}", l.mac, l.ip)),
-        }
-    }
-    c.join("\n") + "\n"
+    Ok(DnsmasqNet {
+        id: IfName::new(&n.id).map_err(e)?,
+        iface: IfName::new(&n.iface()).map_err(e)?,
+        address: server,
+        prefix: len,
+        range_start: v4(&n.range_start, "range_start")?,
+        range_end: v4(&n.range_end, "range_end")?,
+        gateway: n.gateway.as_deref().map(|g| v4(g, "gateway")).transpose()?,
+        dns_servers: ips(&n.dns_servers)?,
+        upstream_dns: ips(&n.upstream_dns)?,
+        domain: n
+            .domain
+            .as_deref()
+            .map(DnsName::new)
+            .transpose()
+            .map_err(e)?,
+        lease_time: LeaseTime::new(&n.lease_time).map_err(e)?,
+        dns_enabled: n.dns_enabled,
+        static_leases: n
+            .static_leases
+            .iter()
+            .map(|l| {
+                Ok(StaticLeaseWire {
+                    mac: MacAddr::new(&l.mac).map_err(e)?,
+                    ip: v4(&l.ip, "static lease address")?,
+                    hostname: l
+                        .hostname
+                        .as_deref()
+                        .map(DnsLabel::new)
+                        .transpose()
+                        .map_err(e)?,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+        dns_records: n
+            .dns_records
+            .iter()
+            .map(|r| {
+                Ok(DnsRecordWire {
+                    name: DnsName::new(&r.name).map_err(e)?,
+                    ip: r
+                        .ip
+                        .trim()
+                        .parse()
+                        .map_err(|_| format!("{:?} is not an IP address", r.ip))?,
+                })
+            })
+            .collect::<Result<_, String>>()?,
+    })
 }
 
 /// `expiry mac ip hostname clientid` lines of a dnsmasq lease file.
@@ -425,12 +423,33 @@ pub fn parse_leases(text: &str) -> Vec<Lease> {
 
 // -------------------------------------------------------------- processes
 
+/// Where dnsmasq keeps its configuration, pid and leases. With the helper switch on, the helper's own root-owned directory (the
+/// API account could not write it); otherwise a directory below the data directory, as before.
 fn run_dir(state: &AppState) -> PathBuf {
+    if horcrux_helper::client::is_remote() {
+        PathBuf::from(HELPER_DHCP_DIR)
+    } else {
+        mark_dir(state)
+    }
+}
+
+/// The API's own notes (which address it added to an interface), in a directory it owns.
+fn mark_dir(state: &AppState) -> PathBuf {
     state.config.paths.data_dir.join("dhcp")
 }
 
+/// The default `dhcp_roots` entry of the helper policy.
+const HELPER_DHCP_DIR: &str = "/var/lib/horcrux/dhcp";
+
 async fn sh(program: &str, args: &[&str]) -> Result<String, String> {
     super::host_net::network_command(program, args).await
+}
+
+async fn helper(op: Op) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 fn pid_of(dir: &FsPath, id: &str) -> Option<u32> {
@@ -450,30 +469,19 @@ fn is_running(dir: &FsPath, id: &str) -> bool {
     pid_of(dir, id).is_some()
 }
 
-async fn stop_dnsmasq(dir: &FsPath, id: &str) {
-    if let Some(pid) = pid_of(dir, id) {
-        if let Ok(n @ 2..) = i32::try_from(pid) {
-            let _ = nix::sys::signal::kill(
-                nix::unistd::Pid::from_raw(n),
-                nix::sys::signal::Signal::SIGTERM,
-            );
-        }
-        for _ in 0..50 {
-            if pid_of(dir, id).is_none() {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        }
-        if pid_of(dir, id).is_some() {
-            if let Ok(n @ 2..) = i32::try_from(pid) {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(n),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
-        }
-    }
-    let _ = std::fs::remove_file(dir.join(format!("{id}.pid")));
+fn dir_arg(dir: &FsPath) -> Result<AbsPath, String> {
+    AbsPath::new(&dir.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+/// Stop the dnsmasq of `id` (the helper signals only the process of its own pid record); `purge` also removes its files.
+async fn stop_dnsmasq(dir: &FsPath, id: &str, purge: bool) -> Result<(), String> {
+    helper(Op::DnsmasqStop {
+        dir: dir_arg(dir)?,
+        id: IfName::new(id).map_err(|e| e.to_string())?,
+        purge,
+    })
+    .await
+    .map(|_| ())
 }
 
 /// Interface + address for the server; returns the CIDR it had to add (so a
@@ -543,8 +551,8 @@ async fn prepare_iface(n: &DhcpNetwork) -> Result<Option<String>, String> {
     Ok(added)
 }
 
-async fn teardown_iface(dir: &FsPath, n: &DhcpNetwork) {
-    let marker = dir.join(format!("{}.addr", n.id));
+async fn teardown_iface(marks: &FsPath, n: &DhcpNetwork) {
+    let marker = marks.join(format!("{}.addr", n.id));
     let iface = n.iface();
     if n.vlan.is_some() {
         let _ = sh("ip", &["link", "del", &iface]).await;
@@ -555,52 +563,44 @@ async fn teardown_iface(dir: &FsPath, n: &DhcpNetwork) {
 }
 
 /// Make this node's dnsmasq for `n` match the definition: running when this
-/// node serves it, stopped (and the interface cleaned up) otherwise.
-pub async fn apply_here(dir: &FsPath, local: &str, n: &DhcpNetwork) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+/// node serves it, stopped (and the interface cleaned up) otherwise. `dir` holds
+/// dnsmasq's files, `marks` the API's own notes.
+pub async fn apply_here(
+    dir: &FsPath,
+    marks: &FsPath,
+    local: &str,
+    n: &DhcpNetwork,
+) -> Result<(), String> {
+    std::fs::create_dir_all(marks).map_err(|e| format!("{}: {e}", marks.display()))?;
+    if !horcrux_helper::client::is_remote() {
+        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let serving = n.enabled && !n.deleted && n.serve_node == local;
     let conf_path = dir.join(format!("{}.conf", n.id));
     if !serving {
         if is_running(dir, &n.id) || conf_path.exists() {
-            stop_dnsmasq(dir, &n.id).await;
-            teardown_iface(dir, n).await;
-            let _ = std::fs::remove_file(&conf_path);
-            let _ = std::fs::remove_file(dir.join(format!("{}.leases", n.id)));
+            stop_dnsmasq(dir, &n.id, true).await?;
+            teardown_iface(marks, n).await;
         }
         return Ok(());
     }
-    let conf = render_conf(n, dir);
+    let net = wire(n)?;
+    let conf = horcrux_helper::ops::dnsmasq::render_conf(&net, dir);
     let unchanged = std::fs::read_to_string(&conf_path).is_ok_and(|c| c == conf);
     if unchanged && is_running(dir, &n.id) {
         return Ok(());
     }
-    stop_dnsmasq(dir, &n.id).await;
+    stop_dnsmasq(dir, &n.id, false).await?;
     if let Some(added) = prepare_iface(n).await? {
-        let _ = std::fs::write(dir.join(format!("{}.addr", n.id)), added);
+        let _ = std::fs::write(marks.join(format!("{}.addr", n.id)), added);
     }
-    std::fs::write(&conf_path, &conf).map_err(|e| format!("{}: {e}", conf_path.display()))?;
-    let bin = crate::api::system_admin::which("dnsmasq")
-        .ok_or_else(|| "dnsmasq is not installed on this node".to_string())?;
-    let o = Command::new(&bin)
-        .arg(format!("--conf-file={}", conf_path.display()))
-        .output()
-        .await
-        .map_err(|e| format!("dnsmasq: {e}"))?;
-    if !o.status.success() {
-        return Err(format!(
-            "dnsmasq failed to start for {}: {}",
-            n.id,
-            String::from_utf8_lossy(&o.stderr).trim()
-        ));
-    }
-    for _ in 0..30 {
-        if is_running(dir, &n.id) {
-            tracing::info!("DHCP/DNS for {} running on {}", n.id, n.iface());
-            return Ok(());
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    }
-    Err(format!("dnsmasq for {} did not stay up", n.id))
+    helper(Op::DnsmasqRun {
+        dir: dir_arg(dir)?,
+        net,
+    })
+    .await?;
+    tracing::info!("DHCP/DNS for {} running on {}", n.id, n.iface());
+    Ok(())
 }
 
 // ---------------------------------------------------------------- cluster
@@ -696,7 +696,7 @@ async fn reconcile(state: &Arc<AppState>) {
     let local = local_name(state).await;
     let dir = run_dir(state);
     for n in all_raw(state).await.unwrap_or_default() {
-        if let Err(e) = apply_here(&dir, &local, &n).await {
+        if let Err(e) = apply_here(&dir, &mark_dir(state), &local, &n).await {
             tracing::warn!("DHCP network {}: {e}", n.id);
         }
     }
@@ -854,7 +854,7 @@ async fn commit(
         .put(KIND, &n.id, &n)
         .await?;
     push_to_peers(state, vec![n.clone()]).await;
-    if let Err(e) = apply_here(&run_dir(state), local, &n).await {
+    if let Err(e) = apply_here(&run_dir(state), &mark_dir(state), local, &n).await {
         return Err(ApiError::Internal(format!(
             "DHCP network {} saved, but not running on this node: {e}",
             n.id
@@ -926,7 +926,7 @@ async fn update(
     if old.iface() != n.iface() || old.serve_node != n.serve_node {
         let mut gone = old.clone();
         gone.deleted = true;
-        let _ = apply_here(&run_dir(&state), &local, &gone).await;
+        let _ = apply_here(&run_dir(&state), &mark_dir(&state), &local, &gone).await;
     }
     Ok(Json(commit(&state, &local, n).await?))
 }
@@ -943,7 +943,7 @@ async fn remove(
         .put(KIND, &n.id, &n)
         .await?;
     push_to_peers(&state, vec![n.clone()]).await;
-    let _ = apply_here(&run_dir(&state), &local, &n).await;
+    let _ = apply_here(&run_dir(&state), &mark_dir(&state), &local, &n).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1116,7 +1116,10 @@ mod tests {
     fn dnsmasq_conf_has_everything_and_no_injection_points() {
         let mut n = net();
         normalize_and_validate(&mut n).unwrap();
-        let c = render_conf(&n, FsPath::new("/var/lib/horcrux/dhcp"));
+        let c = horcrux_helper::ops::dnsmasq::render_conf(
+            &wire(&n).unwrap(),
+            FsPath::new("/var/lib/horcrux/dhcp"),
+        );
         for want in [
             "interface=vmbr1.20",
             "bind-interfaces",
@@ -1141,7 +1144,7 @@ mod tests {
         n.dns_enabled = false;
         n.gateway = None;
         n.dns_servers = vec!["9.9.9.9".into(), "8.8.8.8".into()];
-        let c = render_conf(&n, FsPath::new("/d"));
+        let c = horcrux_helper::ops::dnsmasq::render_conf(&wire(&n).unwrap(), FsPath::new("/d"));
         assert!(c.lines().any(|l| l == "port=0"));
         assert!(c.lines().any(|l| l == "dhcp-option=3"));
         assert!(c.lines().any(|l| l == "dhcp-option=6,9.9.9.9,8.8.8.8"));

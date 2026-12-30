@@ -1296,6 +1296,9 @@ service_names!(FenceAgent, Ipmi => "ipmi", Snmp => "snmp", Libvirt => "libvirt")
 service_names!(FenceVerb, Off => "off", SoftOff => "soft_off", On => "on", Reboot => "reboot", Status => "status");
 service_names!(PowerAction, Reboot => "reboot");
 
+pub mod svc_net_types;
+pub use svc_net_types::*;
+
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1340,6 +1343,42 @@ pub enum Op {
         group: String,
         user: String,
         add: bool,
+    },
+    /// Write the configuration of one DHCP/DNS server from typed fields (below a policy `dhcp_roots` directory, closed to the API)
+    /// and start `dnsmasq` on it. The interface must be a bridge or VLAN link and carry an address the policy lists.
+    DnsmasqRun {
+        dir: AbsPath,
+        net: DnsmasqNet,
+    },
+    /// Stop the `dnsmasq` whose pid record the helper owns in `dir`; `purge` also removes its configuration and leases.
+    DnsmasqStop {
+        dir: AbsPath,
+        id: IfName,
+        purge: bool,
+    },
+    /// The node's management link tool `--mgmt-apply -` (the tool path is the policy's), the record on its stdin.
+    MgmtApply {
+        record: MgmtRecordWire,
+        live: bool,
+        timeout_secs: u32,
+    },
+    /// The rollback timer's `try-apply` (path from the policy), the record on its stdin.
+    NetguardTryApply {
+        record: MgmtRecordWire,
+        confirm: GuardConfirm,
+        rollback_secs: u32,
+        timeout_secs: u32,
+    },
+    /// `horcrux-netguard confirm` or `rollback`.
+    NetguardAnswer {
+        verb: GuardVerb,
+    },
+    /// A bond for the host network page (`ip link add .. type bond`). Direct mode only: the daemon does not create bonds.
+    BondCreate {
+        name: IfName,
+        mode: BondMode,
+        miimon: u32,
+        xmit_hash_policy: Option<HashPolicy>,
     },
     ClusterQuery {
         verb: ClusterVerb,
@@ -2011,6 +2050,12 @@ impl Op {
             Op::FenceAction { .. } => "fence_action",
             Op::SysGroupMember { .. } => "sys_group_member",
             Op::ClusterQuery { .. } => "cluster_query",
+            Op::DnsmasqRun { .. } => "dnsmasq_run",
+            Op::DnsmasqStop { .. } => "dnsmasq_stop",
+            Op::MgmtApply { .. } => "mgmt_apply",
+            Op::NetguardTryApply { .. } => "netguard_try_apply",
+            Op::NetguardAnswer { .. } => "netguard_answer",
+            Op::BondCreate { .. } => "bond_create",
             Op::KernelLog { .. } => "kernel_log",
             Op::IpmiQuery { .. } => "ipmi_query",
             Op::ServiceControl { .. } => "service_control",
@@ -2246,6 +2291,12 @@ impl Op {
             | Op::FenceAction { .. }
             | Op::SysGroupMember { .. }
             | Op::ClusterQuery { .. }
+            | Op::DnsmasqRun { .. }
+            | Op::DnsmasqStop { .. }
+            | Op::MgmtApply { .. }
+            | Op::NetguardTryApply { .. }
+            | Op::NetguardAnswer { .. }
+            | Op::BondCreate { .. }
             | Op::KernelLog { .. }
             | Op::IpmiQuery { .. }
             | Op::ServiceControl { .. }
@@ -2433,6 +2484,35 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             return Err(ProtoError::Refused(
                 "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
             ));
+        }
+        Op::DnsmasqRun { net, .. } => {
+            net.check().map_err(ProtoError::Refused)?;
+        }
+        Op::MgmtApply {
+            record,
+            timeout_secs,
+            ..
+        } => {
+            record.check()?;
+            if !(1..=600).contains(timeout_secs) {
+                return Err(ProtoError::Refused("tool time limit is 1-600 s".into()));
+            }
+        }
+        Op::NetguardTryApply {
+            record,
+            rollback_secs,
+            timeout_secs,
+            ..
+        } => {
+            record.check()?;
+            if !(1..=1800).contains(timeout_secs) || !(10..=900).contains(rollback_secs) {
+                return Err(ProtoError::Refused(
+                    "tool time limit is 1-1800 s, rollback 10-900 s".into(),
+                ));
+            }
+        }
+        Op::BondCreate { miimon, .. } if !(1..=60000).contains(miimon) => {
+            return Err(ProtoError::Refused("bond miimon is 1-60000 ms".into()));
         }
         Op::VxlanCreate { vni, remotes, .. } if *vni > 16_777_215 || remotes.len() > 64 => {
             return Err(ProtoError::Refused(

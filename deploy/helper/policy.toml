@@ -59,3 +59,11 @@ api_user = "horcrux"
 # vxlan_devices = ["eth*", "bond0"]
 # The net VM supervisor loads two nftables tables of its own; a node that runs it adds them to nft_tables:
 # nft_tables = ["horcrux", "horcrux_*", "hx_policy", "hx_netvm", "hx_netvm_host"]
+
+# DHCP/DNS servers of Horcrux networks (one dnsmasq each; the helper writes its configuration from typed fields). Files live below
+# these directories (root-owned, closed to the API). The server address must also be listed in interface_addresses, e.g.
+# interface_addresses = ["vmbr1 192.168.20.1/24"].
+# dhcp_roots = ["/var/lib/horcrux/dhcp"]
+# The management link tool and the rollback timer the API may ask for (fixed paths; the API's own configuration never names a program):
+# mgmt_tool     = "/usr/bin/console-menu"
+# netguard_tool = "/usr/sbin/horcrux-netguard"

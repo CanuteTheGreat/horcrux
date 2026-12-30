@@ -31,7 +31,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use tokio::process::Command;
 
 const KIND: &str = "host_bridge";
 
@@ -705,28 +704,30 @@ async fn run(program: &str, args: &[&str]) -> Result<(), String> {
     network_command(program, args).await.map(|_| ())
 }
 
-/// The direct backend keeps the old host commands. The socket accepts only typed changes.
+/// Reads of the address table run under the API account (`probes`); every change is one typed operation, run by the helper daemon
+/// or, with the switch off, by the same code in this process.
 pub(super) async fn network_command(program: &str, args: &[&str]) -> Result<String, String> {
     use horcrux_helper::{
         client,
-        proto::{IfName, Op},
+        proto::{BondMode, HashPolicy, IfName, Op},
     };
+    fn word<T: serde::de::DeserializeOwned>(s: &str) -> Result<T, serde_json::Error> {
+        serde_json::from_value(serde_json::Value::String(s.into()))
+    }
     if !matches!(program, "ip" | "bridge") {
         return Err("unknown network tool".into());
     }
-    if !client::is_remote()
-        || matches!(
-            args,
-            ["-j", "-4" | "-6", "addr", "show"]
-                | ["-o", "addr", "show", "dev", _]
-                | ["-4", "-o", "addr", "show", "dev", _]
-        )
-    {
-        let o = Command::new(program)
-            .args(args)
-            .output()
-            .await
-            .map_err(|e| e.to_string())?;
+    let probe = match (program, args) {
+        ("ip", ["-j", fam @ ("-4" | "-6"), "addr", "show"]) => Some(Probe::AddrJson(*fam == "-6")),
+        ("ip", ["-o", "addr", "show", "dev", dev]) => Some(Probe::AddrLine(dev, false)),
+        ("ip", ["-4", "-o", "addr", "show", "dev", dev]) => Some(Probe::AddrLine(dev, true)),
+        _ => None,
+    };
+    if let Some(probe) = probe {
+        if let Probe::AddrLine(dev, _) = probe {
+            IfName::new(dev).map_err(|e| e.to_string())?;
+        }
+        let o = unprivileged_probe(probe).await.map_err(|e| e.to_string())?;
         if !o.status.success() {
             return Err(format!(
                 "{program} {}: {}",
@@ -786,6 +787,18 @@ pub(super) async fn network_command(program: &str, args: &[&str]) -> Result<Stri
                 local: !rest.is_empty(),
             }
         }
+        (
+            "ip",
+            ["link", "add", "name", name, "type", "bond", "mode", mode, "miimon", miimon, rest @ ..],
+        ) if matches!(rest, [] | ["xmit_hash_policy", _]) => Op::BondCreate {
+            name: iface(name)?,
+            mode: word::<BondMode>(mode).map_err(|_| "unknown bond mode")?,
+            miimon: miimon.parse().map_err(|_| "invalid miimon")?,
+            xmit_hash_policy: match rest {
+                [_, h] => Some(word::<HashPolicy>(h).map_err(|_| "unknown hash policy")?),
+                _ => None,
+            },
+        },
         _ => return Err("unsupported helper network operation".into()),
     };
     tokio::task::spawn_blocking(move || client::backend().call(op))

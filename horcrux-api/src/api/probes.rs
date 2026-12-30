@@ -11,6 +11,10 @@ pub(crate) enum Probe<'a> {
     Addresses(&'a str),
     Ports(&'a str),
     Vlans(&'a str),
+    /// `ip -j -4|-6 addr show`
+    AddrJson(bool),
+    /// `ip [-4] -o addr show dev DEV`
+    AddrLine(&'a str, bool),
     AdInfo,
     AdTest,
     Tickets,
@@ -45,6 +49,17 @@ impl<'a> Probe<'a> {
             Self::Links => ("ip", vec!["-j", "-d", "link", "show"]),
             Self::Addresses(dev) => ("ip", vec!["-j", "addr", "show", "dev", dev]),
             Self::Ports(name) => ("ip", vec!["-j", "link", "show", "master", name]),
+            Self::AddrJson(v6) => (
+                "ip",
+                vec!["-j", if v6 { "-6" } else { "-4" }, "addr", "show"],
+            ),
+            Self::AddrLine(dev, v4_only) => {
+                let mut args = vec!["-o", "addr", "show", "dev", dev];
+                if v4_only {
+                    args.insert(0, "-4");
+                }
+                ("ip", args)
+            }
             Self::Vlans(port) => ("bridge", vec!["-j", "vlan", "show", "dev", port]),
             Self::AdInfo => ("net", vec!["ads", "info"]),
             Self::AdTest => ("net", vec!["ads", "testjoin"]),
@@ -122,6 +137,8 @@ mod tests {
             Addresses("a"),
             Ports("b"),
             Vlans("c"),
+            AddrJson(false),
+            AddrLine("a", true),
             AdInfo,
             AdTest,
             Tickets,
@@ -149,6 +166,8 @@ mod tests {
                 "ip",
                 "ip",
                 "bridge",
+                "ip",
+                "ip",
                 "net",
                 "net",
                 "klist",

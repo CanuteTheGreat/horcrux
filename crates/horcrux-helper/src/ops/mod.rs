@@ -4,10 +4,12 @@
 pub mod backup;
 pub mod btrfs;
 pub mod ceph;
+pub mod dnsmasq;
 pub mod fence;
 pub mod image;
 pub mod iscsi;
 pub mod lvm;
+pub mod mgmt;
 pub mod mounts;
 pub mod net;
 pub mod ovs;
@@ -111,6 +113,26 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             verb,
             dry_run,
         } => fence::run(ctx, *agent, target, *verb, *dry_run),
+        Op::DnsmasqRun { dir, net } => dnsmasq::run(ctx, dir, net),
+        Op::DnsmasqStop { dir, id, purge } => dnsmasq::stop(ctx, dir, id, *purge),
+        Op::MgmtApply {
+            record,
+            live,
+            timeout_secs,
+        } => mgmt::apply(ctx, record, *live, *timeout_secs),
+        Op::NetguardTryApply {
+            record,
+            confirm,
+            rollback_secs,
+            timeout_secs,
+        } => mgmt::try_apply(ctx, record, *confirm, *rollback_secs, *timeout_secs),
+        Op::NetguardAnswer { verb } => mgmt::answer(ctx, *verb),
+        Op::BondCreate {
+            name,
+            mode,
+            miimon,
+            xmit_hash_policy,
+        } => net::bond_create(ctx, name, *mode, *miimon, *xmit_hash_policy),
         Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
         Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
         Op::ScanUnmount {} => scan::unmount(ctx),

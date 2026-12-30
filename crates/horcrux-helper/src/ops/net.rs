@@ -43,6 +43,10 @@ pub(super) fn kind(ctx: &Ctx, name: &str) -> Option<LinkKind> {
 }
 
 fn exact(ctx: &Ctx, what: &str, name: &IfName, ok: &[LinkKind]) -> Result<LinkKind, OpError> {
+    if !ctx.enforce {
+        // a root API that runs the operations itself did these edits by name before: the kernel is the judge
+        return Ok(kind(ctx, name.as_str()).unwrap_or(LinkKind::Other));
+    }
     match kind(ctx, name.as_str()) {
         None => Err(OpError::failed(format!("{what}: {} does not exist", name.as_str()))),
         Some(k) if ok.contains(&k) => Ok(k),
@@ -57,16 +61,17 @@ fn ip(ctx: &Ctx, args: &[&str]) -> Result<(), OpError> {
     super::tap::TapEnv::run(&ctx.net.ip, args).map_err(OpError::failed)
 }
 
-/// `Err` text contains one of these = the state is already what was asked for.
-fn tolerate(r: Result<(), OpError>, ok_texts: &[&str]) -> Result<(), OpError> {
+/// `Err` text contains one of these = the state is already what was asked for. Only for the daemon: a root API in direct mode
+/// keeps the answer of the tool as it was.
+fn tolerate(ctx: &Ctx, r: Result<(), OpError>, ok_texts: &[&str]) -> Result<(), OpError> {
     match r {
-        Err(e) if ok_texts.iter().any(|t| e.msg.contains(t)) => Ok(()),
+        Err(e) if ctx.enforce && ok_texts.iter().any(|t| e.msg.contains(t)) => Ok(()),
         other => other,
     }
 }
 
 pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult {
-    if let Some(k) = kind(ctx, name.as_str()) {
+    if let Some(k) = kind(ctx, name.as_str()).filter(|_| ctx.enforce) {
         if k != LinkKind::Bridge {
             return Err(OpError::refused(format!(
                 "{} exists and is not a bridge",
@@ -75,6 +80,7 @@ pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult
         }
     }
     tolerate(
+        ctx,
         ip(
             ctx,
             &["link", "add", "name", name.as_str(), "type", "bridge"],
@@ -101,7 +107,7 @@ pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult
 }
 
 pub fn link_delete(ctx: &Ctx, name: &IfName) -> OpResult {
-    if kind(ctx, name.as_str()).is_none() {
+    if ctx.enforce && kind(ctx, name.as_str()).is_none() {
         return Ok(serde_json::Value::Null); // gone already
     }
     exact(
@@ -116,6 +122,7 @@ pub fn link_delete(ctx: &Ctx, name: &IfName) -> OpResult {
         ],
     )?;
     tolerate(
+        ctx,
         ip(ctx, &["link", "delete", name.as_str()]),
         &["Cannot find device"],
     )?;
@@ -149,7 +156,8 @@ pub fn link_set_state(ctx: &Ctx, name: &IfName, up: bool) -> OpResult {
 
 pub fn bridge_port_add(ctx: &Ctx, bridge: &IfName, port: &IfName) -> OpResult {
     exact(ctx, "add port", bridge, &[LinkKind::Bridge])?;
-    match kind(ctx, port.as_str()) {
+    match kind(ctx, port.as_str()).filter(|_| ctx.enforce) {
+        None if !ctx.enforce => {}
         None => {
             return Err(OpError::failed(format!(
                 "add port: {} does not exist",
@@ -177,18 +185,19 @@ pub fn bridge_port_add(ctx: &Ctx, bridge: &IfName, port: &IfName) -> OpResult {
 }
 
 pub fn bridge_port_remove(ctx: &Ctx, port: &IfName) -> OpResult {
-    if kind(ctx, port.as_str()).is_none() {
+    if ctx.enforce && kind(ctx, port.as_str()).is_none() {
         return Err(OpError::failed(format!(
             "remove port: {} does not exist",
             port.as_str()
         )));
     }
-    if !ctx
-        .net
-        .sys_class_net
-        .join(port.as_str())
-        .join("master")
-        .exists()
+    if ctx.enforce
+        && !ctx
+            .net
+            .sys_class_net
+            .join(port.as_str())
+            .join("master")
+            .exists()
     {
         return Err(OpError::refused(format!(
             "{} is not a bridge port",
@@ -218,13 +227,13 @@ pub fn bridge_vlan_filtering(ctx: &Ctx, bridge: &IfName, on: bool) -> OpResult {
 }
 
 pub fn vlan_create(ctx: &Ctx, parent: &IfName, id: u16, name: &IfName) -> OpResult {
-    if kind(ctx, parent.as_str()).is_none() {
+    if ctx.enforce && kind(ctx, parent.as_str()).is_none() {
         return Err(OpError::failed(format!(
             "vlan: parent {} does not exist",
             parent.as_str()
         )));
     }
-    if let Some(k) = kind(ctx, name.as_str()) {
+    if let Some(k) = kind(ctx, name.as_str()).filter(|_| ctx.enforce) {
         if k != LinkKind::Vlan {
             return Err(OpError::refused(format!(
                 "{} exists and is not a VLAN link",
@@ -234,6 +243,7 @@ pub fn vlan_create(ctx: &Ctx, parent: &IfName, id: u16, name: &IfName) -> OpResu
     }
     let id = id.to_string();
     tolerate(
+        ctx,
         ip(
             ctx,
             &[
@@ -442,6 +452,43 @@ pub fn port_vlans(
         args.push("self");
     }
     super::tap::TapEnv::run(&ctx.net.bridge, &args).map_err(OpError::failed)?;
+    Ok(serde_json::Value::Null)
+}
+
+/// A bond of the host network page. The daemon does not create bonds (a bond takes over physical NICs, which no bridge or tap
+/// operation touches): only a root API that runs the operations itself does, as it did before.
+pub fn bond_create(
+    ctx: &Ctx,
+    name: &IfName,
+    mode: crate::proto::BondMode,
+    miimon: u32,
+    hash: Option<crate::proto::HashPolicy>,
+) -> OpResult {
+    if ctx.enforce {
+        return Err(OpError::refused(
+            "bond creation is not available through the helper daemon",
+        ));
+    }
+    if !(1..=60000).contains(&miimon) {
+        return Err(OpError::refused("bond miimon is 1-60000 ms"));
+    }
+    let miimon = miimon.to_string();
+    let mut args = vec![
+        "link",
+        "add",
+        "name",
+        name.as_str(),
+        "type",
+        "bond",
+        "mode",
+        mode.as_str(),
+        "miimon",
+        &miimon,
+    ];
+    if let Some(h) = hash {
+        args.extend(["xmit_hash_policy", h.as_str()]);
+    }
+    ip(ctx, &args)?;
     Ok(serde_json::Value::Null)
 }
 
