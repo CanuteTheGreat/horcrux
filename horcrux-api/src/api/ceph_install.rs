@@ -1135,6 +1135,20 @@ async fn ceph_json(args: &[&str]) -> Result<serde_json::Value, String> {
     serde_json::from_str(&out).map_err(|e| e.to_string())
 }
 
+/// `ceph osd dump`: is the end of an upgrade still due? The `packages` step sets `noout`, and `finish` clears it and requires the new release on
+/// every OSD (`require_osd_release`, the codename in lower case).
+pub fn finish_pending(dump: &serde_json::Value, major: u64) -> bool {
+    let noout = dump["flags_set"]
+        .as_array()
+        .is_some_and(|f| f.iter().any(|x| x.as_str() == Some("noout")))
+        || dump["flags"]
+            .as_str()
+            .is_some_and(|f| f.split(',').any(|x| x == "noout"));
+    let required = dump["require_osd_release"].as_str().unwrap_or("");
+    let want = release_name(major).unwrap_or("").to_ascii_lowercase();
+    noout || (!want.is_empty() && !required.is_empty() && required != want)
+}
+
 async fn upgrade_status() -> Json<UpgradeStatus> {
     let cat = catalog(&sysroot(), pt::portage_arch());
     let (daemons, error) = if which("ceph").is_some() {
@@ -1154,13 +1168,29 @@ async fn upgrade_status() -> Json<UpgradeStatus> {
             .collect(),
         None => vec![],
     };
-    let target = cat
+    let mut target = cat
         .pinned
         .filter(|p| cat.installed_major.is_some_and(|im| *p > im))
         .or_else(|| targets.first().copied());
+    // the packages are installed (installed == pinned) but a daemon type still runs the old release: the upgrade is in progress, the target
+    // is the installed release, and the next step is that daemon type's restart (this used to answer `null` between `packages` and `finish`)
+    if let (None, Some(im), Some(d)) = (target, cat.installed_major, &daemons) {
+        if d.by_type.iter().any(|(_, l)| l.iter().any(|(m, _)| *m < im)) {
+            target = Some(im);
+        }
+    }
+    // every daemon runs the installed release: `finish` (require-osd-release, noout cleared) may still be due
+    let finish_due = match (target, cat.installed_major, &daemons) {
+        (None, Some(im), Some(_)) => ceph_json(&["osd", "dump"])
+            .await
+            .map(|v| finish_pending(&v, im))
+            .unwrap_or(false),
+        _ => false,
+    };
     let next_step = match (target, &daemons) {
         (Some(t), Some(d)) => Some(next_step(d, cat.installed_major, t).to_string()),
         (Some(_), None) => Some("packages".into()),
+        _ if finish_due => Some("finish".into()),
         _ => None,
     };
     Json(UpgradeStatus {
@@ -1625,6 +1655,19 @@ mod tests {
         let s = upgrade_script(21, &[], &[CEPH_ATOM.into()], "n1", 30);
         assert!(s.contains("osd require-osd-release 'umbrella'"));
         assert!(s.find("svc_restart_all osd").unwrap() < s.find("svc_restart_all mds").unwrap());
+    }
+
+    #[test]
+    fn the_end_of_an_upgrade_is_due_until_noout_is_cleared_and_the_release_required() {
+        let mid = serde_json::json!({"flags_set": ["noout", "sortbitwise"], "require_osd_release": "tentacle"});
+        assert!(finish_pending(&mid, 21));
+        let flags_only = serde_json::json!({"flags": "noout,sortbitwise", "require_osd_release": "umbrella"});
+        assert!(finish_pending(&flags_only, 21));
+        let old_release = serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "tentacle"});
+        assert!(finish_pending(&old_release, 21));
+        let done = serde_json::json!({"flags_set": ["sortbitwise"], "require_osd_release": "umbrella"});
+        assert!(!finish_pending(&done, 21));
+        assert!(!finish_pending(&serde_json::json!({}), 21));
     }
 
     #[test]

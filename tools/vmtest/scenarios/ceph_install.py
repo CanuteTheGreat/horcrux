@@ -529,6 +529,8 @@ def define(args):
             fin = hx(ns[0], "GET", "/ceph/upgrade")["body"]
             m.check("upgrade-status-says-finish", fin.get("next_step") == "finish", json.dumps(fin)[:300])
             upgrade(ns[0], ["finish"])
+            done = hx(ns[0], "GET", "/ceph/upgrade")["body"]
+            m.check("upgrade-status-done", done.get("next_step") is None and done.get("installed_major") == update_to, json.dumps(done)[:300])
             wait_health(1200, f"HEALTH_OK on Ceph {update_to}")
             vers = json.loads(ns[0].succeed("ceph versions -f json --connect-timeout 8"))
             m.check("every-daemon-on-new-release", len(vers.get("overall", {})) == 1 and all(f"ceph version {update_to}." in k for k in vers["overall"]), json.dumps(vers.get("overall"))[:300])
