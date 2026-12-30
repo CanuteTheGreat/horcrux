@@ -1077,11 +1077,17 @@ esac; done; exit $rc"#,
     if out.status.success() {
         Ok(())
     } else {
-        Err(String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .next()
-            .unwrap_or("the account cannot reach a path its VM needs")
-            .to_string())
+        // what the checker printed on stdout ("cannot read X"); when setpriv itself failed it printed
+        // nothing there, so say what it said on stderr instead of a guess about paths
+        let first = |b: &[u8]| {
+            String::from_utf8_lossy(b)
+                .lines()
+                .next()
+                .map(str::to_string)
+        };
+        Err(first(&out.stdout)
+            .or_else(|| first(&out.stderr).map(|e| format!("setpriv as the account failed: {e}")))
+            .unwrap_or_else(|| format!("setpriv as the account failed ({})", out.status)))
     }
 }
 
