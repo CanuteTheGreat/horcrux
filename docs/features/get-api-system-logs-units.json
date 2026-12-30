@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "GET /api/system/logs/units",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/nodes\" }",
+  "route": "GET /api/system/logs/units",
+  "web": {
+    "pages/system/logs.rs#get_log_units": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"1000\"",
+      "<option value=\"200\"",
+      "<option value=\"50\"",
+      "<option value=\"500\"",
+      "<option value=\"5000\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}

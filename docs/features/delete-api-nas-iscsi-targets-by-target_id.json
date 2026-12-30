@@ -1,15 +1,23 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-delete": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN (see iscsi-list)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete an iSCSI target"
+    }
+  },
   "feature": "DELETE /api/nas/iscsi/targets/:target_id",
-  "open": "P2",
   "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
   "route": "DELETE /api/nas/iscsi/targets/:target_id",
   "web": {
     "pages/nas/iscsi.rs#IscsiPage": [
-      "<option value=\"chap\"",
-      "<option value=\"mutual_chap\"",
-      "<option value=\"none\"",
-      "create_signal(false)",
       "create_signal(true)"
     ]
   }

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux nas iscsi-acl-delete": {
+      "args": {
+        "initiator": {
+          "defaults": [],
+          "required": true,
+          "text": "Initiator exactly as listed by iscsi-acls",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop allowing an initiator to connect to an iSCSI target"
+    }
+  },
+  "feature": "DELETE /api/nas/iscsi/targets/:target_id/acls/:initiator",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/iscsi/targets/:target_id/acls/:initiator",
+  "web": {}
+}

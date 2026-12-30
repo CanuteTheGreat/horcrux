@@ -1,5 +1,18 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-acls": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List the initiators allowed to connect to an iSCSI target"
+    }
+  },
   "feature": "GET /api/nas/iscsi/targets/:target_id/acls",
   "open": "P3",
   "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",

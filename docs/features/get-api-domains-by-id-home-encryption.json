@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux domain home-encryption": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show whether the home volume is encrypted, what is allowed on this host, and what losing the key means"
+    }
+  },
+  "feature": "GET /api/domains/:id/home-encryption",
+  "open": "P3",
+  "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
+  "route": "GET /api/domains/:id/home-encryption",
+  "web": {}
+}

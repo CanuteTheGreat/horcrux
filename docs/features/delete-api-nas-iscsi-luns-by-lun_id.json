@@ -1,8 +1,0 @@
-{
-  "commands": {},
-  "feature": "DELETE /api/nas/iscsi/luns/:lun_id",
-  "open": "P3",
-  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
-  "route": "DELETE /api/nas/iscsi/luns/:lun_id",
-  "web": {}
-}

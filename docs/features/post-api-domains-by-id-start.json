@@ -7,6 +7,12 @@
           "required": true,
           "text": null,
           "values": []
+        },
+        "passphrase-file": {
+          "defaults": [],
+          "required": false,
+          "text": "File with the home passphrase (a domain whose home volume is encrypted with a passphrase)",
+          "values": []
         }
       },
       "leaf": true,

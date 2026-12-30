@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux domain decrypt-home": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "passphrase-file": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Back to a plain home volume"
+    }
+  },
+  "feature": "POST /api/domains/:id/home-encryption/disable",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/domains/:id/home-encryption/disable",
+  "web": {}
+}

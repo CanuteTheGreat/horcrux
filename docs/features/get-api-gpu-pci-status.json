@@ -6,10 +6,6 @@
   "route": "GET /api/gpu/pci/status",
   "web": {
     "pages/nas/iscsi.rs#status": [
-      "<option value=\"chap\"",
-      "<option value=\"mutual_chap\"",
-      "<option value=\"none\"",
-      "create_signal(false)",
       "create_signal(true)"
     ],
     "pages/nas/pools.rs#status": [

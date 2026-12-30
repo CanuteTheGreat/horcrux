@@ -19,7 +19,7 @@ METHOD = r"get|put|post|delete|patch|head|options|any|trace"
 def drop_test_items(code):
     """Remove every #[cfg(test)] item (module, fn, impl): routes of a test are not product routes."""
     out, pos = [], 0
-    for m in re.finditer(r"#\[cfg\(test\)\]", code):
+    for m in re.finditer(r"#\[(?:cfg\(test\)|test|tokio::test[^\]]*)\]", code):
         if m.start() < pos:
             continue
         brace = code.find("{", m.end())
@@ -48,9 +48,30 @@ def drop_test_items(code):
     return "".join(out)
 
 
+def test_only_modules():
+    """Modules a parent declares as `#[cfg(test)] mod name;`: the whole file is test code."""
+    names = set()
+    for file in API.rglob("*.rs"):
+        names.update(
+            re.findall(
+                r"#\[cfg\(test\)\]\s*(?:pub(?:\([^)]*\))?\s+)?mod\s+(\w+)\s*;",
+                file.read_text(),
+            )
+        )
+    return names
+
+
+TEST_MODULES = None
+
+
 def is_test_file(file):
+    global TEST_MODULES
+    if TEST_MODULES is None:
+        TEST_MODULES = test_only_modules()
+    stem = file.parent.name if file.stem == "mod" else file.stem
     return (
-        "tests" in file.parts
+        stem in TEST_MODULES
+        or "tests" in file.parts
         or file.stem in ("tests", "test")
         or file.stem.endswith(("_tests", "_test"))
     )
@@ -301,6 +322,13 @@ def main():
     parser.add_argument("tree", type=Path)
     parser.add_argument("resolver")
     parser.add_argument("--write", action="store_true")
+    parser.add_argument(
+        "--open",
+        action="append",
+        default=[],
+        metavar="FEATURE=P1|P2|P3",
+        help="priority of a new gap after review (--write only)",
+    )
     args = parser.parse_args()
     registered = routes()
     result = subprocess.run(
@@ -322,6 +350,11 @@ def main():
             raise ValueError(f"duplicate or misnamed feature {file}")
         saved[key] = data
     today = datetime.date.today()
+    lines = []
+    for x in args.open:  # "@file" = one FEATURE=PRIORITY per line
+        lines += Path(x[1:]).read_text().splitlines() if x[0] == "@" else [x]
+    reviewed = dict(x.rsplit("=", 1) for x in lines if x.strip())
+    unreviewed = []
     if args.write:
         OUT.mkdir(parents=True, exist_ok=True)
         for file in OUT.glob("*.json"):  # a removed route or command leaves no stale file
@@ -335,12 +368,18 @@ def main():
             elif gap(record):
                 if "open" in old:
                     row["open"] = old["open"]
+                elif key in reviewed:
+                    row["open"] = reviewed[key]
                 else:
-                    raise ValueError(
-                        f"{key}: add a command and page or a dated exception"
-                    )
+                    unreviewed.append(key)
+                    continue
             (OUT / filename(key)).write_text(
                 json.dumps(row, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            )
+        if unreviewed:
+            sys.exit(
+                "new gaps need a command and page, or --open KEY=P1|P2|P3 after review:\n"
+                + "\n".join(unreviewed)
             )
         return
     errors = validate(current, saved, today)

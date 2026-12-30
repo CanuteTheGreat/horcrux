@@ -17,6 +17,7 @@
       "<option value=\"raidz3\"",
       "<option value=\"stripe\"",
       "create_signal(true)"
-    ]
+    ],
+    "ui2/pages/storage/common.rs#ShareNav": []
   }
 }

@@ -1,8 +1,24 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-create": {
+      "args": {
+        "name": {
+          "defaults": [],
+          "required": true,
+          "text": "Short name, e.g. backups",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Create an iSCSI target (the IQN is generated from the name)"
+    }
+  },
   "feature": "POST /api/nas/iscsi/targets",
-  "open": "P3",
   "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
   "route": "POST /api/nas/iscsi/targets",
-  "web": {}
+  "web": {
+    "pages/nas/iscsi.rs#IscsiPage": [
+      "create_signal(true)"
+    ]
+  }
 }

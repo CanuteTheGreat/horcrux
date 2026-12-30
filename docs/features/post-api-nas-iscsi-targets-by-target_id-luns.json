@@ -1,8 +1,36 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-lun-add": {
+      "args": {
+        "lun_id": {
+          "defaults": [],
+          "required": true,
+          "text": "LUN number, 1 or higher",
+          "values": []
+        },
+        "path": {
+          "defaults": [],
+          "required": true,
+          "text": "Existing file or block device that stores the LUN",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a LUN (a file or block device) to an iSCSI target"
+    }
+  },
   "feature": "POST /api/nas/iscsi/targets/:target_id/luns",
-  "open": "P3",
   "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
   "route": "POST /api/nas/iscsi/targets/:target_id/luns",
-  "web": {}
+  "web": {
+    "pages/nas/iscsi.rs#TargetCard": [
+      "create_signal(true)"
+    ]
+  }
 }

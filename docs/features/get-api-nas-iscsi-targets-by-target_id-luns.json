@@ -1,5 +1,18 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-luns": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List the LUNs of an iSCSI target"
+    }
+  },
   "feature": "GET /api/nas/iscsi/targets/:target_id/luns",
   "open": "P3",
   "privilege": "Privilege { privilege: SysAudit, path: \"/nas\" }",

@@ -11,10 +11,6 @@
   "route": "GET /api/nas/iscsi/targets",
   "web": {
     "pages/nas/iscsi.rs#IscsiPage": [
-      "<option value=\"chap\"",
-      "<option value=\"mutual_chap\"",
-      "<option value=\"none\"",
-      "create_signal(false)",
       "create_signal(true)"
     ]
   }

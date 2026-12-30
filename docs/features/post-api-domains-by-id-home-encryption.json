@@ -1,0 +1,41 @@
+{
+  "commands": {
+    "horcrux domain encrypt-home": {
+      "args": {
+        "i-understand-losing-the-key-loses-the-data": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Say that you have read what losing the key means (shown by `home-encryption`)",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "mode": {
+          "defaults": [],
+          "required": true,
+          "text": "`host-key` (a key file on the host, works with nobody present) or `passphrase` (asked at start, desktops only)",
+          "values": []
+        },
+        "passphrase-file": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Encrypt the home volume of a stopped domain (its data is copied, compared and only then switched)"
+    }
+  },
+  "feature": "POST /api/domains/:id/home-encryption",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/domains/:id/home-encryption",
+  "web": {}
+}

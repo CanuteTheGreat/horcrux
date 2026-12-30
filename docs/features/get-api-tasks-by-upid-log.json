@@ -6,6 +6,7 @@
   "route": "GET /api/tasks/:upid/log",
   "web": {
     "components/task_log.rs#log_from": [],
-    "ui2/pages/guests/tasks.rs#get_task_log": []
+    "ui2/pages/guests/tasks.rs#get_task_log": [],
+    "ui2/pages/storage/common.rs#TaskLog": []
   }
 }

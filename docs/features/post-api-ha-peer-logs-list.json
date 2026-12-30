@@ -1,0 +1,11 @@
+{
+  "commands": {},
+  "exception": {
+    "reason": "Node-to-node call that shows another node's journal inside the one system-logs page; no user types it, the user-facing command is the system logs command (open, P1)",
+    "review": "2027-03-30"
+  },
+  "feature": "POST /api/ha/peer/logs/list",
+  "privilege": "Privilege { privilege: SysModify, path: \"/cluster\" }",
+  "route": "POST /api/ha/peer/logs/list",
+  "web": {}
+}

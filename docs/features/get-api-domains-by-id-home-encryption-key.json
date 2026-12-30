@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/domains/:id/home-encryption/key",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "GET /api/domains/:id/home-encryption/key",
+  "web": {}
+}

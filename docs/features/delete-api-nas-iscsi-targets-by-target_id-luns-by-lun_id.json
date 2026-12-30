@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux nas iscsi-lun-delete": {
+      "args": {
+        "lun_id": {
+          "defaults": [],
+          "required": true,
+          "text": "LUN number",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Remove a LUN from an iSCSI target (the backing file is kept)"
+    }
+  },
+  "feature": "DELETE /api/nas/iscsi/targets/:target_id/luns/:lun_id",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
+  "route": "DELETE /api/nas/iscsi/targets/:target_id/luns/:lun_id",
+  "web": {}
+}

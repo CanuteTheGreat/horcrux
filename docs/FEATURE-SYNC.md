@@ -52,3 +52,7 @@ entry and typed form values. Escape each shell argument, omit secrets and
 authentication tokens, and show an explicit placeholder for password files.
 Start with the six import sources and test the copied command against the
 recording server before rolling the control out to every page.
+
+## Reviewing a new entry
+
+`ci/feature-sync.py --write` stops on a new route or command that has no partner on the other side. After looking at the code, give each one a priority with `--open "ROUTE=P1|P2|P3"` (or `--open @file`, one per line), or add a dated `exception` with a reason a user would accept (for example a node-to-node call). Routes and commands inside test code (`#[cfg(test)]`, `#[test]`, `tests/`) are not read by the scan.

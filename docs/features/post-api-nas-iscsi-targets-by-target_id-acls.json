@@ -1,8 +1,30 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux nas iscsi-acl-add": {
+      "args": {
+        "initiator": {
+          "defaults": [],
+          "required": true,
+          "text": "Initiator IQN, address or ALL",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": true,
+          "text": "Target IQN",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Allow an initiator (IQN, address, or ALL) to connect to an iSCSI target"
+    }
+  },
   "feature": "POST /api/nas/iscsi/targets/:target_id/acls",
-  "open": "P3",
   "privilege": "Privilege { privilege: SysModify, path: \"/nas\" }",
   "route": "POST /api/nas/iscsi/targets/:target_id/acls",
-  "web": {}
+  "web": {
+    "pages/nas/iscsi.rs#TargetCard": [
+      "create_signal(true)"
+    ]
+  }
 }

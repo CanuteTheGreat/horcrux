@@ -1,0 +1,20 @@
+{
+  "commands": {},
+  "feature": "PUT /api/system/logs/settings",
+  "open": "P3",
+  "privilege": "Privilege { privilege: SysModify, path: \"/nodes\" }",
+  "route": "PUT /api/system/logs/settings",
+  "web": {
+    "pages/system/logs.rs#put_log_settings": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "<option value=\"1000\"",
+      "<option value=\"200\"",
+      "<option value=\"50\"",
+      "<option value=\"500\"",
+      "<option value=\"5000\"",
+      "create_signal(false)",
+      "create_signal(false)"
+    ]
+  }
+}
