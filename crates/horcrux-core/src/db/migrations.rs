@@ -303,10 +303,24 @@ async fn run_migration(runner: &Runner<'_>, name: &str, sql: &'static str) -> Re
     // One transaction: a crash between the statements of a migration (or
     // before it is recorded) must not leave half of it behind, because the
     // next start would run it again and fail on "duplicate column".
+    //
+    // BEGIN IMMEDIATE takes the write lock first (waiting for the busy timeout), and the check is
+    // made again under it: two processes that open a fresh database together (the API and the
+    // update-policy command) both saw "not applied" above, and the second one used to run the
+    // migration a second time after the first had committed ("table vms already exists").
     let mut tx = pool
-        .begin()
+        .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| horcrux_common::Error::System(format!("Migration {} failed: {}", name, e)))?;
+    let again = sqlx::query("SELECT COUNT(*) as count FROM migrations WHERE name = ?")
+        .bind(name)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| horcrux_common::Error::System(format!("Migration check failed: {}", e)))?;
+    if again.get::<i64, _>("count") > 0 {
+        tracing::debug!("Migration {} applied by another process meanwhile", name);
+        return Ok(());
+    }
     sqlx::query(sql)
         .execute(&mut *tx)
         .await

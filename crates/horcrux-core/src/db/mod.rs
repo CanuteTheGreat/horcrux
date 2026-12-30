@@ -1003,4 +1003,31 @@ pub mod stacks {
             .map_err(|e| horcrux_common::Error::System(format!("Failed to delete stack: {}", e)))?;
         Ok(())
     }
+
+    /// Two processes opening one fresh database together (the API and the update-policy command at
+    /// a first start): both must finish, and every migration is recorded exactly once.
+    #[tokio::test]
+    async fn two_openers_of_a_fresh_database_both_succeed() {
+        let dir = tempfile::tempdir().unwrap();
+        for round in 0..5 {
+            let url = format!(
+                "sqlite:{}?mode=rwc",
+                dir.path().join(format!("h{round}.db")).display()
+            );
+            let a = Database::new(&url).await.unwrap();
+            let b = Database::new(&url).await.unwrap();
+            let (ra, rb) = tokio::join!(a.migrate(), b.migrate());
+            ra.unwrap_or_else(|e| panic!("first opener: {e}"));
+            rb.unwrap_or_else(|e| panic!("second opener: {e}"));
+            let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM migrations")
+                .fetch_one(a.pool())
+                .await
+                .unwrap();
+            let distinct: i64 = sqlx::query_scalar("SELECT COUNT(DISTINCT name) FROM migrations")
+                .fetch_one(a.pool())
+                .await
+                .unwrap();
+            assert_eq!(n, distinct);
+        }
+    }
 }
