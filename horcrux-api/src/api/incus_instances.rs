@@ -150,7 +150,11 @@ async fn adopt(
     };
     // The daemon is reached by its socket (HORCRUX_INCUS_SOCKET, INCUS_SOCKET, the default path), so what
     // matters is that it answers, not that an `incus` command is on PATH.
-    if crate::console::lxd::Client::quick(b).instances().await.is_err() {
+    if crate::console::lxd::Client::quick(b)
+        .instances()
+        .await
+        .is_err()
+    {
         let (name, package) = if b == Backend::Incus {
             ("Incus", "app-containers/incus")
         } else {
