@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Write the three Portage files the Ceph install writes (horcrux-api/src/api/ceph_install.rs) into a directory, for tests that plan the install.
+"""Write the three Portage files the Ceph install writes (crates/horcrux-api-handlers/src/handlers/ceph_install.rs) into a directory, for tests that plan the install.
    ceph-pins.py OUTDIR [RELEASE=21]  ->  OUTDIR/use  OUTDIR/mask  OUTDIR/kw   (same text as use_pin() and pins(), amd64)
 Read from the Rust source on purpose: the plan checked is the plan the product runs."""
 import re
 import sys
 from pathlib import Path
 
-SRC = Path(__file__).resolve().parents[1] / "horcrux-api/src/api/ceph_install.rs"
+SRC = Path(__file__).resolve().parents[1] / "crates/horcrux-api-handlers/src/handlers/ceph_install.rs"
 
 
 def main(out, rel):

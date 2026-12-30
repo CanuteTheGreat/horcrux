@@ -455,6 +455,11 @@ fn read_sources() -> Vec<(String, String)> {
     let src = Path::new(&root).join("src");
     let mut paths = Vec::new();
     rust_files(&src, &mut paths);
+    // the handler modules compiled in their own crate (crates/horcrux-api-handlers, 2026-12-30)
+    rust_files(
+        &Path::new(&root).join("../crates/horcrux-api-handlers/src"),
+        &mut paths,
+    );
     paths
         .into_iter()
         .map(|p| {

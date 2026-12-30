@@ -69,7 +69,7 @@ config (`docs/design/declarative-config.md`):
 ## Tests
 
 - Unit: argument building for `journalctl`, wildcard matching, syslog / journal parsing, boot detection
-  (`horcrux-api/src/api/system_admin/logs/`), fixtures in `horcrux-api/tests/fixtures/system-logs/`.
+  (`crates/horcrux-api-handlers/src/handlers/system_admin/logs/`), fixtures in `horcrux-api/tests/fixtures/system-logs/`.
 - Real OpenRC host: `horcrux-api/tests/system_admin_e2e.py` (syslog file, every filter).
 - Browser: `horcrux-ui/e2e/system_log_e2e.sh` (real rsyslogd and `logger`; priority colours, wildcard, boot separator, Live).
 - Real ISOs: `tools/vmtest/scenarios/system_log_viewer.py` (systemd image: journald; OpenRC image: sysklogd).

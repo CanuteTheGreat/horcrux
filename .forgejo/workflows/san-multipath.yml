@@ -19,7 +19,7 @@ on:
       - 'crates/horcrux-storage/src/san/**'
       - 'crates/horcrux-storage/src/storage/lvm.rs'
       - 'crates/horcrux-storage/src/storage/lvm_chain.rs'
-      - 'horcrux-api/src/api/storage_volumes.rs'
+      - 'crates/horcrux-api-handlers/src/handlers/storage_volumes.rs'
       - 'horcrux-api/src/api/san.rs'
       - 'horcrux-api/tests/san_*.sh'
       - 'horcrux-api/tests/hx_node.py'

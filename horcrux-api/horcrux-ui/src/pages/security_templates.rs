@@ -1,6 +1,6 @@
 //! Pentest VM templates: Kali, Parrot Security and Pentoo as first-class
 //! templates (download + verify the image once, then create VMs from it).
-//! API: horcrux-api/src/api/security/pentest.rs; design
+//! API: crates/horcrux-api-handlers/src/handlers/security/pentest.rs; design
 //! docs/design/security-suite.md phase 2.
 use crate::api::*;
 use horcrux_common::pentest::{CatalogueEntry, CatalogueInfo, CreateOptions};

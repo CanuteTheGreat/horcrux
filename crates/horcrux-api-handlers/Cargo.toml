@@ -1,0 +1,143 @@
+[package]
+name = "horcrux-api-handlers"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+description = "HTTP handler modules split out of horcrux-api (one crate compiled on its own keeps the peak memory of rustc per crate down: ci/rustc-peak.py budget)"
+
+[lib]
+name = "horcrux_api_handlers"
+path = "src/lib.rs"
+
+[dependencies]
+horcrux-common = { path = "../../horcrux-common" }
+horcrux-backup = { path = "../horcrux-backup", optional = true }
+horcrux-container = { path = "../horcrux-container" }
+horcrux-convert = { path = "../horcrux-convert", features = ["live"] }
+horcrux-policy = { path = "../horcrux-policy" }
+horcrux-guest-proto = { path = "../horcrux-guest-proto" }
+libc = "0.2"
+horcrux-vm = { path = "../horcrux-vm" }
+horcrux-cluster = { path = "../horcrux-cluster" }
+horcrux-auth = { path = "../horcrux-auth" }
+horcrux-storage = { path = "../horcrux-storage" }
+horcrux-monitoring = { path = "../horcrux-monitoring" }
+horcrux-sdn = { path = "../horcrux-sdn" }
+horcrux-helper = { path = "../horcrux-helper" }
+horcrux-k8s = { path = "../horcrux-k8s", optional = true }
+horcrux-core = { path = "../horcrux-core" }
+horcrux-config-merge = { path = "../horcrux-config-merge" }
+
+# Web framework
+axum = { workspace = true }
+tower = { workspace = true }
+futures = { workspace = true }
+
+# Async runtime
+tokio = { workspace = true }
+
+# Serialization
+serde = { workspace = true }
+serde_json = { workspace = true }
+serde_yaml = { workspace = true }
+toml = { workspace = true }
+
+# Error handling
+thiserror = { workspace = true }
+
+# Logging
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tracing-appender = { workspace = true }
+
+# Compression (audit log rotation)
+flate2 = { workspace = true }
+
+# Process management
+nix = { workspace = true }
+
+# Authentication
+uuid = { workspace = true }
+chrono = { workspace = true }
+jsonwebtoken = { workspace = true }
+argon2 = { workspace = true }
+
+# Monitoring
+hostname = { workspace = true }
+num_cpus = { workspace = true }
+
+# Virtualization - libvirt bindings
+virt = { workspace = true, optional = true }
+
+# HTTP client (using rustls to avoid OpenSSL dependency)
+reqwest = { workspace = true }
+base64 = { workspace = true }
+urlencoding = { workspace = true }
+async-trait = { workspace = true }
+rand = { workspace = true }
+tempfile = { workspace = true }
+
+# Email notifications
+lettre = { workspace = true }
+
+# Validation
+regex = { workspace = true }
+url = { workspace = true }
+
+# Database
+sqlx = { workspace = true }
+
+# Security - constant-time comparison
+subtle = { workspace = true }
+
+# Encryption
+aes-gcm = { workspace = true }
+hex = { workspace = true }
+ring = { workspace = true }
+sha2 = { workspace = true }
+hmac = { workspace = true }
+pwhash = { workspace = true }
+
+# TLS listener (HTTPS by default), certificates, ACME
+rustls = { workspace = true }
+tokio-rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rcgen = { workspace = true }
+x509-parser = { workspace = true }
+instant-acme = { workspace = true }
+
+# Authentication realms and second factors
+ldap3 = { workspace = true }
+sha1 = { workspace = true }
+p256 = { workspace = true }
+rsa = { workspace = true }
+ciborium = { workspace = true }
+
+# Docker API client
+bollard = { workspace = true }
+
+# LXD/Incus consoles (USE=lxd / USE=incus): instance console and exec
+# websockets over the daemon's Unix socket. (The SPICE relay's RSA-OAEP
+# ticket uses the rsa/sha1 crates the auth code already depends on.)
+tokio-tungstenite = { workspace = true, optional = true }
+
+# Kubernetes client
+kube = { workspace = true, optional = true }
+k8s-openapi = { workspace = true, optional = true }
+http = { workspace = true, optional = true }
+
+[features]
+# Same feature names as horcrux-api, which forwards each of its own to this crate.
+qemu = ["virt", "horcrux-core/qemu", "horcrux-monitoring/qemu", "horcrux-vm/qemu"]
+lxd = ["dep:tokio-tungstenite", "horcrux-core/lxd", "horcrux-vm/lxd", "horcrux-container/lxd"]
+incus = ["dep:tokio-tungstenite", "horcrux-core/incus", "horcrux-vm/incus", "horcrux-container/incus"]
+lxc = ["horcrux-core/lxc", "horcrux-container/lxc", "horcrux-backup/lxc"]
+docker = ["horcrux-core/docker", "horcrux-container/docker"]
+podman = ["horcrux-core/podman", "horcrux-container/podman"]
+cluster = ["horcrux-core/cluster", "horcrux-cluster/cluster"]
+backup = ["horcrux-core/backup", "dep:horcrux-backup", "horcrux-backup/backup"]
+pam = ["horcrux-core/pam", "horcrux-auth/pam"]
+kubernetes = ["kube", "k8s-openapi", "http", "horcrux-core/kubernetes", "dep:horcrux-k8s", "horcrux-k8s/kubernetes"]

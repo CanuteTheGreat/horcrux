@@ -829,8 +829,9 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Unit tests (all features)"
           # The lib test build is the largest rustc of the job (~4 GiB anon); build it alone first, then run.
-          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api --lib --bins --no-run
-          cargo test --all-features -p horcrux-api --lib --bins
+          # horcrux-api-handlers (handler modules split out of horcrux-api, 2026-12-30) is tested in the same calls: one log, same test-names check.
+          CARGO_BUILD_JOBS=1 cargo test --all-features -p horcrux-api -p horcrux-api-handlers --lib --bins --no-run
+          cargo test --all-features -p horcrux-api -p horcrux-api-handlers --lib --bins
       - name: Run tests (no default features)
         # Unit tests of the minimal build. The integration/contract tests
         # need the server, which is the --all-features build started above;
@@ -838,7 +839,7 @@ jobs:
         # against the same server only collided with their own leftovers).
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run tests (no default features)"
-          cargo test --no-default-features -p horcrux-api --lib --bins
+          cargo test --no-default-features -p horcrux-api -p horcrux-api-handlers --lib --bins
 
       - name: Doc tests (horcrux-api)
         run: |

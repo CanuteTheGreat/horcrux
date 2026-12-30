@@ -17,7 +17,8 @@ metadata, ~0.7 GB), "anon" is the anonymous memory of the compile's process tree
 kernel's OOM killer counts: run 67031 died with anon-rss 5.85 GB). The warning uses the larger of the two anon figures; rss is reported
 for comparison with older measurements. The limit is the cgroup's (v2 memory.max, v1 memory.limit_in_bytes) or $RW_PEAK_LIMIT_BYTES
 (the job cgroup is then not sampled); no limit = no warning. A compile the kernel killed is reported the same way, with exit 137.
-The line is also appended to $RW_PEAK_LOG (default /tmp/rw-rustc-peak.log). Never changes the exit status of the command.
+Above RW_PEAK_FAIL_GB (6.0 GB) of the rustc tree the check `rustc-peak-budget` FAILS the job (exit 1) after the compile.
+The line is also appended to $RW_PEAK_LOG (default /tmp/rw-rustc-peak.log). Never changes the exit status of the command, except for that budget failure.
 """
 import os, resource, subprocess, sys, threading, time
 
@@ -128,6 +129,19 @@ def main(argv):
     if lim and anon > lim - HEADROOM:
         print("::warning title=rustc memory::%s. Within 0.5 GiB of the job's memory limit: the next growth of the crate kills this job at random. "
               "Cut the crate (ci/mem-budget.json, ci/rustc-big-lock.sh) before it does." % msg, file=sys.stderr)
+    # the budget check "rustc-peak-budget" (2026-12-30): a compile of a big crate that needed more than RW_PEAK_FAIL_GB (default 6.0 GB = 5.59 GiB) of
+    # anonymous memory fails the job that built it, so the branch that grows the crate is the red one and not a random later job at the kernel's limit
+    # (Build-1 of main run 69561: the release build of horcrux-api needed 6.5 GiB and was killed in a 7 GiB container). The rustc process tree only,
+    # not the job cgroup (other crates compile next to it). RW_PEAK_FAIL_GB=0 turns it off.
+    try:
+        budget = float(os.environ.get("RW_PEAK_FAIL_GB", "6.0")) * 1e9
+    except ValueError:
+        budget = 6.0e9
+    if rc == 0 and budget > 0 and peaks["tree"] > budget:
+        print("::error title=rustc-peak-budget::rustc-peak-budget: %s (%s) needed %.2f GB of memory to compile (rustc process tree), budget %.1f GB. "
+              "Do not raise the job memory: split the crate or move the heavy code out (see ci/rustc-peak.py, ci/mem-budget.json)." % (
+                  name, kind, peaks["tree"] / 1e9, budget / 1e9), file=sys.stderr)
+        return 1
     return 128 - rc if rc < 0 else rc
 
 

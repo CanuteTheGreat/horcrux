@@ -1,7 +1,7 @@
 //! Security events: one dashboard over the API access log, the audit log,
 //! failed logins and lockouts, baseline drift and scan results, with
 //! click-through filters, the temporary blocks, and the alert rules'
-//! results. API: horcrux-api/src/api/security/activity.rs; settings live on
+//! results. API: crates/horcrux-api-handlers/src/handlers/security/activity.rs; settings live on
 //! Security > Settings.
 use super::security::{ask, when, NavLink, SecurityTabs};
 use crate::api::*;

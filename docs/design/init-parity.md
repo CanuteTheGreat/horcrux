@@ -22,7 +22,7 @@ Before this change Horcrux was OpenRC-only in practice. This is the audit, what 
 | docs | OpenRC-centric | thin | phase 4: install docs per init |
 
 ## Phase 1
-- `horcrux-api/src/init.rs`: `InitBackend` trait (start/stop/restart/enable/disable/state/is_enabled/exists), `OpenRcBackend`, `SystemdBackend`, runtime `detect()` (systemd iff `/run/systemd/system` is a directory and `systemctl` exists, else OpenRC). Commands go through a `CommandRunner`, so both backends are unit-tested with a recording fake.
+- `crates/horcrux-api-handlers/src/init.rs`: `InitBackend` trait (start/stop/restart/enable/disable/state/is_enabled/exists), `OpenRcBackend`, `SystemdBackend`, runtime `detect()` (systemd iff `/run/systemd/system` is a directory and `systemctl` exists, else OpenRC). Commands go through a `CommandRunner`, so both backends are unit-tested with a recording fake.
 - A systemd unit beside every OpenRC script shipped by Horcrux's ebuilds, same behaviour (same `/etc/conf.d` env file where the script has one); shared script where the initd held real logic (touchbar).
 - Binhost: amd64/systemd tier 35 timed out three runs because `evolution` (-> webkit-gtk, hours) sat in it, starving tiers 36-41 and 90 (neovim, pahole, linux-firmware, gentoo-xcursors, nodejs never reached). Evolution moved to heavy tier `91-heavy-gnome-mail`; the heavy-only continuation chains while a run finishes a heavy tier. No new tier: the four lanes already exist. samba/avahi/bind per-lane coverage is documented in gentoo-binhost `docs/OPERATIONS.md` (official-binhost binaries count as covered; bind is never built in any lane).
 

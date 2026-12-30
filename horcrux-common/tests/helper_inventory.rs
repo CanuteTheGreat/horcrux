@@ -208,12 +208,12 @@ const SERVICE: &[&str] = &[
 /// Programs started with a name that is not a string literal (`Command::new(bin)`): file -> what they run and the rule.
 /// A new file with such a spawn must be added here with a reason.
 const DYNAMIC: &[(&str, &str)] = &[
-    ("horcrux-api/src/api/security/mod.rs", "GUARDED: grype/trivy via run_scanner (helper_guard::admit Scanner, cgroup limit, one at a time); scanner version query is QUERY"),
-    ("horcrux-api/src/api/security/vmscan.rs", "STORAGE: lsblk, modprobe nbd, qemu-nbd and umount around a read-only mount of a stopped VM disk; the scanner itself runs through run_scanner"),
-    ("horcrux-api/src/api/security/pentest.rs", "GUARDED: 7z/xz unpack through helper_guard::limit_only(Archive); gpg is QUERY"),
-    ("horcrux-api/src/api/security/ids_api.rs", "GUARDED: detection tools through run_low (helper_guard::admit Probe)"),
-    ("horcrux-api/src/api/security/runtime.rs", "GUARDED: falco in its own cgroup (memory.max, no swap); version query is QUERY"),
-    ("horcrux-api/src/api/security/activity.rs", "QUERY"),
+    ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "GUARDED: grype/trivy via run_scanner (helper_guard::admit Scanner, cgroup limit, one at a time); scanner version query is QUERY"),
+    ("crates/horcrux-api-handlers/src/handlers/security/vmscan.rs", "STORAGE: lsblk, modprobe nbd, qemu-nbd and umount around a read-only mount of a stopped VM disk; the scanner itself runs through run_scanner"),
+    ("crates/horcrux-api-handlers/src/handlers/security/pentest.rs", "GUARDED: 7z/xz unpack through helper_guard::limit_only(Archive); gpg is QUERY"),
+    ("crates/horcrux-api-handlers/src/handlers/security/ids_api.rs", "GUARDED: detection tools through run_low (helper_guard::admit Probe)"),
+    ("crates/horcrux-api-handlers/src/handlers/security/runtime.rs", "GUARDED: falco in its own cgroup (memory.max, no swap); version query is QUERY"),
+    ("crates/horcrux-api-handlers/src/handlers/security/activity.rs", "QUERY"),
     ("crates/horcrux-backup/src/backup/archive.rs", "GUARDED: tar, compressors, qemu-img through command() (helper_guard::limit_only Archive)"),
     ("crates/horcrux-auth/src/auth/sysgroups.rs", "QUERY: group tools"),
     ("crates/horcrux-container/src/container/lxc.rs", "RUNTIME and STORAGE: lxc tools, e2fsck/resize2fs/cp/tar of a rootfs"),
@@ -254,35 +254,35 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-helper/src/ops/backup.rs", "GUARDED: tar and the compressors (gzip, xz, zstd) piped by the helper, qemu-img convert; fixed layouts built from typed fields, written as `.partial` and renamed; same programs the archive code runs through helper_guard::limit_only(Archive) on the switch-off path"),
     ("crates/horcrux-helper/src/ops/ceph.rs", "STORAGE: rbd and ceph only (names after `--`), typed arguments; `rbd export | rbd import` is piped by the helper in fixed buffers, no shell"),
     ("crates/horcrux-isolate/src/lib.rs", "RUNTIME and QUERY: builds the launcher command of a sandboxed QEMU (the guest's configured memory applies); setpriv is run to check the account's access, short-lived"),
-    ("horcrux-api/src/api/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
+    ("crates/horcrux-api-handlers/src/handlers/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
     ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),
     ("horcrux-api/src/api/libvirt_import.rs", "STORAGE: qemu-img on the imported disks"),
     ("horcrux-api/src/api/node_disks.rs", "QUERY: smartctl"),
     ("horcrux-api/src/api/node_shell.rs", "SERVICE: the operator's own shell session"),
     ("horcrux-api/src/api/proxmox_import/adopt.rs", "STORAGE"),
-    ("horcrux-api/src/api/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
-    ("horcrux-api/src/api/system_admin/update_policy.rs", "QUERY"),
-    ("horcrux-api/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
+    ("crates/horcrux-api-handlers/src/handlers/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
+    ("crates/horcrux-api-handlers/src/handlers/system_admin/update_policy.rs", "QUERY"),
+    ("crates/horcrux-api-handlers/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
 ];
 
 /// Files that must keep their memory guard: (file, text that proves it).
 const NEEDLES: &[(&str, &str)] = &[
-    ("horcrux-api/src/api/security/mod.rs", "helper_guard::admit"),
-    ("horcrux-api/src/api/security/mod.rs", "ScanStatus::Skipped"),
+    ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "helper_guard::admit"),
+    ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "ScanStatus::Skipped"),
     (
-        "horcrux-api/src/api/security/ids_api.rs",
+        "crates/horcrux-api-handlers/src/handlers/security/ids_api.rs",
         "helper_guard::admit",
     ),
     (
-        "horcrux-api/src/api/security/pentest.rs",
+        "crates/horcrux-api-handlers/src/handlers/security/pentest.rs",
         "helper_guard::limit_only",
     ),
-    ("horcrux-api/src/api/security/runtime.rs", "memory.max"),
+    ("crates/horcrux-api-handlers/src/handlers/security/runtime.rs", "memory.max"),
     (
         "crates/horcrux-backup/src/backup/archive.rs",
         "helper_guard::limit_only",
     ),
-    ("horcrux-api/src/api/node_memory.rs", "limit_own_cgroup"),
+    ("crates/horcrux-api-handlers/src/handlers/node_memory.rs", "limit_own_cgroup"),
 ];
 
 fn root() -> PathBuf {
@@ -425,7 +425,7 @@ fn guarded_sites_keep_their_guard() {
 #[test]
 fn the_scanner_never_runs_unlimited() {
     // The scanner is started in exactly one place; that place must apply the grant to the command and honour the refusal.
-    let t = non_test(&root().join("horcrux-api/src/api/security/mod.rs"));
+    let t = non_test(&root().join("crates/horcrux-api-handlers/src/handlers/security/mod.rs"));
     assert!(t.contains("grant.apply(cmd.as_std_mut())"));
     assert!(t.contains("not scanned: {why}"));
     assert!(t.contains("acquire(1)"), "one scan at a time");

@@ -91,7 +91,7 @@ Migration of an existing install's `/var/lib/horcrux/vms` into its own dataset i
 ### CLI, API, UI
 - CLI: `horcrux-be list [--json] | snapshot [name] | rollback [BE@snap] | activate | create --from | pin | unpin | check |
   destroy | destroy-snapshot | prune | dedupe | sync | grubcfg`.
-- API (`horcrux-api/src/api/system_admin/boot_environments.rs`, RBAC: GET = SysAudit, others SysModify, via `/api/system/*`):
+- API (`crates/horcrux-api-handlers/src/handlers/system_admin/boot_environments.rs`, RBAC: GET = SysAudit, others SysModify, via `/api/system/*`):
   `GET /api/system/boot-environments`, `POST .../snapshot`, `POST .../rollback`, `POST .../pin`, `POST .../:name/activate`,
   `DELETE .../:name`, `DELETE .../snapshots/:be/:snap`. A node without horcrux-be or ZFS root answers a structured 424
   (`boot-environments-tool-missing`, `no-zfs-boot-environments`). Names are validated like the CLI; arguments never go through a shell.
@@ -99,7 +99,7 @@ Migration of an existing install's `/var/lib/horcrux/vms` into its own dataset i
   the data-safety list. Nothing reboots; the page says so.
 
 ## OpenRC and systemd parity (owner rule)
-Coordinated with `docs/design/init-parity.md` (init abstraction in `horcrux-api/src/init.rs`; not duplicated here).
+Coordinated with `docs/design/init-parity.md` (init abstraction in `crates/horcrux-api-handlers/src/init.rs`; not duplicated here).
 Nothing in boot environments touches the init system: Portage's bashrc, ZFS, GRUB and `horcrux-be` (Python) are init-neutral,
 the API module shells out to `horcrux-be` only, and the QEMU test asserts behavior, not services. The one init-specific piece
 is the installer's `zfsroot.configure()` enabling `zfs-import`/`zfs-mount`/`zfs-zed` with `rc-update`: the systemd installer

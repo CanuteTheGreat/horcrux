@@ -33,6 +33,7 @@ horcrux-sdn = { path = "../crates/horcrux-sdn" }
 horcrux-helper = { path = "../crates/horcrux-helper" }
 horcrux-k8s = { path = "../crates/horcrux-k8s", optional = true }
 horcrux-core = { path = "../crates/horcrux-core" }
+horcrux-api-handlers = { path = "../crates/horcrux-api-handlers" }
 horcrux-config-merge = { path = "../crates/horcrux-config-merge" }
 horcrux-nas = { path = "../crates/horcrux-nas", optional = true }
 
@@ -142,29 +143,29 @@ http = { workspace = true, optional = true }
 default = ["qemu", "lxc", "incus", "lxd", "podman", "docker", "backup", "cluster", "pam", "san"]
 
 # Virtualization backends
-qemu = ["virt", "horcrux-core/qemu", "horcrux-monitoring/qemu", "horcrux-vm/qemu"]  # QEMU/KVM support with libvirt
+qemu = ["horcrux-api-handlers/qemu", "virt", "horcrux-core/qemu", "horcrux-monitoring/qemu", "horcrux-vm/qemu"]  # QEMU/KVM support with libvirt
 # LXD/Incus support (VMs and containers, incl. their in-browser consoles)
-lxd = ["dep:tokio-tungstenite", "horcrux-core/lxd", "horcrux-vm/lxd", "horcrux-container/lxd"]
-incus = ["dep:tokio-tungstenite", "horcrux-core/incus", "horcrux-vm/incus", "horcrux-container/incus"]
+lxd = ["horcrux-api-handlers/lxd", "dep:tokio-tungstenite", "horcrux-core/lxd", "horcrux-vm/lxd", "horcrux-container/lxd"]
+incus = ["horcrux-api-handlers/incus", "dep:tokio-tungstenite", "horcrux-core/incus", "horcrux-vm/incus", "horcrux-container/incus"]
 
 # Container runtimes
-lxc = ["horcrux-core/lxc", "horcrux-container/lxc", "horcrux-backup/lxc"]         # LXC containers
-docker = ["horcrux-core/docker", "horcrux-container/docker"]      # Docker containers
-podman = ["horcrux-core/podman", "horcrux-container/podman"]      # Podman containers
+lxc = ["horcrux-api-handlers/lxc", "horcrux-core/lxc", "horcrux-container/lxc", "horcrux-backup/lxc"]         # LXC containers
+docker = ["horcrux-api-handlers/docker", "horcrux-core/docker", "horcrux-container/docker"]      # Docker containers
+podman = ["horcrux-api-handlers/podman", "horcrux-core/podman", "horcrux-container/podman"]      # Podman containers
 
 # Additional features
-cluster = ["horcrux-core/cluster", "horcrux-cluster/cluster"]     # Clustering/HA support
-backup = ["horcrux-core/backup", "dep:horcrux-backup", "horcrux-backup/backup"]      # Backup and restore
+cluster = ["horcrux-api-handlers/cluster", "horcrux-core/cluster", "horcrux-cluster/cluster"]     # Clustering/HA support
+backup = ["horcrux-api-handlers/backup", "horcrux-core/backup", "dep:horcrux-backup", "horcrux-backup/backup"]      # Backup and restore
 
 # SAN block storage: iSCSI on every path, dm-multipath, shared LVM
 # (lvmlockd + sanlock) on the LUNs, cluster-wide config (/api/san/*).
 san = ["horcrux-core/san"]
 
 # Linux-PAM realm (host accounts). Links libpam.
-pam = ["horcrux-core/pam", "horcrux-auth/pam"]
+pam = ["horcrux-api-handlers/pam", "horcrux-core/pam", "horcrux-auth/pam"]
 
 # Kubernetes orchestration
-kubernetes = ["kube", "k8s-openapi", "http", "horcrux-core/kubernetes", "dep:horcrux-k8s", "horcrux-k8s/kubernetes"]
+kubernetes = ["horcrux-api-handlers/kubernetes", "kube", "k8s-openapi", "http", "horcrux-core/kubernetes", "dep:horcrux-k8s", "horcrux-k8s/kubernetes"]
 
 # === NAS Features ===
 # Core NAS functionality

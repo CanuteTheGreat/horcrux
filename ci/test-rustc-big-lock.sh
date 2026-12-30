@@ -65,4 +65,12 @@ echo "$out" | grep -q '::warning' && { echo "FAIL: warning with 3.7 GiB free: $o
 rm -f "$t/seen"; rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 3 >/dev/null 2>&1 || rc=$?
 [ "$rc" = 3 ] || { echo "FAIL: exit status $rc changed (want 3)"; exit 1; }
 [ "$(wc -l < "$t/peak.log")" = 3 ] || { echo "FAIL: peak log"; exit 1; }
+# budget check "rustc-peak-budget": the 300 MB compile fails at a 0.2 GB budget (exit 1, ::error), passes at the default 6 GB and with the check off
+rm -f "$t/seen"; rc=0; out="$(RW_PEAK_FAIL_GB=0.2 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api --crate-type lib 0 2>&1)" || rc=$?
+[ "$rc" = 1 ] || { echo "FAIL: budget exceeded but exit status $rc (want 1): $out"; exit 1; }
+echo "$out" | grep -q '^::error title=rustc-peak-budget::' || { echo "FAIL: no budget error: $out"; exit 1; }
+rm -f "$t/seen"; rc=0; RW_PEAK_FAIL_GB=0 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 0 >/dev/null 2>&1 || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL: budget check off but exit status $rc"; exit 1; }
+rm -f "$t/seen"; rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 0 >/dev/null 2>&1 || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL: default budget (6 GB) failed a 300 MB compile: $rc"; exit 1; }
 echo "rustc-big-lock self-test ok"

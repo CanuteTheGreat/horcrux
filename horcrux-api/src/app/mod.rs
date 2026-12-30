@@ -465,6 +465,9 @@ pub async fn run() -> anyhow::Result<()> {
         container_ws_manager: Arc::new(container::ws::ContainerWsManager::new()),
         #[cfg(feature = "kubernetes")]
         kubernetes_manager,
+        vm_starter: |s, id| Box::pin(async move { start_vm_by_id(&s, &id).await }),
+        #[cfg(feature = "qemu")]
+        ws_side_channel_factory: crate::api::hx_console::side_channel,
     });
 
     #[cfg(feature = "qemu")]

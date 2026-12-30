@@ -15,7 +15,7 @@ pub use horcrux_core::validation;
 pub use horcrux_core::web_settings;
 
 // Application state
-pub mod state;
+pub use horcrux_api_handlers::state;
 
 /// Capability probes shared by unit tests that need the sandbox to behave
 /// like a normal Linux box.
@@ -74,7 +74,7 @@ mod route_param_check;
 pub mod api;
 pub mod app;
 pub mod declarative;
-pub mod init;
+pub use horcrux_api_handlers::init;
 #[cfg(feature = "lxc")]
 #[path = "api/lxc.rs"]
 pub mod lxc_api;

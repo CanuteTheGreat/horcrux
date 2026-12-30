@@ -61,7 +61,7 @@ jobs:
       - name: Guest tools Incoming folder (openat, swapped parents)
         run: "cargo test -p horcrux-guest-tools --bin horcrux-guest-agent -- files::"
       - name: Manager wire path (decision before payload, waiting allow holds no thread)
-        run: cargo test -p horcrux-api --features qemu --lib occlumency_policy
+        run: cargo test -p horcrux-api-handlers --features qemu --lib occlumency_policy
       - name: One edited kernel rule, real nftables (privileged sibling)
         run: |
           set -o pipefail

@@ -6,7 +6,7 @@
 # Unpacks the root file system of the image (LiveOS/squashfs.img, the very tree the installer copies to the disk), brings it up to the newest binary packages
 # like a node does at its first start (tools/vmtest/vmtest/packages.py: a node is NOT the image, its configuration packages and USE move with the binhost:
 # google-perftools was planned as a binary on the bare image and compiled on the updated node, 2026-12-29), writes the Portage files
-# that `POST /api/ceph/install` writes (ci/ceph-pins.py reads them from horcrux-api/src/api/ceph_install.rs) and plans what the install runs:
+# that `POST /api/ceph/install` writes (ci/ceph-pins.py reads them from crates/horcrux-api-handlers/src/handlers/ceph_install.rs) and plans what the install runs:
 # `emerge -pv --update --noreplace --changed-use sys-cluster/ceph app-emulation/qemu`. Every `[ebuild` line is a package COMPILED on the node (OpenBLAS and
 # Boost with Python took an hour per node before the binhost carried them). Exit 1 when anything but our own ::horcrux/::canutethegreat-overlay ebuilds is
 # compiled, or the plan does not resolve. Output: $OUT (default ./ceph-plan-out). Needs docker and ~12 GB; nothing is installed on the host.

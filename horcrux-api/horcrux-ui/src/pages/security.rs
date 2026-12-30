@@ -1,6 +1,6 @@
 //! Security: overview, vulnerability scans of container images and
 //! containers, the host hardening baseline, and the settings.
-//! API: horcrux-api/src/api/security; design docs/design/security-suite.md.
+//! API: crates/horcrux-api-handlers/src/handlers/security; design docs/design/security-suite.md.
 use crate::api::*;
 use leptos::*;
 use leptos_router::*;

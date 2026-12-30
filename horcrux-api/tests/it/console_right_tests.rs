@@ -15,6 +15,11 @@ fn registered_routes() -> Vec<(String, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = vec![];
     let mut dirs: Vec<std::path::PathBuf> = ["app", "api"].iter().map(|d| src.join(d)).collect();
+    // handler modules compiled in their own crate (2026-12-30)
+    dirs.push(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../crates/horcrux-api-handlers/src/handlers"),
+    );
     while let Some(d) = dirs.pop() {
         for e in std::fs::read_dir(&d).unwrap().flatten() {
             if e.path().is_dir() {

@@ -5728,7 +5728,7 @@ pub async fn get_disk_partitions(disk_id: &str) -> Result<Vec<PartitionInfo>, Ap
     fetch_json(&format!("/storage/disks/{}/partitions", disk_id)).await
 }
 
-// Storage pool volumes (per-pool routes; see horcrux-api/src/api/storage_volumes.rs)
+// Storage pool volumes (per-pool routes; see crates/horcrux-api-handlers/src/handlers/storage_volumes.rs)
 /// `GET /api/storage/pools/:id/volumes` item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PoolVolume {
@@ -7023,7 +7023,7 @@ pub async fn order_acme_certificate() -> Result<CertificateInfo, ApiError> {
 
 // ---------------------------------------------------------------------------
 // VM hardware (network cards, CD-ROM, boot order), power actions and the ISO
-// library - horcrux-api/src/api/vm_hw.rs.
+// library - crates/horcrux-api-handlers/src/handlers/vm_hw.rs.
 // ---------------------------------------------------------------------------
 
 /// A Linux bridge on the host a VM NIC can attach to.
@@ -7544,7 +7544,7 @@ pub async fn delete_iso(name: &str, storage: &str) -> Result<(), ApiError> {
     .await
 }
 
-// Storage content types (Infrastructure > Storage Content) - horcrux-api/src/api/storage_content.rs.
+// Storage content types (Infrastructure > Storage Content) - crates/horcrux-api-handlers/src/handlers/storage_content.rs.
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ContentTypeInfo {
@@ -7838,7 +7838,7 @@ pub fn human_bytes(n: u64) -> String {
     }
 }
 
-// Host bridges (Infrastructure > Host Bridges) - horcrux-api/src/api/host_net.rs.
+// Host bridges (Infrastructure > Host Bridges) - crates/horcrux-api-handlers/src/handlers/host_net.rs.
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct BridgeInfo {
@@ -8107,7 +8107,7 @@ pub async fn set_mgmt_link(
     .await
 }
 
-// DHCP + DNS per network (Infrastructure > DHCP & DNS) - horcrux-api/src/api/net_dhcp.rs.
+// DHCP + DNS per network (Infrastructure > DHCP & DNS) - crates/horcrux-api-handlers/src/handlers/net_dhcp.rs.
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct DhcpStaticLease {

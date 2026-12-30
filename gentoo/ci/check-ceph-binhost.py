@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The Ceph install must never start a multi-hour compile because its package pins and the published binary packages disagree.
 
-Reads what the Ceph install writes (horcrux-api/src/api/ceph_install.rs: the QEMU USE and keyword pin) and the package index of
+Reads what the Ceph install writes (crates/horcrux-api-handlers/src/handlers/ceph_install.rs: the QEMU USE and keyword pin) and the package index of
 every CTG binhost lane, and fails when a lane lacks
   * sys-cluster/ceph (newest version) built for the image's Python target and the install's default USE, or
   * the pinned QEMU version built with USE=rbd, or
@@ -19,7 +19,7 @@ BASE = "https://binhost.errant.solutions"
 LANES = ["amd64/openrc", "amd64/systemd", "arm64/openrc", "arm64/systemd"]
 PYTHON = "python_targets_python3_14"        # the images' profile builds Python 3.14 only
 CEPH_USE = {"cephfs", "mgr", "radosgw", "ssl", "tcmalloc"}   # what a plain `emerge sys-cluster/ceph` on an image enables
-SRC = Path(__file__).resolve().parents[2] / "horcrux-api/src/api/ceph_install.rs"
+SRC = Path(__file__).resolve().parents[2] / "crates/horcrux-api-handlers/src/handlers/ceph_install.rs"
 
 
 def pin():

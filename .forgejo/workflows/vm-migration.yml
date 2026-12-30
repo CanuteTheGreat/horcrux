@@ -23,7 +23,7 @@ on:
       - 'horcrux-api/src/api/vm_migration.rs'
       - 'horcrux-api/src/api/migration_peer.rs'
       - 'horcrux-api/src/api/migration_jobs.rs'
-      - 'horcrux-api/src/api/vm_hw.rs'
+      - 'crates/horcrux-api-handlers/src/handlers/vm_hw.rs'
       - 'horcrux-api/tests/vm_migrate_e2e.*'
       - 'horcrux-api/tests/hx_node.py'
       - '.forgejo/workflows/vm-migration.yml'

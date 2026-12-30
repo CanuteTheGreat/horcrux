@@ -81,7 +81,7 @@ self-hosted platforms scan their own workloads.
 
 ## Phase 1 (shipped)
 
-- API `horcrux-api/src/api/security/` (`mod.rs` routes + scheduler, `vulnscan.rs`,
+- API `crates/horcrux-api-handlers/src/handlers/security/` (`mod.rs` routes + scheduler, `vulnscan.rs`,
   `hardening.rs`), shared types `horcrux-common/src/security.rs`, RBAC area `security`
   (read Sys.Audit, change Sys.Modify), declarative `security:` section.
 - UI: Security > Overview / Vulnerabilities (targets, scan, scan all, recent scans, scan detail
@@ -202,7 +202,7 @@ added), response actions (killing containers), host (non-container) detection, V
 - Offline database: see docs/SECURITY-SUITE.md, "Nodes without internet".
 ## Phase 2: pentest VM templates (shipped)
 
-- Catalogue: `horcrux-common/src/pentest.rs` (pure: entries, validation, vendor-sums parsing, VM building) + the signed index `data/pentest-v1.json` (ed25519, key compiled in; `ci/pentest-catalogue.py`). API/jobs: `horcrux-api/src/api/security/pentest.rs`; UI: `pages/security_templates.rs` (`/security/templates`) and a link on the VM create page; declarative: `vms[].template` / `network`, `security.pentest.prefetch`.
+- Catalogue: `horcrux-common/src/pentest.rs` (pure: entries, validation, vendor-sums parsing, VM building) + the signed index `data/pentest-v1.json` (ed25519, key compiled in; `ci/pentest-catalogue.py`). API/jobs: `crates/horcrux-api-handlers/src/handlers/security/pentest.rs`; UI: `pages/security_templates.rs` (`/security/templates`) and a link on the VM create page; declarative: `vms[].template` / `network`, `security.pentest.prefetch`.
 - Integrity chain: pinned SHA-256 (signed index) = vendor's published checksum = downloaded bytes, plus the vendor's OpenPGP signature when the vendor signs (key fingerprint pinned; `gpg` in a throwaway home). Pentoo has no vendor signature: stated in the UI.
 - Images: Kali prebuilt qemu image (7z), Parrot prebuilt qcow2 (xz), Pentoo live ISO (unattended install through an `HXANSWERS` disc). All three were created by hand on a host earlier; the template reproduces those settings (q35, virtio disk/NIC, guest agent, Kali VNC+virtio-gpu, Parrot/Pentoo SPICE+qxl+HDA).
 - Isolated lab: SDN simple zone + VNet with no subnet, no host address, no uplink; LAN is a toggle (default-route bridge, or macvtap on a wired port).
@@ -210,7 +210,7 @@ added), response actions (killing containers), host (non-container) detection, V
 
 ## Phase 2: host intrusion detection and file integrity
 
-- Code: `horcrux-api/src/api/security/ids.rs` (rule set rendering, `ausearch --format raw`
+- Code: `crates/horcrux-api-handlers/src/handlers/security/ids.rs` (rule set rendering, `ausearch --format raw`
   parsing, AIDE config and JSON report, event store, query) and `ids_api.rs` (routes,
   scheduler, applying the audit settings); settings `audit`, `integrity`, `events` in
   `SecuritySettings` (API, UI, declarative `security:`).

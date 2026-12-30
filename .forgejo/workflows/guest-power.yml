@@ -40,7 +40,7 @@ on:
       - 'horcrux-api/tests/guest_state_e2e.*'
       - 'horcrux-api/tests/power_actions_e2e.*'
       - 'horcrux-common/src/power_ops.rs'
-      - 'horcrux-api/src/api/vm_hw.rs'
+      - 'crates/horcrux-api-handlers/src/handlers/vm_hw.rs'
       - 'horcrux-api/src/api/sandbox.rs'
       - 'crates/horcrux-vm/src/vm/hardware.rs'
       - 'crates/horcrux-vm/src/vm/mod.rs'

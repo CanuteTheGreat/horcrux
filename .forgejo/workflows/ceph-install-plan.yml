@@ -3,7 +3,7 @@ name: Ceph install plan (daily, the install compiles nothing)
 # `POST /api/ceph/install` on a node of a PUBLISHED server image must plan 0 source builds: Ceph, QEMU with RBD and everything they pull come as binary
 # packages. Before 2026-12-29 OpenBLAS and Boost with Python were compiled on every node (about an hour on a small VM) because the binhost did not carry
 # them. This job needs no VM: it unpacks the image's root file system, writes the same Portage files the install writes (ci/ceph-pins.py reads them from
-# horcrux-api/src/api/ceph_install.rs) and plans the install (ci/ceph-plan-only.sh). The same check on a changed pin runs in the Check job as
+# crates/horcrux-api-handlers/src/handlers/ceph_install.rs) and plans the install (ci/ceph-plan-only.sh). The same check on a changed pin runs in the Check job as
 # gentoo/ci/check-ceph-binhost.py (against the published index). Schedule + manual only; runs after the 09:00 UTC ISO nightly and the binhost publication.
 on:
   schedule:

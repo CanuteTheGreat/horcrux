@@ -101,7 +101,7 @@ stage_drivers() {
 stage_update() {
   # the version order every update check uses, against real Portage: relkit, horcrux-update-policy, horcrux-wait-binary and the Rust vercmp
   # of the API (extracted from the source file, not copied)
-  mkdir -p "$OUT/rs"; { echo 'use std::cmp::Ordering;'; sed -n '/^fn split_rev/,/^\/\/\/ `major.minor`/p' horcrux-api/src/api/system_admin/portage_tree.rs | sed '$d'
+  mkdir -p "$OUT/rs"; { echo 'use std::cmp::Ordering;'; sed -n '/^fn split_rev/,/^\/\/\/ `major.minor`/p' crates/horcrux-api-handlers/src/handlers/system_admin/portage_tree.rs | sed '$d'
     echo 'fn main() { let mut a = std::env::args().skip(1); let (x, y) = (a.next().unwrap(), a.next().unwrap()); println!("{}", match vercmp(&x, &y) { Ordering::Less => -1, Ordering::Equal => 0, Ordering::Greater => 1 }); }'; } > "$OUT/rs/vc.rs"
   chmod 777 "$OUT/rs"; ctr rustc -v "$OUT/rs:/rs" rust:1-bookworm rustc -O --edition 2021 -o /rs/vc /rs/vc.rs || { say "FAIL - update order: the Rust vercmp does not compile"; return; }
   ctr update -v "$SRC:/src:ro" -v "$OUT/rs:/rs" gentoo/stage3:latest bash -ec '
