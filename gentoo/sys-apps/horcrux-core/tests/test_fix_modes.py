@@ -133,7 +133,31 @@ class FixModes(unittest.TestCase):
         post = s[s.index("pkg_postinst()"):]
         self.assertIn("usr/sbin/horcrux-fix-modes", post)
         rev = int(re.search(r"-r(\d+)\.ebuild", eb[0]).group(1))
-        self.assertGreaterEqual(rev, 24)
+        self.assertGreaterEqual(rev, 25)
+
+    LIBVIRT_DIRS = ("etc/libvirt/lxc", "etc/libvirt/lxc/autostart", "etc/libvirt/storage", "etc/libvirt/storage/autostart")
+
+    def test_ebuild_owns_the_libvirt_directories_root_0755(self):
+        # run 71668: libvirtd made /etc/libvirt/lxc and /etc/libvirt/storage 0775 on a fresh install; the package owns them with the right mode
+        eb = [f for f in os.listdir(CORE) if f.endswith(".ebuild")][0]
+        s = open(os.path.join(CORE, eb)).read()
+        inst = s[s.index("src_install()"):s.index("pkg_postinst()")]
+        m = re.search(r"diropts -m0?755 -o root -g root\n\s*keepdir ([^\n]*)", inst)
+        self.assertIsNotNone(m, "diropts + keepdir in src_install")
+        self.assertEqual(sorted(m.group(1).split()), sorted("/" + d for d in self.LIBVIRT_DIRS))
+
+    def test_libvirt_directories_made_0775_by_libvirtd_are_repaired_once_packaged(self):
+        os.chmod(self.r, 0o755)
+        for d in ("etc", "usr"):
+            self.mk(d, 0o755, d=True)
+        for d in self.LIBVIRT_DIRS:
+            self.mk(d, 0o775, d=True)
+        self.pkg("dir /etc/libvirt", *("dir /" + d for d in self.LIBVIRT_DIRS))
+        self.assertEqual(self.run_fm("--check"), 1)
+        self.assertEqual(self.run_fm(), 0)
+        for d in self.LIBVIRT_DIRS:
+            self.assertEqual(mode(os.path.join(self.r, d)), 0o755, d)
+        self.assertEqual(self.run_fm("--check"), 0)
 
 
 if __name__ == "__main__":

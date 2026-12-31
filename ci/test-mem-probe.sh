@@ -40,8 +40,23 @@ bash "$here/mem-probe.sh" start; sleep 1.5
 if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although forks were refused"; exit 1; fi
 echo "$out" | grep -q '::error::job process limit: 3 fork(s) were refused' || { echo "FAIL: no process-limit message"; exit 1; }
 printf 'max 0\n' > "$t/cg/pids.events"
+# a refused fork seen by the sampler's canary: red with the process-limit message
 bash "$here/mem-probe.sh" start; sleep 1.5
-echo "sampler could not start date after 7s" >> "$t/probe/forkfail"
-if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although the sampler could not start a program"; exit 1; fi
+echo "sampler could not fork after 7s" >> "$t/probe/forkfail"
+if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although the sampler could not fork"; exit 1; fi
 echo "$out" | grep -q 'job process limit: a process could not be started' || { echo "FAIL: no start-failure message"; exit 1; }
+# bash itself says "fork: retry" in the sampler's stderr: red
+bash "$here/mem-probe.sh" start; sleep 1.5
+echo "mem-probe.sh: fork: retry: Resource temporarily unavailable" >> "$t/probe/loop.err"
+if out="$(bash "$here/mem-probe.sh" report 2>&1)"; then echo "FAIL: report green although bash reported fork: retry"; exit 1; fi
+echo "$out" | grep -q 'job process limit' || { echo "FAIL: no process-limit message for fork: retry"; exit 1; }
+# NOT a process limit: a multi-call coreutils that refuses `date` (run 71718, 103 processes of 34848). The sampler must not call date at all
+# (EPOCHSECONDS), and if a program were refused the job stays green: a `date` that always fails on the PATH.
+mkdir -p "$t/bin"
+printf '#!/bin/sh\necho "Security violation: Requested utility \`date\` does not match executable name" >&2\nexit 1\n' > "$t/bin/date"; chmod +x "$t/bin/date"
+echo 103 > "$t/cg/pids.current"
+PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" start; sleep 2.5
+out="$(PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" report 2>&1)" || { echo "FAIL: report red because date was refused: $out"; exit 1; }
+echo "$out" | grep -q 'job process limit' && { echo "FAIL: process-limit error because date was refused"; exit 1; }
+awk 'NF>=5 && $1>1000000000 {n++} END{exit !(n>=1)}' "$t/probe/samples" || { echo "FAIL: samples carry no real time stamp"; exit 1; }
 echo "mem-probe self-test ok"

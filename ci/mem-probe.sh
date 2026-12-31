@@ -12,6 +12,10 @@
 # the linker) with its RSS. Works with cgroup v2 (private cgroupns, the
 # Docker default) and falls back to cgroup v1 counters.
 set -u
+# Seconds since the epoch without starting a program: bash's own EPOCHSECONDS. The job image's multi-call coreutils once refused one
+# `date` call ("Security violation: Requested utility `date` does not match executable name", run 71718, pids.current 103) and the
+# probe called that a process limit. `date` is only the fallback for a bash older than 5.0.
+now_s() { now=${EPOCHSECONDS:-}; [ -n "$now" ] || now=$(date +%s); }
 dir=${MEM_PROBE_DIR:-/tmp/mem-probe}
 cg=${MEM_PROBE_CGROUP:-/sys/fs/cgroup}   # the override is for ci/test-mem-probe.sh
 
@@ -33,7 +37,7 @@ start)
     mkdir -p "$dir"
     : > "$dir/samples"
     : > "$dir/crates"
-    echo "$(date +%s) setup" > "$dir/marks"
+    now_s; echo "$now setup" > "$dir/marks"
     if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then
         exit 0
     fi
@@ -48,19 +52,21 @@ _loop)
     ppeak=0
     while :; do
         read_mem
-        # Process count of the job's cgroup (builtin read: no fork) and a fork canary: the sampler forks and starts `date` every second;
-        # a refused fork or exec shows up as an empty answer. Both end in `report`, which turns the job red (2026-12-30: a test fake
+        # Process count of the job's cgroup (builtin read: no fork) and a fork canary: the sampler forks a subshell every second;
+        # a refused fork shows up as a failed subshell. Both end in `report`, which turns the job red (2026-12-30: a test fake
         # answered without its own program, "basename" had not started; nothing in the job said why).
         if [ -r "$cg/pids.current" ]; then
             read -r pcur < "$cg/pids.current"
             if [ "${pcur:-0}" -gt "$ppeak" ]; then ppeak=$pcur; echo "$ppeak" > "$dir/pids-peak"; fi
         fi
-        stamp=$(date +%s)
-        [ -n "$stamp" ] || echo "sampler could not start date after ${SECONDS}s, pids.current ${pcur:-?}" >> "$dir/forkfail"
+        now_s; stamp=$now
+        # the fork canary: a subshell is a fork and nothing else; only a refused fork (EAGAIN, bash: "fork: retry") fails it. A program
+        # that exits non-zero or refuses to run (a multi-call utility) is not a process limit, so no program is started for this.
+        ( : ) 2>> "$dir/loop.err" || echo "sampler could not fork after ${SECONDS}s, pids.current ${pcur:-?}" >> "$dir/forkfail"
         # One ps per second. Line 1 of the output is the largest process (a rustc is named after its crate: rustc:horcrux_api);
         # the rest are the big rustc processes as "<crate>:<kind> <rss kB>" for the per-crate memory budget (ci/mem-budget.py).
         # kind = release|dev + -test (--test), -bin (a binary: the final link and any LTO) or -check (metadata only: cargo check / clippy)
-        ps -eo rss=,comm=,args= --sort=-rss 2>/dev/null | head -12 | awk -v now="$(date +%s)" -v out="$dir/crates" '
+        ps -eo rss=,comm=,args= --sort=-rss 2>/dev/null | head -12 | awk -v now="$stamp" -v out="$dir/crates" '
             { c = $2; k = ""
               if (c == "rustc") {
                   n = ""; kind = "dev"; link = 0; bin = 0
@@ -86,7 +92,7 @@ _loop)
         if [ -r "$cg/memory.events" ]; then
             kills=$(awk '$1=="oom_kill"{print $2}' "$cg/memory.events")
             if [ "${kills:-0}" -gt "${lastkills:-0}" ]; then
-                echo "$(date +%s) ${prevtop:-0 ?} kills=$kills" >> "$dir/oomkills"
+                now_s; echo "$now ${prevtop:-0 ?} kills=$kills" >> "$dir/oomkills"
             fi
             lastkills=${kills:-0}
         fi
@@ -96,7 +102,7 @@ _loop)
     ;;
 mark)
     mkdir -p "$dir"
-    echo "$(date +%s) ${2:-step}" >> "$dir/marks"
+    now_s; echo "$now ${2:-step}" >> "$dir/marks"
     ;;
 report)
     [ -f "$dir/pid" ] && kill "$(cat "$dir/pid")" 2>/dev/null

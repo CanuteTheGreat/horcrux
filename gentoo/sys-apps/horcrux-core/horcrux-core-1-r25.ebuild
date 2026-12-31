@@ -102,6 +102,11 @@ KEYWORDS="amd64 arm64"
 #   build is fixed (common/normalize-fs-perms.sh); pkg_postinst repairs the installed systems, so a normal package update does it: the modes of /, /etc,
 #   /etc/ssh, /usr (group/other write off, nothing else), /root only when writable, and the packaged root:root regular files and directories under /etc and /usr
 #   that are group-writable (group write off). Unpackaged paths are never touched; /etc/horcrux/modes-keep lists packaged paths to leave alone.
+# /etc/libvirt/lxc and /etc/libvirt/storage (-r25, 2026-12-31): the fresh-install gate (qemu-test.py health, run 71668) found both 0775 on a new install. Not the
+#   image (the published 2026-12-26 image has no such directory; /etc and /usr there are 0755) and not our code: libvirtd makes them itself the first time it
+#   starts (lxc and storage drivers), and makes them group-writable. The package now owns them (root:root 0755, with the autostart directories below them) so
+#   they exist with the right mode before libvirtd ever runs, and an installed system that already has them 0775 gets them repaired by horcrux-fix-modes
+#   in pkg_postinst (they are packaged paths now), i.e. by the normal package update.
 # sys-apps/horcrux-motd (-r12): installed hosts get a dynamic login message and a pre-login authorized-use banner instead of the live medium's motd.
 RDEPEND="
 	acct-group/portage
@@ -179,6 +184,9 @@ src_install() {
 	newins - core-release <<-EOF
 		horcrux-core ${PVR}
 	EOF
+	# libvirtd would create these 0775 on its first start (see -r25 above)
+	diropts -m0755 -o root -g root
+	keepdir /etc/libvirt/lxc /etc/libvirt/lxc/autostart /etc/libvirt/storage /etc/libvirt/storage/autostart
 }
 
 pkg_postinst() {
