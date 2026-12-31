@@ -23,6 +23,8 @@ audiovm)
 	hx_applets sh mount cat echo tr sed head sleep grep poweroff
 	hx_copybin aplay amixer
 	mkdir -p "$R/usr/share"; cp -rL /usr/share/alsa "$R/usr/share/alsa"
+	# the configuration of ALSA playback to an HDA codec (alsa.conf, cards, pcm): not the USB-audio use-case profiles (ucm2), the DSP firmware topologies, or the init/test samples
+	rm -rf "$R/usr/share/alsa/ucm" "$R/usr/share/alsa/ucm2" "$R/usr/share/alsa/topology" "$R/usr/share/alsa/init" "$R/usr/share/alsa/speaker-test" "$R/usr/share/alsa/sndo-mixer.alisp"
 	hx_ownbin hx-audio-agent "$HX_SRC/tools/svcvm/audio-agent.c"
 	cp "$HX_SRC/tools/svcvm/init-audiovm.sh" "$R/init" ;;
 *) echo "unknown role $ROLE" >&2; exit 2 ;;

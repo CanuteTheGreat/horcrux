@@ -117,7 +117,7 @@ class Inventory(unittest.TestCase):
         import tempfile
         d = tempfile.mkdtemp()
         open(d + "/vmlinuz", "wb").write(b"k")
-        raw = b"".join(_ent(n, 0o100755, b) for n, b in files) + b"".join(_ent(n, 0o120777, t.encode()) for n, t in links) + _ent("TRAILER!!!", 0)
+        raw = b"".join(_ent(f[0], f[2] if len(f) > 2 else 0o100755, f[1]) for f in files) + b"".join(_ent(n, 0o120777, t.encode()) for n, t in links) + _ent("TRAILER!!!", 0)
         open(d + "/initrd.img", "wb").write(gzip.compress(raw))
         p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "ci/image-inventory.py"), role, d], capture_output=True, text=True)
         return p.returncode, p.stdout
@@ -139,6 +139,13 @@ class Inventory(unittest.TestCase):
         rc, out = self.run_inv("usbvm", base + [("etc/passwd", b"nobody:x:65534:65534:nobody:/:/bin/false\n")])
         self.assertEqual(rc, 1)
         self.assertIn("lacks its own agent", out)
+
+    def test_data_files_are_judged_by_content_not_by_name(self):
+        # etc/passwd (no shell) and etc/hx-image-version are data: the net VM image has both and must pass
+        base = [("init", b"#!/bin/sh"), ("bin/busybox", b"b"), ("bin/hx-netvm-agent", b"x"), ("etc/passwd", b"nobody:x:65534:65534:nobody:/:/bin/false\n", 0o100644),
+                ("etc/hx-image-version", b"1.2.3_p1\n", 0o100644)]
+        rc, out = self.run_inv("netvm", base)
+        self.assertEqual(rc, 0, out)
 
 
 class Stale(unittest.TestCase):

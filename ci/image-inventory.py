@@ -46,7 +46,8 @@ def main():
     files = [(n, m, s) for n, m, s, _ in ents if (m & 0o170000) == 0o100000]
     links = [(n, b.decode()) for n, m, s, b in ents if (m & 0o170000) == 0o120000]
     bad = []
-    names = {os.path.basename(n) for n, _, _ in files} | {os.path.basename(n) for n, _ in links}
+    # programs and libraries: executables and the busybox applet links. A data file (etc/passwd, etc/hx-image-version) is judged by what is in it, not by its name.
+    names = {os.path.basename(n) for n, m, _ in files if m & 0o111} | {os.path.basename(n) for n, _ in links}
     for n in sorted(names & NEVER):
         bad.append(f"{n}: a login or account tool has no place in the {role} image")
     for n, m, s, b in ents:
