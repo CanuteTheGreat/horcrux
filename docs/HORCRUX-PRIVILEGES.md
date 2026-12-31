@@ -321,17 +321,43 @@ Limits: `ProtectKernelModules=yes` stops `modprobe nbd`, so qcow2 scans need the
 ### Family 4: every call that is left in security and system tools, and why
 
 Unprivileged by nature (stay, in the counted API crate):
-- security/mod.rs:361 scanner `version`: grype/trivy `--version` probe, reads nothing privileged.
+- security/mod.rs scanner `version`: now `Probe::Version(Scanner, PATH)` in `probes.rs` (the program path comes from the settings, never from a request; it must be absolute).
 - security/mod.rs:546 grype/trivy scan: runs as the API user on images or guest trees it can read. Caveat: root-only files inside a container rootfs or guest tree are not readable by the API account when the switch is on, so those findings can be missing. Not hidden: converting it would mean running a scanner as root on untrusted data.
 - security/pentest.rs:809 decompress: xz/gzip of the API's own download.
 - security/pentest.rs:931 gpg verify: own keyring, own files.
-- security/runtime.rs:483 `falco --version`: probe.
-- node_disks.rs:202 `lsblk`: world-readable block device listing.
+- security/runtime.rs `falco --version`: now `Probe::Version(Falco, PATH)`.
+- node_disks.rs `lsblk`: now `Probe::DiskList` (one fixed command line; the kernel's block device list is open to every account).
+- `horcrux-convert` `probe.rs` kernel log: no longer `dmesg`; `klogctl(2)` (SYSLOG_ACTION_READ_ALL), the call `dmesg` makes. Under `dmesg_restrict` the account needs CAP_SYSLOG, as before.
 
 Needs root and is NOT converted (open, stated plainly):
 - security/runtime.rs:516 falco: a long-running eBPF/kmod sensor. A typed op would have to be a supervised service start, which belongs to a service-control design of its own.
 - system_admin/mod.rs:111 `run_secs`, the generic runner. After this change none of its callers runs auditctl, horcrux-be, sshd, journalctl-clear, nft in the security area or `sh -c` (non-Ceph). What still goes through it: network mutations (`ip`, `bridge`, `nft` in system_admin/host.rs and sdn_zones.rs, sdn_cni.rs; network family, root needed, not converted), unprivileged reads (df, apt list and search, timedatectl, locale, `ip route show`, `--version` probes, journalctl reads, rc-service and systemctl list, lxc-info, docker/podman image listing, qemu-img and xorriso on the API's own files) and Ceph (group 4 of the services plan). Those callers sit behind this one counted line: the count undercounts them, and the ratchet does not see them.
 
+
+### The services family at the end of the second round: every site that is left
+
+`python3 ci/privilege-ratchet.py list services` lists these and no others. The number fell only where a call became a typed operation (`sdn_*`, `vxlan_link`, `fdb_flood`, `image_ingest`, `lxc_init_pid`, `image_to_rbd`, `libvirt_undefine`, `zfs_adopt`), a fixed read of the probe list, or a real syscall (`klogctl(2)`); no root-needing caller was moved behind another function.
+
+| Site | What it starts | Why it stays |
+|---|---|---|
+| `handlers/probes.rs` | the fixed probe programs | the one list of reads under the API account: no mutation, a test names every program, a new program is a visible diff |
+| `security/mod.rs` scan | grype / trivy | runs as the API account on images and trees it can read, in the `helper_guard` cgroup; running a scanner as root on untrusted data is the wrong direction (root-only files in a guest tree are missed with the switch on, stated above) |
+| `security/pentest.rs` unpack | xz, zstd, gzip, 7-Zip of the API's own download | unprivileged by nature (its own files, own staging directory), in the archive cgroup; no `xz2`/`zstd` crate is a dependency and a 7-Zip format has no crate we would trust with a hostile image |
+| `security/pentest.rs` gpg | `gpg --verify` | the API's own keyring and files |
+| `security/runtime.rs` falco | the Falco eBPF sensor | **needs root and is not converted**: a long-running sensor whose JSON alerts the API reads line by line from the child's stdout. The helper's frame protocol has no stream, so a typed `sensor_run` would need a streaming channel (or a spool file the API tails) and a service-control design of its own. Open, stated plainly |
+| `system_admin/mod.rs` `run`/`run_secs` | the generic runner | after the second round every caller is an unprivileged read or runs on the API's own files: `ip -j ... show`, `bridge fdb show`, `df`, apt and dpkg listings, `rc-service -l`, `systemctl list-units`, `journalctl --list-boots`, `timedatectl list-timezones`, `locale -a`, `docker images`/`podman images`, `ceph_admin.rs` `create_osd`'s `lsblk` read, pentest's own qemu-img and ISO tools. No `ip link/addr` change, `bridge fdb` change, `nft`, `qemu-img` into a VM disk directory, `auditctl`, `horcrux-be`, `sshd`, or `sh -c` is left behind it |
+| `init.rs` | `systemctl` / `rc-service` fallback | the init client when the helper has no service op for the name (`service_control` takes the typed path first) |
+| `horcrux-cluster/src/lib.rs` | `ssh` | the API user's own ssh client and keys (peer calls); a root ssh would be the wrong identity |
+| `node_shell.rs` | the node shell | a login shell for the caller who asked for it, under the API account on purpose |
+| `nas_handlers.rs` 2269, 2333 | `kinit`, `kdestroy` | the API user's own ticket cache |
+| `convert/migrate/gather.rs` | `docker ps` / `podman ps` | read of the runtimes' own socket for the conversion report (group access, not root); the crate is the offline conversion tool and has no handler layer to hold a probe |
+| `convert/occlumency.rs` `Sh` | the conversion tool's steps (`emerge`, `rc-update`, ...) | the host administrator's conversion tool, run as root by hand or by the installer, never by the manager service; its steps are a fixed list under the rollback contract |
+| `monitoring/runtime_client.rs` | `docker`/`podman`/`lxc-ls`/`lxc-info`/`incus` | one gateway with a fixed allow-list; the reads need the runtime's socket group, the incus start/stop/config verbs belong to the containers family (not migrated) |
+| `auth/sysgroups.rs` | `groupadd`, `useradd`, `userdel`, `chpasswd` | only when the API is itself root (direct mode); in helper mode only `gpasswd` of a `horcrux-*` group is reachable and it is the typed `sys_group_member`. Typed account creation would let a compromised API set any account's password |
+| `ct_move.rs` (2), `proxmox_import/mod.rs` `nice` | `tar` of a container's root file system, `nice` around `tar`/`cp` | numeric owners and xattrs need root, and the consumer is the root-only LXC manager (containers family, not migrated); the frame protocol has no stream |
+| `guest_state/location.rs` | `zfs create -o encryption`, `cryptsetup`, `mkfs`, `mount` | provisions an encrypted state volume with a root-only key file; a typed family for disk encryption and a key store is a design of its own |
+
+What stops the count from reaching 10 without folding: the five sites that need root and are not converted (falco, ct_move x2, location, the `nice` wrapper) belong to the containers family and to a streaming protocol; the others (sysgroups, runtime_client, gather, occlumency, runner, init) are named above as unprivileged reads or direct-mode-only. Folding them behind one function would lower the number and hide the five.
 
 ## What stays root at the end, and why
 

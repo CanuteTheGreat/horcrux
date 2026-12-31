@@ -480,11 +480,10 @@ async fn handle_line(state: &Arc<AppState>, line: &str) {
 async fn version_of(bin: &Path) -> String {
     let out = tokio::time::timeout(
         Duration::from_secs(10),
-        tokio::process::Command::new(bin)
-            .arg("--version")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        super::super::probes::unprivileged_probe(super::super::probes::Probe::Version(
+            super::super::probes::VersionTool::Falco,
+            &bin.display().to_string(),
+        )),
     )
     .await;
     match out {

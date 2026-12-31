@@ -79,8 +79,8 @@ impl Probe {
             return t;
         }
         if self.root == Path::new("/") {
-            if let Ok(o) = std::process::Command::new("dmesg").output() {
-                return String::from_utf8_lossy(&o.stdout).into_owned();
+            if let Some(t) = kernel_log() {
+                return t;
             }
         }
         String::new()
@@ -175,5 +175,56 @@ impl Probe {
             });
         }
         Some((iface, pci))
+    }
+}
+
+/// The kernel ring buffer, read with `klogctl(2)` (what `dmesg` does): `SYSLOG_ACTION_SIZE_BUFFER`, then `SYSLOG_ACTION_READ_ALL`.
+/// Without CAP_SYSLOG under `dmesg_restrict` the call is refused and the log is empty, as `dmesg` would print an error.
+fn kernel_log() -> Option<String> {
+    const SIZE_BUFFER: libc::c_int = 10;
+    const READ_ALL: libc::c_int = 3;
+    // SAFETY: a null buffer of length 0 is how SIZE_BUFFER is asked.
+    let size = unsafe { libc::klogctl(SIZE_BUFFER, std::ptr::null_mut(), 0) };
+    if size <= 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    // SAFETY: `buf` is a valid writable buffer of `size` bytes.
+    let n = unsafe { libc::klogctl(READ_ALL, buf.as_mut_ptr().cast::<libc::c_char>(), size) };
+    if n < 0 {
+        return None;
+    }
+    buf.truncate(n as usize);
+    // raw records start with `<priority>`; `dmesg` prints them without it
+    let text = String::from_utf8_lossy(&buf);
+    Some(
+        text.lines()
+            .map(
+                |l| match l.strip_prefix('<').and_then(|r| r.split_once('>')) {
+                    Some((p, rest)) if p.bytes().all(|c| c.is_ascii_digit()) => rest,
+                    _ => l,
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
+    )
+}
+
+#[cfg(test)]
+mod klog_tests {
+    /// `klogctl` answers or is refused (a container without CAP_SYSLOG); it never panics and never returns a record's `<N>` prefix.
+    #[test]
+    fn the_kernel_log_has_no_priority_prefixes() {
+        if let Some(t) = super::kernel_log() {
+            assert!(
+                !t.lines().any(|l| l.starts_with('<')
+                    && l.contains('>')
+                    && l[1..l.find('>').unwrap()]
+                        .bytes()
+                        .all(|c| c.is_ascii_digit())),
+                "{t:.200}"
+            );
+        }
     }
 }

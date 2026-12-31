@@ -199,14 +199,7 @@ pub fn parse_lsblk(json: &str) -> Result<Vec<DiskInfo>, String> {
 async fn lsblk() -> Result<Vec<DiskInfo>, ApiError> {
     let out = tokio::time::timeout(
         std::time::Duration::from_secs(60),
-        tokio::process::Command::new("lsblk")
-            .args([
-                "-J",
-                "-b",
-                "-o",
-                "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,ROTA,TRAN,FSTYPE,MOUNTPOINT,LABEL,FSUSED",
-            ])
-            .output(),
+        super::probes::unprivileged_probe(super::probes::Probe::DiskList),
     )
     .await
     .map_err(|_| ApiError::Internal("lsblk timed out".into()))?

@@ -358,11 +358,10 @@ async fn scanner_version(bin: &std::path::Path) -> String {
     }
     let out = tokio::time::timeout(
         Duration::from_secs(20),
-        tokio::process::Command::new(bin)
-            .arg("version")
-            .stdin(std::process::Stdio::null())
-            .kill_on_drop(true)
-            .output(),
+        super::probes::unprivileged_probe(super::probes::Probe::Version(
+            super::probes::VersionTool::Scanner,
+            &key,
+        )),
     )
     .await;
     let v = match out {
