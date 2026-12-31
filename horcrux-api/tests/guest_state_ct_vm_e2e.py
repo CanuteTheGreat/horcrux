@@ -238,7 +238,8 @@ def unread_netlink_step(rt, rounds=1):
         n1, m1 = rt.read()
         check(m1 == m0 and n1 > n0, f"{rt.name}: resumed the same process ({n0} -> {n1}, marker kept)")
         ct_answers_exec(rt)
-        exec_ct(rt.id, "kill -9 $(cat /tmp/ipmon.pid)")
+        # cleanup only: on LXC the helper may already be gone after the restore (CI: "can't kill pid 98: No such process")
+        exec_ct(rt.id, "kill -9 $(cat /tmp/ipmon.pid) 2>/dev/null; true")
 
 
 def run_runtime(name):
