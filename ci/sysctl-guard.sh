@@ -22,8 +22,9 @@
 set -uo pipefail
 KEYS="apparmor_restrict_unprivileged_userns apparmor_restrict_unprivileged_unconfined"
 BEFORE=${HX_SYSCTL_BEFORE:-/tmp/hx-host-sysctl.before}
-FLIPS=/tmp/hx-host-sysctl.flips
-PIDF=/tmp/hx-host-sysctl.pid
+FLIPS=${HX_SYSCTL_FLIPS:-/tmp/hx-host-sysctl.flips}
+PIDF=${HX_SYSCTL_PIDF:-/tmp/hx-host-sysctl.pid}
+PROCK=${HX_SYSCTL_PROC:-/proc/sys/kernel}   # tests only: another directory
 
 read_host() { # prints "key=value" lines as seen from an unprivileged container
   docker run --rm --pull=never busybox:latest sh -c \
@@ -64,7 +65,10 @@ sampler)
   echo $$ > "$PIDF"
   while :; do
     for k in $KEYS; do
-      v=$(cat /proc/sys/kernel/$k 2>/dev/null || echo absent)
+      # Read with the shell itself, never through a started program: on 2026-12-31 one `cat` out of thousands could not start on
+      # rw-man-04, "absent (was 0)" was called a flip and turned a landing train red twice. A kernel setting does not come and go,
+      # so a value that cannot be read is no flip (assert compares the real values at the end in any case).
+      v=; read -r v 2>/dev/null < "$PROCK/$k" || [ -n "$v" ] || continue
       want=$(sed -n "s/^$k=//p" "$BEFORE")
       if [ "$v" != "$want" ]; then
         priv=$(docker ps -q 2>/dev/null | xargs -r docker inspect -f '{{if .HostConfig.Privileged}}{{.Name}} {{end}}' 2>/dev/null)
