@@ -16,7 +16,10 @@
       "text": "Go back to the previous image (an operator's decision; the image rolled back from is not adopted again until a newer one is installed)"
     }
   },
+  "exception": {
+    "reason": "The check runs by itself at every start of the VM, and a refused image shows on the Occlumency devices page and on the command line; these four commands are the operator's own tools to verify, adopt or roll back an image by hand and have no web control yet (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm image rollback",
-  "open": "P2",
   "web": {}
 }

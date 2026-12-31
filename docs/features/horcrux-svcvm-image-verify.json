@@ -36,7 +36,10 @@
       "text": "Check an image directory against a key file without touching any state (what the build workflow runs on the image it just signed). Prints the refusal's real reason and exits 1, or `ok <created> <fingerprint>`"
     }
   },
+  "exception": {
+    "reason": "The check runs by itself at every start of the VM, and a refused image shows on the Occlumency devices page and on the command line; these four commands are the operator's own tools to verify, adopt or roll back an image by hand and have no web control yet (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm image verify",
-  "open": "P2",
   "web": {}
 }

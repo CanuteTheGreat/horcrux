@@ -16,7 +16,10 @@
       "text": "Verify the installed package's image (signature with the pinned key, hashes, age) and make it active when it is newer. Takes effect at the next start of that VM"
     }
   },
+  "exception": {
+    "reason": "The check runs by itself at every start of the VM, and a refused image shows on the Occlumency devices page and on the command line; these four commands are the operator's own tools to verify, adopt or roll back an image by hand and have no web control yet (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm image adopt",
-  "open": "P2",
   "web": {}
 }
