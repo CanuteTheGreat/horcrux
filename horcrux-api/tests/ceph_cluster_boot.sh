@@ -13,6 +13,7 @@ FSID=$(uuidgen); HOST=$(hostname); IP=127.0.0.1
 # start below mon_data_avail_crit (default 5% free), and busy runners sit at
 # 4-7% free (run 21328: "available: 4% 22 GiB"), so a throwaway test cluster
 # that needs a few hundred MB must not judge the whole host disk by percent.
+# crit=0 (not 1): ceph-mon exits 28 when available <= crit, and a runner at "1% 9.3 GiB" is still <= 1 (run 21112).
 cat > /etc/ceph/ceph.conf <<C
 [global]
 fsid = $FSID
@@ -27,7 +28,7 @@ mon_allow_pool_size_one = true
 osd_crush_chooseleaf_type = 0
 bluestore_block_size = 3221225472
 mon_data_avail_warn = 2
-mon_data_avail_crit = 1
+mon_data_avail_crit = 0
 [osd]
 osd_objectstore = bluestore
 # Ceph 19's OSD sends its first mon command (update_crush_device_class) while its
@@ -43,12 +44,16 @@ runuser -u ceph -- ceph-mon --mkfs -i $HOST --monmap /tmp/monmap --keyring /tmp/
 runuser -u ceph -- ceph-mon -i $HOST --public-addr $IP
 for i in $(seq 30); do ceph -s >/dev/null 2>&1 && break; sleep 1; done
 ceph mgr module ls >/dev/null 2>&1 || true
+# One answer is not enough: while the mon/mgr (re)starts its modules a command fails with "EPERM: problem getting command
+# descriptions from mon" although the cluster is fine a second later (run 66069 twice at the end; run 19906 at "osd crush add").
+# Ask again for a while; a cluster that never answers still fails with the daemon logs.
+retry() { local i; for i in $(seq 60); do "$@" && return 0; sleep 1; done; echo "gave up after 60 tries: $*"; return 1; }
 # osd
-UUID=$(uuidgen); ID=$(ceph osd new $UUID)
+UUID=$(uuidgen); ID=$(retry ceph osd new $UUID)
 D=/var/lib/ceph/osd/ceph-$ID; rm -rf $D; mkdir -p $D
 chown ceph:ceph $D
-ceph osd crush add-bucket $HOST host >/dev/null; ceph osd crush move $HOST root=default >/dev/null
-ceph osd crush add osd.$ID 0.003 host=$HOST >/dev/null; ceph osd crush set-device-class hdd osd.$ID >/dev/null
+retry ceph osd crush add-bucket $HOST host >/dev/null; retry ceph osd crush move $HOST root=default >/dev/null
+retry ceph osd crush add osd.$ID 0.003 host=$HOST >/dev/null; retry ceph osd crush set-device-class hdd osd.$ID >/dev/null
 echo '{"cephx_secret":"x"}' >/dev/null
 ceph-osd -i $ID --mkfs --osd-uuid $UUID --setuser ceph --setgroup ceph 2>&1 | tail -3
 chown -R ceph:ceph $D
@@ -70,10 +75,6 @@ for i in $(seq 60); do ceph mgr stat 2>/dev/null | grep -q '"available": true' &
 ceph osd pool create hxpool 8 >/dev/null
 # every PG clean, not just one (a partial "1 active+clean" used to end this wait early)
 for i in $(seq 90); do ceph pg stat | grep -E 'active\+clean' | grep -vqE 'creating|peering|activating|unknown' && break; sleep 1; done
-# One answer is not enough: while the mgr (re)starts its modules a command fails with "EPERM: problem getting command
-# descriptions from mon" although the cluster is clean a second later (run 66069, twice, on loaded hosts). Ask again for a
-# while; a cluster that never answers still fails here with the daemon logs.
-retry() { local i; for i in $(seq 60); do "$@" && return 0; sleep 1; done; echo "gave up after 60 tries: $*"; return 1; }
 retry ceph pg stat
 for i in $(seq 60); do ceph df --format json | grep -q max_avail && break; sleep 1; done
 retry rbd pool init hxpool
