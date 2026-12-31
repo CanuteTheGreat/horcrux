@@ -156,6 +156,14 @@ impl Config {
             if !(64..=4096).contains(&v.mem_mb) || !(1..=4).contains(&v.cpus) {
                 return Err(format!("[{name}] mem_mb 64..4096 and cpus 1..4"));
             }
+            if v.append
+                .split_whitespace()
+                .any(|w| w.starts_with("usbcore."))
+            {
+                return Err(format!(
+                    "[{name}] append: usbcore.* is the host's: every USB device starts unauthorized and only the host approves"
+                ));
+            }
             if v.append.contains(',')
                 || v.append.split_whitespace().any(|w| {
                     ["init=", "root=", "console="]
@@ -216,6 +224,8 @@ mod tests {
         assert!(Config::parse("[usb]\nbogus = 1\n").is_err());
         assert!(Config::parse("[audio]\nappend = \"root=/dev/sda\"\n").is_err());
         assert!(Config::parse("[audio]\nappend = \"a,b\"\n").is_err());
+        // a later usbcore.authorized_default=1 would undo the lockout of the USB VM's kernel
+        assert!(Config::parse("[usb]\nenabled = true\ndevices = [\"0000:00:04.0\"]\nappend = \"usbcore.authorized_default=1\"\n").is_err());
     }
     #[test]
     fn one_function_for_one_vm_only() {

@@ -138,6 +138,14 @@ impl Backend for Real {
         std::fs::create_dir_all(&self.paths.run).map_err(|e| e.to_string())?;
         std::fs::create_dir_all(&self.paths.log).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(self.paths.pidfile(self.kind));
+        // the console log is appended to by every boot; keep it bounded
+        let con = self.paths.console(self.kind);
+        if std::fs::metadata(&con)
+            .map(|m| m.len() > 1 << 20)
+            .unwrap_or(false)
+        {
+            let _ = std::fs::remove_file(&con);
+        }
         let argv = args(self.kind, &vm, &self.paths);
         let vm_id = self.kind.process().to_string();
         let prepared = isolation::prepare(&vm_id, &argv);

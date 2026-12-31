@@ -88,7 +88,7 @@ pub fn args(k: Kind, v: &Vm, p: &Paths) -> Vec<String> {
         Kind::Audio => "",
     };
     let append = format!(
-        "console=ttyS0 quiet panic=-1 hx_role={} {guard} {}",
+        "console=ttyS0 quiet panic=-1 hx_role={} {} {guard}",
         match k {
             Kind::Usb => "usb",
             Kind::Audio => "audio",
@@ -97,8 +97,14 @@ pub fn args(k: Kind, v: &Vm, p: &Paths) -> Vec<String> {
     );
     push("-append");
     push(&append.split_whitespace().collect::<Vec<_>>().join(" "));
+    // append: every boot of a restarting VM stays in the log (the lab proves nothing was ever authorized in ANY of them)
+    push("-chardev");
+    push(&format!(
+        "file,id=hxcon,path={},append=on",
+        p.console(k).display()
+    ));
     push("-serial");
-    push(&format!("file:{}", p.console(k).display()));
+    push("chardev:hxcon");
     push("-qmp");
     push(&format!("unix:{},server,nowait", p.qmp(k).display()));
     push("-pidfile");
@@ -138,6 +144,17 @@ mod tests {
         assert!(s.contains("-name hx-usbvm,process=hx-usbvm"));
     }
     #[test]
+    fn the_guard_comes_last_so_no_extra_argument_can_undo_it_and_every_boot_stays_in_the_console_log(
+    ) {
+        let mut v = vm("0000:00:04.0");
+        v.append = "hx_lab=1".into();
+        let s = args(Kind::Usb, &v, &p()).join(" ");
+        let a = s.find("hx_lab=1").unwrap();
+        let g = s.find("usbcore.authorized_default=0").unwrap();
+        assert!(g > a, "{s}");
+        assert!(s.contains("-chardev file,id=hxcon,path=/var/log/x/usbvm-console.log,append=on -serial chardev:hxcon"), "{s}");
+    }
+    #[test]
     fn the_audio_vm_has_its_own_cid_and_no_usb_guard() {
         let s = args(Kind::Audio, &vm("0000:00:05.0"), &p()).join(" ");
         assert!(s.contains("guest-cid=12") && s.contains("hx_role=audio"));
@@ -166,7 +183,7 @@ mod tests {
                 "no USB bus of its own either"
             );
             assert!(
-                s.contains("-serial file:"),
+                s.contains("-chardev file,id=hxcon,path=") && s.contains("-serial chardev:hxcon"),
                 "serial is output-only to a file"
             );
         }
