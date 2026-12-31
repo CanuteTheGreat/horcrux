@@ -63,5 +63,5 @@ PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" start
 for _ in $(seq 150); do [ "$(wc -l < "$t/probe/samples")" -ge 2 ] && break; sleep 0.2; done
 out="$(PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" report 2>&1)" || { echo "FAIL: report red because date was refused: $out"; exit 1; }
 echo "$out" | grep -q 'job process limit' && { echo "FAIL: process-limit error because date was refused"; exit 1; }
-awk 'NF>=5 && $1>1000000000 {n++} END{exit !(n>=1)}' "$t/probe/samples" || { echo "FAIL: samples carry no real time stamp"; exit 1; }
+awk 'NF>=5 && $1>1000000000 {n++} END{exit !(n>=1)}' "$t/probe/samples" || { echo "FAIL: samples carry no real time stamp"; echo "--- samples:"; cat "$t/probe/samples"; echo "--- loop.err:"; cat "$t/probe/loop.err"; echo "--- pid $(cat "$t/probe/pid" 2>/dev/null): $(kill -0 "$(cat "$t/probe/pid")" 2>&1 && echo alive); bash $BASH_VERSION EPOCHSECONDS=${EPOCHSECONDS:-unset}"; exit 1; }
 echo "mem-probe self-test ok"
