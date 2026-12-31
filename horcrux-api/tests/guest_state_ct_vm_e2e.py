@@ -18,6 +18,7 @@ import re
 import ssl
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -180,6 +181,66 @@ class Rt:
         return int(n), m
 
 
+def ct_answers_exec(rt):
+    """A container the boot path has just restored takes a moment before exec works (LXC: "Failed to get init pid"). req(expect=None) so
+    a refused exec is retried here (fail() would end the run)."""
+    wait_for(f"{rt.name}: the container answers exec",
+             lambda: (lambda r: r[0] == 200 and r[1]["output"].strip() == "up")(
+                 req("POST", f"/containers/{rt.id}/exec", {"command": ["sh", "-c", "echo up"]}, expect=None)))
+
+
+def unread_netlink_step(rt, rounds=1):
+    """A socket with unread data is a passing state (CRIU: "netlink: The socket has data to read" fails the dump). A process of the
+    container (`ip monitor`, stopped) holds a netlink socket with queued events; a helper lets it read them 4 s after the host shutdown
+    began. The shutdown must still SAVE the container (the dump is tried again), and the container must come back with its memory."""
+    for r in range(rounds):
+        log(f"--- {rt.name}: host shutdown while a socket holds unread data (round {r + 1}/{rounds})")
+        # a container the boot path has just restored takes a moment before it answers exec (LXC: "Failed to get init pid")
+        ct_answers_exec(rt)
+        if rt.name == "incus":  # an Incus instance that was itself restored cannot be dumped again (LXC 6.0, "migration failed"): a fresh start first
+            req("POST", f"/containers/{rt.id}/stop", {})
+            req("POST", f"/containers/{rt.id}/start", {})
+            rt.start_counter()
+        exec_ct(rt.id, "apk add -q --no-cache iproute2 >/dev/null 2>&1; setsid nohup ip monitor link address >/dev/null 2>&1 & echo $! > /tmp/ipmon.pid; sleep 1; "
+                       "kill -STOP $(cat /tmp/ipmon.pid); ip addr add 10.77.0.1/32 dev lo; ip addr del 10.77.0.1/32 dev lo; sleep 1")
+        n0, m0 = rt.read()
+
+        def drain():
+            # the helper reads its queued events 4 s after the shutdown began. req(expect=None) never exits the process (fail() would
+            # end only this thread on the first refused exec: the container is frozen while a dump runs)
+            time.sleep(4)
+            for _ in range(60):
+                try:
+                    st, _b = req("POST", f"/containers/{rt.id}/exec", {"command": ["sh", "-c", "kill -CONT $(cat /tmp/ipmon.pid)"]},
+                                 expect=None, timeout=20)
+                    if st == 200:
+                        return
+                except Exception:  # noqa: BLE001
+                    pass
+                time.sleep(0.5)
+        th = threading.Thread(target=drain)
+        before = sh("grep -c 'socket with unread data' /tmp/api.log || true", rc_ok=True)
+        th.start()
+        out = host_stop()
+        th.join()
+        log("guests stop:\n  " + out.replace("\n", "\n  "))
+        check("saved container" in out and "State could not be saved" not in out,
+              f"{rt.name}: the shutdown saved the container although a socket held unread data at first")
+        check(rt.stopped(), f"{rt.name}: stopped by the save")
+        seen = ("trying again" in out) or sh("grep -c 'socket with unread data' /tmp/api.log || true", rc_ok=True) != before
+        if rt.name == "incus":  # lxc-checkpoint saves this container at once (its CRIU run does not trip over the stopped reader)
+            check(seen, f"{rt.name}: the first dump really met the unread data (and was tried again)")
+        else:
+            log(f"{rt.name}: the dump went through at once (no unread-data failure on this runtime; save and resume still checked)")
+        reboot_host()
+        wait_for(f"{rt.name}: container resumed by the boot path", rt.running)
+        time.sleep(3)
+        n1, m1 = rt.read()
+        check(m1 == m0 and n1 > n0, f"{rt.name}: resumed the same process ({n0} -> {n1}, marker kept)")
+        ct_answers_exec(rt)
+        exec_ct(rt.id, "kill -9 $(cat /tmp/ipmon.pid)")
+
+
 def run_runtime(name):
     rt = Rt(name)
     log(f"=== {name}")
@@ -239,6 +300,8 @@ def run_runtime(name):
     time.sleep(3)
     n1, m1 = rt.read()
     check(m1 == m0 and n1 > n0, f"{name}: boot path resumed the same process ({n0} -> {n1}, marker kept)")
+    if not rt.oci and os.environ.get("UNREAD_NETLINK", "1") == "1":  # system containers hold CAP_NET_ADMIN
+        unread_netlink_step(rt, int(os.environ.get("ROUNDS", "1")))
     req("POST", f"/containers/{rt.id}/stop", {}, expect=None)
     req("DELETE", f"/containers/{rt.id}", None, expect=204)
     log(f"{name}: PASSED")

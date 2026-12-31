@@ -689,6 +689,105 @@ async fn docker_running(name: &str) -> bool {
     .unwrap_or(true)
 }
 
+/// Pause between two tries of a dump that met a passing state.
+const TRANSIENT_DUMP_PAUSE: Duration = Duration::from_millis(1500);
+/// Tries at most (the first one included).
+const TRANSIENT_DUMP_TRIES: u32 = 5;
+
+/// CRIU refuses a dump while a socket still holds unread data or unsent
+/// bytes; both drain by themselves within moments.
+pub(crate) fn is_transient_dump_error(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("socket has data to read")
+        || m.contains("has data to read")
+        || m.contains("unsent data")
+}
+
+/// Run `attempt` again while it fails with a passing state, as long as the
+/// container is still running (a dump that stopped it cannot be repeated) and
+/// the whole `budget` is not used up. Each try gets the time that is left.
+/// Any other error, or the last transient one, is returned with the tries
+/// named, so the caller can tell the user what happened.
+pub(crate) async fn retry_transient_dump<T, F, Fut, R, RFut>(
+    budget: Duration,
+    pause: Duration,
+    mut attempt: F,
+    mut still_running: R,
+) -> Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+    R: FnMut() -> RFut,
+    RFut: std::future::Future<Output = bool>,
+{
+    let start = Instant::now();
+    let mut tries = 0u32;
+    loop {
+        tries += 1;
+        let left = budget.saturating_sub(start.elapsed());
+        let r = match tokio::time::timeout(left, attempt()).await {
+            Ok(r) => r,
+            Err(_) => {
+                return Err(Error::System(format!(
+                    "the container save did not finish within {} s",
+                    budget.as_secs()
+                )))
+            }
+        };
+        let e = match r {
+            Ok(v) => return Ok(v),
+            Err(e) => e,
+        };
+        let msg = e.to_string();
+        if !is_transient_dump_error(&msg) {
+            return Err(e);
+        }
+        let last = tries >= TRANSIENT_DUMP_TRIES || start.elapsed() + pause >= budget;
+        if last || !still_running().await {
+            return Err(Error::System(format!(
+                "{msg} (CRIU found a socket with unread data; tried {tries} time(s) within {} s and it did not clear)",
+                budget.as_secs()
+            )));
+        }
+        tracing::warn!(
+            "container dump met a socket with unread data (try {tries}); trying again: {msg}"
+        );
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Is the container still running after a failed dump? (CRIU resumes the processes of a failed dump, so normally yes; a retry is only
+/// worth it then. A probe that fails answers no: the save is not repeated on a guess.)
+async fn container_still_running(c: &super::Container) -> bool {
+    let name = c.name.clone();
+    let inspect = ["inspect", "-f", "{{.State.Running}}", name.as_str()].map(String::from);
+    let (prog, args): (&str, Vec<String>) = match c.runtime {
+        ContainerRuntime::Docker => ("docker", inspect.to_vec()),
+        ContainerRuntime::Podman => ("podman", inspect.to_vec()),
+        ContainerRuntime::Incus => ("incus", incus_list_args(&name)),
+        ContainerRuntime::Lxd => ("lxc", incus_list_args(&name)),
+        ContainerRuntime::Lxc => (
+            "lxc-info",
+            ["-n", name.as_str(), "-sH"].map(String::from).to_vec(),
+        ),
+    };
+    run(
+        Command::new(prog).args(&args),
+        "state probe",
+        Duration::from_secs(20),
+    )
+    .await
+    .map(|s| matches!(s.trim().to_ascii_lowercase().as_str(), "true" | "running"))
+    .unwrap_or(false)
+}
+
+fn incus_list_args(name: &str) -> Vec<String> {
+    let pattern = format!("^{name}$");
+    ["list", pattern.as_str(), "-c", "s", "-f", "csv"]
+        .map(String::from)
+        .to_vec()
+}
+
 impl ContainerManager {
     pub(super) async fn stored(&self, id: &str) -> Result<super::Container> {
         self.containers
@@ -730,12 +829,35 @@ impl ContainerManager {
     /// Incus/LXD/Podman keep it themselves. On failure the container is left
     /// as it was as far as the runtime allows (CRIU resumes the processes of
     /// a failed dump); the caller decides what to do next.
+    ///
+    /// A socket with unread data (CRIU: "netlink: The socket has data to
+    /// read") is a passing state: the dump is tried again a few times inside
+    /// `timeout`, which is the budget of the whole save, not of one try. The
+    /// final error names the number of tries.
     pub async fn save_container_state(
         &self,
         id: &str,
         dir: &Path,
         timeout: Duration,
     ) -> Result<ContainerSaveOutcome> {
+        let c = self.stored(id).await?;
+        let c2 = c.clone();
+        retry_transient_dump(
+            timeout,
+            TRANSIENT_DUMP_PAUSE,
+            || self.save_container_state_once(id, dir),
+            || async { container_still_running(&c2).await },
+        )
+        .await
+    }
+
+    async fn save_container_state_once(
+        &self,
+        id: &str,
+        dir: &Path,
+    ) -> Result<ContainerSaveOutcome> {
+        // The per-try time limit is applied by the retry wrapper.
+        let timeout = Duration::from_secs(86400);
         let c = self.stored(id).await?;
         let mut sup = support(&c.runtime).await;
         if sup.supported {
@@ -1325,6 +1447,90 @@ async fn prepare_dir(dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn dump_is_tried_again_while_a_socket_has_unread_data() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let n = AtomicU32::new(0);
+        let r = retry_transient_dump(
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            || async {
+                if n.fetch_add(1, Ordering::SeqCst) < 2 {
+                    Err(Error::System(
+                        "incus stop --stateful failed: (00.29) Error (criu/sk-netlink.c:77): netlink: The socket has data to read".into(),
+                    ))
+                } else {
+                    Ok(7)
+                }
+            },
+            || async { true },
+        )
+        .await;
+        assert_eq!(r.unwrap(), 7);
+        assert_eq!(n.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn dump_gives_up_clearly_and_never_retries_other_errors_or_a_stopped_guest() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let n = AtomicU32::new(0);
+        let r: Result<()> = retry_transient_dump(
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            || async {
+                n.fetch_add(1, Ordering::SeqCst);
+                Err(Error::System("netlink: The socket has data to read".into()))
+            },
+            || async { true },
+        )
+        .await;
+        let e = r.unwrap_err().to_string();
+        assert_eq!(n.load(Ordering::SeqCst), TRANSIENT_DUMP_TRIES);
+        assert!(e.contains("tried 5 time(s)"), "{e}");
+        let n = AtomicU32::new(0);
+        let r: Result<()> = retry_transient_dump(
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            || async {
+                n.fetch_add(1, Ordering::SeqCst);
+                Err(Error::System(
+                    "Can't open file root: Permission denied".into(),
+                ))
+            },
+            || async { true },
+        )
+        .await;
+        assert!(r.is_err());
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        let n = AtomicU32::new(0);
+        let r: Result<()> = retry_transient_dump(
+            Duration::from_secs(30),
+            Duration::from_millis(1),
+            || async {
+                n.fetch_add(1, Ordering::SeqCst);
+                Err(Error::System("The socket has data to read".into()))
+            },
+            || async { false },
+        )
+        .await;
+        assert!(r.is_err());
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn dump_retries_stay_inside_the_budget() {
+        let t = Instant::now();
+        let r: Result<()> = retry_transient_dump(
+            Duration::from_millis(300),
+            Duration::from_millis(100),
+            || async { Err(Error::System("The socket has data to read".into())) },
+            || async { true },
+        )
+        .await;
+        assert!(r.is_err());
+        assert!(t.elapsed() < Duration::from_secs(2));
+    }
+
     #[test]
     fn resume_marker_names_are_unique() {
         let a = resume_marker_name();

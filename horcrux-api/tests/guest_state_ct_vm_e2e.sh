@@ -18,7 +18,7 @@ hx_vm_up a "${HX_SSH_PORT:-2201}" 3072 2
 hx_vm_scp "$BIN" "a:/usr/local/bin/horcrux-api"
 hx_vm_scp "$HERE/guest_state_ct_vm_e2e.py" "a:/root/guest_state_ct_vm_e2e.py"
 rc=0
-hx_vm_ssh a "python3 /root/guest_state_ct_vm_e2e.py $*" || rc=$?
+hx_vm_ssh a "ROUNDS=${ROUNDS:-1} UNREAD_NETLINK=${UNREAD_NETLINK:-1} python3 /root/guest_state_ct_vm_e2e.py $*" || rc=$?
 if [ $rc -ne 0 ]; then
   echo "---- VM state"; hx_vm_ssh a "criu check 2>&1 | tail -3; docker ps -a; podman ps -a; incus list; lxc-ls -f" || true
 fi

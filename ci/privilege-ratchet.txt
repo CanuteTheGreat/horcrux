@@ -3,3 +3,4 @@
 #   add <family> <N> <why it cannot go through the helper yet>
 # Families: vm network storage services containers_nas. A line counts only while it is new relative to the merge base.
 add containers_nas 1 iSCSI: listing a LIO target's initiators (targetcli) next to the existing LIO target calls in the same file; the whole iSCSI service moves to the helper together, not call by call
+add containers_nas 1 read-only state probe (is the container still running after a failed CRIU dump) with the runtime's own CLI, next to the dump calls in the same file; the whole container save path moves to the helper together, not call by call
