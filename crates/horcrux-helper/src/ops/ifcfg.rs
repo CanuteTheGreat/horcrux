@@ -7,6 +7,10 @@ use super::{Ctx, OpError, OpResult};
 use crate::proto::IfName;
 
 fn managed(ctx: &Ctx, what: &str, name: &IfName) -> Result<(), OpError> {
+    if !ctx.enforce {
+        // a root API that runs the operations itself did these edits by name before: the kernel is the judge
+        return Ok(());
+    }
     match kind(ctx, name.as_str()) {
         None => Err(OpError::failed(format!(
             "{what}: {} does not exist",
