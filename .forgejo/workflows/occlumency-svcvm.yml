@@ -3,10 +3,11 @@ name: Occlumency USB VM and audio VM (nested KVM)
 # The USB VM and the audio VM of the Occlumency role (crates/horcrux-svcvm, tools/svcvm). The host kernel here is the hardened reference build of the Occlumency fragment
 # (no USB host stack, no sound, same build as occlumency-kernel.yml; built again here because artifacts do not cross workflows). L0 = this runner (KVM); L1 = that kernel with
 # a Debian userland under an emulated Intel IOMMU, with an emulated xHCI (hub, three keyboards, a disk), and an emulated Intel HDA codec whose output L0's QEMU records.
-# L1 claims both controllers with vfio-pci and runs the real supervisor, which starts the USB VM and the audio VM (L2, guest profile `svc`). The test plays the owner with
+# L1 claims both controllers with vfio-pci and runs the real supervisor, which starts the USB VM and the audio VM (L2): the PACKAGES `sys-apps/horcrux-usbvm-image` and `sys-apps/horcrux-audiovm-image`
+# installed from the binhost by a normal emerge, signed manifest and own kernel, checked by the host at every start (the lab builds no image or kernel of its own for them). The test plays the owner with
 # the real CLI and judges: nothing binds in the USB VM before the owner answers, a denied or unanswered keyboard stays dead, storage goes to one chosen domain,
 # a crashing / lying / flooding / hanging / boot-looping USB VM touches no domain and not the host, a domain's tone reaches the codec output and a muted domain's does not,
-# capture is closed. It does NOT prove: real hardware, real DMA isolation, real IOMMU groups, a real keyboard or sound card, or that data flows from the USB VM to a domain
+# capture is closed, and a changed / unsigned / wrong-key / older / wrong-kind image is refused with its real reason and the VM stays down. It does NOT prove: real hardware, real DMA isolation, real IOMMU groups, a real keyboard or sound card, or that data flows from the USB VM to a domain
 # (it does not yet: docs/OCCLUMENCY-USB-AUDIO.md "What this does not prove").
 on:
   push:
@@ -14,6 +15,11 @@ on:
     paths:
       - 'tools/svcvm/**'
       - 'tools/kernel/**'
+      - 'tools/image/**'
+      - 'tools/netvm/fetch-packaged-image.sh'
+      - 'ci/image-inventory.py'
+      - 'gentoo/sys-apps/horcrux-usbvm-image/**'
+      - 'gentoo/sys-apps/horcrux-audiovm-image/**'
       - 'crates/horcrux-svcvm/**'
       - 'crates/horcrux-netvm/src/vsock.rs'
       - 'horcrux-cli/src/commands/svcvm.rs'
@@ -101,7 +107,7 @@ jobs:
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates python3 busybox-static file cpio gzip debootstrap e2fsprogs qemu-system-x86 qemu-utils alsa-utils clang libvirt-dev libpam0g-dev >/dev/null
+          sudo apt-get install -y -qq --no-install-recommends build-essential flex bison bc libssl-dev libelf-dev xz-utils curl ca-certificates python3 busybox-static file cpio gzip gnupg debootstrap e2fsprogs qemu-system-x86 qemu-utils alsa-utils clang libvirt-dev libpam0g-dev >/dev/null
           ls -l /dev/kvm || { echo "::error::no /dev/kvm: the nested USB/audio VM test needs KVM"; exit 1; }
       - uses: actions/download-artifact@v3
         with:
@@ -119,8 +125,10 @@ jobs:
         run: cargo test -p horcrux-svcvm --features supervisor
       - name: Build the horcrux CLI
         run: cargo build -p horcrux-cli
-      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 USB VM, audio VM, domains)
-        run: bash tools/svcvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux"
+      - name: Install the USB VM and audio VM image PACKAGES from the binhost (a normal emerge, binary packages, release-key-signed manifests)
+        run: bash tools/netvm/fetch-packaged-image.sh /tmp/pkg-image sys-apps/horcrux-usbvm-image sys-apps/horcrux-audiovm-image
+      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 = the PACKAGED USB VM and audio VM, hostile USB VM, refused images, domains)
+        run: bash tools/svcvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux" /tmp/pkg-image/usbvm /tmp/pkg-image/audiovm
       - name: Evidence (always)
         if: always()
         run: |
@@ -134,6 +142,9 @@ jobs:
           path: |
             /tmp/occ-svcvm/result/result.json
             /tmp/occ-svcvm/result/l1-serial.log
+            /tmp/occ-svcvm/inventory-usbvm.json
+            /tmp/occ-svcvm/inventory-audiovm.json
+            /tmp/pkg-image/package.txt
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

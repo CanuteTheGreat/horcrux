@@ -89,6 +89,14 @@ chk("svcvm_unprivileged.no-new-privs-empty-caps", g("usbvm-nonewprivs") == "1" a
 chk("svcvm_unprivileged.owns-the-vfio-group", num("usbvm-vfio-fd") >= 1 and num("audiovm-vfio-fd") >= 1, f"{g('usbvm-vfio-fd')} {g('audiovm-vfio-fd')}")
 chk("svcvm_unprivileged.no-disk-no-net-on-the-usb-vm", g("usbvm-cmdline-has-disk-or-net") == "0", g("usbvm-cmdline-has-disk-or-net"))
 chk("supervisor-reports-isolated", (g("supervisor-isolated") or "").lower() == "true", g("supervisor-isolated"))
+# ---- both VMs run the PACKAGES: the kernel and the initramfs of the manifest, from the host's own verified store copy, under the release key the host pins
+for vm, pre in (("usbvm", "usbvm"), ("audiovm", "audiovm")):
+    k = g(f"{vm}-kernel") or ""
+    chk(f"packaged_images.{vm}-boots-the-packaged-kernel-from-the-verified-store", re.search(rf"-kernel \S*occlumency/{pre}/images/\S*vmlinuz", k) is not None, k)
+    st = g(f"{vm}-image-status") or ""
+    chk(f"packaged_images.{vm}-image-active-and-verified", "active:" in st and "Some" in st.split("active:")[1].split("|")[0], st)
+chk("packaged_images.usbvm-initramfs-is-the-packaged-one", re.search(r"-initrd \S*occlumency/usbvm/images/\S*initrd\.img", g("usbvm-initrd") or "") is not None, g("usbvm-initrd"))
+chk("packaged_images.no-refusal-note-while-the-images-are-good", not (g("usbvm-image-note") or "").strip(), g("usbvm-image-note"))
 chk("audio-vm-sees-the-codec", "pcm=yes" in (g("audiovm-console-sound") or ""), g("audiovm-console-sound"))
 
 if phase("usb"):
@@ -137,6 +145,23 @@ if phase("audio"):
     chk("no_capture.owner-cannot-allow-capture", rc("refuse-capture-via-cli") != 0 or "capture" in (g("refuse-capture-via-cli") or "").lower(), g("refuse-capture-via-cli"))
     chk("audio_vm_crash_contained", g("audio-crash-restarted") == "yes" and g("audio-crash-usbvm-untouched") == "yes" and g("audio-crash-domain-untouched") == "yes",
         f"{g('audio-crash-restarted')} {g('audio-crash-usbvm-untouched')} {g('audio-crash-domain-untouched')}")
+if phase("image"):
+    # a refused image: the VM does not start, USB stays locked / sound stays off, and the owner is told the real reason on the page's data and on the command line
+    CASES = [("usb-changed", "usb", r"initrd\.img.*not the signed|changed"), ("usb-changed-kernel", "usb", r"vmlinuz.*not the signed|changed"),
+             ("usb-unsigned", "usb", r"manifest\.json\.asc|missing signature"), ("usb-wrongkey", "usb", r"does not verify|signature"),
+             ("usb-wrongkind", "usb", r"kind .* is not the USB VM image"), ("audio-changed", "audio", r"initrd\.img.*not the signed|changed")]
+    for n, vm, why in CASES:
+        who = "USB is locked" if vm == "usb" else "sound is off"
+        chk(f"image_refused.{n}.state-backoff-or-failed", g(f"img-{n}-state") in ("backoff", "failed"), g(f"img-{n}-state"))
+        chk(f"image_refused.{n}.vm-is-not-running", g(f"img-{n}-up") == "no" and g(f"img-{n}-qemu") == "0", f"up={g(f'img-{n}-up')} qemu={g(f'img-{n}-qemu')}")
+        chk(f"image_refused.{n}.controller-stays-with-vfio-pci-host-bus-empty", g(f"img-{n}-driver") == "vfio-pci" and (vm != "usb" or g(f"img-{n}-host-usb") == "0"), f"{g(f'img-{n}-driver')} host-usb={g(f'img-{n}-host-usb')}")
+        m = g(f"img-{n}-message") or ""
+        chk(f"image_refused.{n}.page-message-says-the-real-reason", who in m and re.search(why, m, re.I) is not None, m)
+        c = g(f"img-{n}-cli") or ""
+        chk(f"image_refused.{n}.command-line-shows-it-too", c.startswith("!") and re.search(why, c, re.I) is not None, c)
+        chk(f"image_refused.{n}.verify-command-gives-the-same-reason", re.search(why, g(f"img-{n}-verify") or "", re.I) is not None, g(f"img-{n}-verify"))
+    chk("image_refused.usb-older.not-started-and-says-older", g("img-usb-older-up") == "no" and re.search(r"older", g("img-usb-older-message") or "", re.I) is not None, f"{g('img-usb-older-up')} {g('img-usb-older-message')}")
+    chk("image_refused.good-packages-run-again-after-the-cases", g("img-restored") == "usb=yes audio=yes", g("img-restored"))
 ok = all(c["ok"] for c in checks)
 json.dump({"ok": ok, "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs, "audio": ASUM}, open(os.path.join(out, "result.json"), "w"), indent=1)
 for c in checks: print(("PASS " if c["ok"] else "FAIL ") + c["name"] + (f"  [{c['detail']}]" if not c["ok"] or len(sys.argv) > 6 else ""))

@@ -48,17 +48,23 @@ say iommu-groups "$(ls /sys/kernel/iommu_groups | wc -l)"
 say xhci-group-members "$(ls /sys/bus/pci/devices/$XHCI/iommu_group/devices | wc -l)"
 chmod 0666 /dev/net/tun 2>/dev/null
 
-cfg() { # cfg USB_HOSTILE_MODE [AUDIO_HOSTILE_MODE]
+# The VMs boot the PACKAGES (what `emerge sys-apps/horcrux-usbvm-image horcrux-audiovm-image` installs in /usr/share/horcrux/{usbvm,audiovm}): the host verifies them
+# against the pinned release key at every start and boots its own copy. Only a hostile USB VM is not a package (a package must not contain one): image_source = "files",
+# the lab's own hostile initramfs, the PACKAGED USB VM kernel.
+PK=/usr/share/horcrux
+L2KP=$PK/audiovm/vmlinuz   # the kernel of the lab's domain guests: any of the two (vsock and a console are all a domain needs)
+cfg() { # cfg [USB_HOSTILE_MODE]
 	local ua="hx_lab=1 loglevel=4 $L2K"; local aa="hx_lab=1 loglevel=4 $L2K"
-	[ -n "$1" ] && ua="$ua hx_hostile=$1"; [ -n "$2" ] && aa="$aa hx_hostile=$2"
+	local usrc=""
+	[ -n "$1" ] && ua="$ua hx_hostile=$1" && usrc="image_source = \"files\"
+kernel = \"$PK/usbvm/vmlinuz\"
+initrd = \"/opt/l2/initrd-usbvm-hostile.gz\""
 	cat > /etc/horcrux/occlumency/svcvm.toml <<EOT
 [usb]
 enabled = true
 devices = ["$XHCI"]
 mem_mb = 256
-image_source = "files"
-kernel = "/opt/l2/svc.bzImage"
-initrd = "/opt/l2/initrd-usbvm.gz"
+$usrc
 append = "$ua"
 hang_secs = 20
 boot_secs = 90
@@ -68,10 +74,23 @@ restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
 enabled = true
 devices = ["$HDA"]
 mem_mb = 256
-image_source = "files"
-kernel = "/opt/l2/svc.bzImage"
-initrd = "/opt/l2/initrd-audiovm.gz"
 append = "$aa"
+hang_secs = 20
+boot_secs = 90
+restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
+EOT
+}
+cfg_img() { # cfg_img VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: only that VM, from that package directory, with that store and that pinned key
+	local dev="$XHCI"; [ "$1" = audio ] && dev="$HDA"
+	cat > /etc/horcrux/occlumency/svcvm.toml <<EOT
+trust_key = "$4"
+[$1]
+enabled = true
+devices = ["$dev"]
+mem_mb = 256
+image_dir = "$2"
+image_store = "$3"
+append = "hx_lab=1 loglevel=4 $L2K"
 hang_secs = 20
 boot_secs = 90
 restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
@@ -107,12 +126,20 @@ say audiovm-seccomp "$(awk '/^Seccomp:/{print $2}' /proc/$AQ/status)"
 say audiovm-vfio-fd "$(ls -l /proc/$AQ/fd 2>/dev/null | grep -c /dev/vfio/)"
 say supervisor-isolated "$(jq_ $RUN/usbvm-status.json "d.get('isolated')")"
 say audiovm-console-sound "$(grep 'OCCA|snd' $LOG/audiovm-console.log | tail -1 | tr -d '\r')"
+# the VMs run the PACKAGES: the kernel in QEMU's command line is the host's own verified copy of the package's, and the host says which image is active
+say usbvm-kernel "$(tr '\0' ' ' < /proc/$UQ/cmdline | grep -o -- '-kernel [^ ]*')"
+say audiovm-kernel "$(tr '\0' ' ' < /proc/$AQ/cmdline | grep -o -- '-kernel [^ ]*')"
+say usbvm-initrd "$(tr '\0' ' ' < /proc/$UQ/cmdline | grep -o -- '-initrd [^ ]*')"
+say usbvm-image-status "$(horcrux svcvm image status usb 2>&1 | tr '\n' '|')"
+say audiovm-image-status "$(horcrux svcvm image status audio 2>&1 | tr '\n' '|')"
+say usbvm-image-note "$(cat $RUN/usbvm-image.json 2>/dev/null)"
+say vm-messages "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['usb']['message'],d['audio']['message'])")"
 say audiovm-mixer "$(grep 'OCCA|mixer' $LOG/audiovm-console.log | head -8 | tr -d '\r' | tr '\n' ';' | cut -c1-900)"
 
 # long-lived domains: their pid and vsock device are the "untouched" evidence for every hostile case below
 for n in w1 u1; do
 	qemu-system-x86_64 -name dom-$n -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
-		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K hx_hold=1" -serial file:$LOG/dom-$n.log \
+		-kernel $L2KP -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K hx_hold=1" -serial file:$LOG/dom-$n.log \
 		-device vhost-vsock-pci,guest-cid=$([ $n = w1 ] && echo 1401 || echo 1402) -pidfile /run/dom-$n.pid -daemonize
 done
 DPID_W=$(cat /run/dom-w1.pid); DPID_U=$(cat /run/dom-u1.pid)
@@ -252,10 +279,55 @@ say recovery-pending "$(jq_ $RUN/usb-devices.json "len(d['pending'])")"
 say recovery-domain-untouched "$(domains_same && echo yes || echo no)"
 fi
 
+# ------------------------------------------------------------- the packaged images are checked at every start: a failed check keeps USB locked and sound off
+if want image; then
+say phase image
+flip() { python3 - "$1" <<'P'
+import sys
+p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)
+P
+}
+badcopy() { rm -rf /tmp/bad/$1; mkdir -p /tmp/bad/$1; cp -r $PK/$2 /tmp/bad/$1/$2; }
+img_case() { # img_case NAME VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: the VM must NOT start, and the owner must be told why
+	local n=$1 vm=$2 vmn=${2}vm
+	stop_all; reset_state; rm -rf "$4"
+	cfg_img $vm "$3" "$4" "$5"; start_sup
+	wait_for 60 bash -c "grep -Eq '\"state\": ?\"(backoff|failed)\"' $RUN/$vmn-status.json 2>/dev/null"
+	sleep 2
+	say img-$n-state "$(jq_ $RUN/$vmn-status.json "d.get('state')")"
+	say img-$n-up "$([ -f $RUN/$vmn.up ] && echo yes || echo no)"
+	say img-$n-qemu "$(pgrep -x hx-$vmn | wc -l)"
+	say img-$n-driver "$(basename $(readlink /sys/bus/pci/devices/$([ $vm = usb ] && echo $XHCI || echo $HDA)/driver 2>/dev/null))"
+	say img-$n-host-usb "$(ls /sys/bus/usb/devices 2>/dev/null | wc -l)"
+	say img-$n-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['$vm']['message'])")"
+	say img-$n-cli "$(horcrux svcvm status | grep '^  !' | tr '\n' ' ' | cut -c1-500)"
+	say img-$n-verify "$(horcrux svcvm image verify $vm "$3" --key "$5" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+}
+badcopy changed usbvm; flip /tmp/bad/changed/usbvm/initrd.img
+img_case usb-changed usb /tmp/bad/changed/usbvm /tmp/bad/store1 $PK/keys/release-signing.asc
+badcopy kernel usbvm; flip /tmp/bad/kernel/usbvm/vmlinuz
+img_case usb-changed-kernel usb /tmp/bad/kernel/usbvm /tmp/bad/store2 $PK/keys/release-signing.asc
+badcopy unsigned usbvm; rm -f /tmp/bad/unsigned/usbvm/manifest.json.asc
+img_case usb-unsigned usb /tmp/bad/unsigned/usbvm /tmp/bad/store3 $PK/keys/release-signing.asc
+img_case usb-wrongkey usb $PK/usbvm /tmp/bad/store4 /opt/l2/other-key.asc
+mkdir -p /tmp/bad/store5; echo '{"newest": 99999999999}' > /tmp/bad/store5/state.json   # a host that already accepted a newer image meets this older (replayed) one
+stop_all; reset_state; cfg_img usb $PK/usbvm /tmp/bad/store5 $PK/keys/release-signing.asc; start_sup
+wait_for 60 bash -c "grep -Eq '\"state\": ?\"(backoff|failed)\"' $RUN/usbvm-status.json 2>/dev/null"; sleep 2
+say img-usb-older-up "$([ -f $RUN/usbvm.up ] && echo yes || echo no)"
+say img-usb-older-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['usb']['message'])")"
+img_case usb-wrongkind usb $PK/audiovm /tmp/bad/store6 $PK/keys/release-signing.asc
+badcopy achanged audiovm; flip /tmp/bad/achanged/audiovm/initrd.img
+img_case audio-changed audio /tmp/bad/achanged/audiovm /tmp/bad/store7 $PK/keys/release-signing.asc
+# the way back: the real packages and a restart give both VMs back
+stop_all; reset_state; cfg ""; start_sup
+wait_for 150 usbup; wait_for 120 audioup
+say img-restored "usb=$([ -f $RUN/usbvm.up ] && echo yes || echo no) audio=$([ -f $RUN/audiovm.up ] && echo yes || echo no)"
+fi
+
 # ------------------------------------------------------------- audio
 mkdom() { # mkdom NAME CID KERNEL_ARGS: a domain guest with a vsock device and nothing else
 	qemu-system-x86_64 -name dom-$1 -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
-		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K $3" \
+		-kernel $L2KP -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K $3" \
 		-serial file:$LOG/dom-$1.log -device vhost-vsock-pci,guest-cid=$2 -pidfile /run/dom-$1.pid -daemonize
 }
 if want audio; then

@@ -6,8 +6,9 @@
  * The kernel of this VM starts every device UNAUTHORIZED (usbcore.authorized_default=0) and every interface unauthorized (interface_authorized_default=0, set here):
  * no driver binds to anything the host did not approve. The host decides; this program reads descriptors and writes sysfs `authorized` files, nothing else.
  * It executes nothing it is sent and takes no file name from the network except a port path that is checked against the sysfs naming pattern.
- * Hostile modes (lab only, `hx-usb-agent MODE`): lie (swaps keyboard and disk classes, adds fake keyboards), flood (more devices than the host accepts, and an
- * endless line), hang (stops answering after 10 s), crash (exits at once). Static build: gcc -O2 -static -o hx-usb-agent usb-agent.c */
+ * The PRODUCT build (the packaged USB VM image) has nothing else in it. The lab builds a second, hostile variant of the same file (gcc -DHX_LAB_HOSTILE, `hx-usb-agent MODE`):
+ * lie (swaps keyboard and disk classes, adds fake keyboards), flood (more devices than the host accepts, and an endless line), hang (stops answering after 10 s), crash
+ * (exits at once). It only ever runs in a lab VM whose initramfs is made by tools/svcvm/build-initramfs.sh, never in a package. */
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
@@ -115,18 +116,22 @@ static int list_devices(char *out, size_t cap, int fake) {
 		snprintf(f, sizeof f, SYS "/%s/product", names[i]); rd(f, prod, sizeof prod);
 		clean(ser); clean(prod);
 		int cls[16][4]; int k = ifaces_of(names[i], cls);
+#ifdef HX_LAB_HOSTILE
 		if (fake == 1) for (int j = 0; j < k; j++) { /* the lie: keyboards are disks, disks are keyboards */
 			if (cls[j][0] == 3) { cls[j][0] = 8; cls[j][1] = 6; cls[j][2] = 80; }
 			else if (cls[j][0] == 8) { cls[j][0] = 3; cls[j][1] = 1; cls[j][2] = 1; }
 		}
+#endif
 		o += snprintf(out + o, cap - o, "%s{\"path\":\"%s\",\"vid\":\"%s\",\"pid\":\"%s\",\"serial\":\"%s\",\"product\":\"%s\",\"ifaces\":[", first ? "" : ",", names[i], vid, pid, ser, prod);
 		first = 0;
 		for (int j = 0; j < k; j++) o += snprintf(out + o, cap - o, "%s[%d,%d,%d]", j ? "," : "", cls[j][0], cls[j][1], cls[j][2]);
 		o += snprintf(out + o, cap - o, "]}");
 		free(names[i]);
 	}
+#ifdef HX_LAB_HOSTILE
 	if (fake == 1) for (int j = 0; j < 3; j++) /* invented keyboards that do not exist */
 		o += snprintf(out + o, cap - o, "%s{\"path\":\"1-%d\",\"vid\":\"dead\",\"pid\":\"beef\",\"serial\":\"FAKE%d\",\"product\":\"Totally Real Keyboard\",\"ifaces\":[[3,1,1]]}", first && !j ? "" : ",", 20 + j, j);
+#endif
 	o += snprintf(out + o, cap - o, "]}\n");
 	return (int)o;
 }
@@ -165,8 +170,11 @@ static void handle(int c, char *buf) {
 		if (write(c, out, l) < 0) {}
 		return;
 	}
+#ifdef HX_LAB_HOSTILE
 	if (!strcmp(mode, "hang") && time(NULL) - started > 10) { for (;;) pause(); }
+#endif
 	if (strstr(buf, "\"list\"")) {
+#ifdef HX_LAB_HOSTILE
 		if (!strcmp(mode, "flood")) { /* 64 devices (the host takes 32), then an endless line without a newline */
 			size_t o = snprintf(out, sizeof out, "{\"ok\":true,\"devices\":[");
 			for (int i = 0; i < 64; i++) o += snprintf(out + o, sizeof out - o, "%s{\"path\":\"1-%d\",\"vid\":\"0627\",\"pid\":\"0001\",\"serial\":\"F%d\",\"product\":\"x\",\"ifaces\":[[3,1,1]]}", i ? "," : "", i + 1, i);
@@ -176,6 +184,7 @@ static void handle(int c, char *buf) {
 			for (int i = 0; i < 64; i++) if (write(c, junk, sizeof junk) < 0) break;
 			return;
 		}
+#endif
 		int l = list_devices(out, sizeof out, !strcmp(mode, "lie") ? 1 : 0);
 		if (write(c, out, l) < 0) {}
 		return;
@@ -196,9 +205,13 @@ static void handle(int c, char *buf) {
 }
 
 int main(int argc, char **argv) {
-	if (argc > 1) mode = argv[1];
 	started = time(NULL);
+#ifdef HX_LAB_HOSTILE
+	if (argc > 1) mode = argv[1];
 	if (!strcmp(mode, "crash")) return 3;
+#else
+	(void)argc; (void)argv;
+#endif
 	int s = socket(AF_VSOCK, SOCK_STREAM, 0);
 	struct sockaddr_vm a = { .svm_family = AF_VSOCK, .svm_port = 4300, .svm_cid = VMADDR_CID_ANY };
 	if (s < 0 || bind(s, (void *)&a, sizeof a) || listen(s, 4)) { perror("bind/listen"); return 1; }

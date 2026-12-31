@@ -1,9 +1,12 @@
 #!/bin/sh
 # /init of the USB VM (initramfs). The kernel starts every device unauthorized; the host approves through hx-usb-agent (vsock 4300).
+# Nothing else runs here: no login, no shell on a console (the console is output only), no network. `hx_lab=1` on the kernel command line (set by the host's svcvm.toml
+# `append`) only makes it print what the kernel did with each USB device, one line per change. `hx_hostile=` is honoured ONLY in the lab's own hostile initramfs
+# (it carries /hx-lab-hostile); the packaged image ignores it.
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null
 CMD=$(cat /proc/cmdline)
 opt() { echo "$CMD" | tr ' ' '\n' | sed -n "s/^$1=//p" | head -1; }
-LAB=$(opt hx_lab); HOSTILE=$(opt hx_hostile)
+LAB=$(opt hx_lab); HOSTILE=""; [ -e /hx-lab-hostile ] && HOSTILE=$(opt hx_hostile)
 [ -n "$LAB" ] && echo "OCCU|boot|hostile=${HOSTILE:-none} authorized_default=$(cat /sys/module/usbcore/parameters/authorized_default 2>/dev/null)"
 if [ -n "$LAB" ]; then
 	# lab telemetry: one line per device whenever anything changes: the device's `authorized`, how many of its interfaces have a driver, and the input / disk

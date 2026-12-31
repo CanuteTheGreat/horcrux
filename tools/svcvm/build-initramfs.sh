@@ -1,8 +1,10 @@
 #!/bin/bash
-# build-initramfs.sh ROLE OUT.cpio.gz   ROLE: usbvm | audiovm | domain
-# From the host's busybox-static (apt: busybox-static), our static agents, and for the audio VM aplay with its libraries and alsa.conf (apt: alsa-utils).
-# The USB VM and the audio VM have NO login of any kind: no getty, no shell on a console, no ssh, no key. RAM only. Lab telemetry (`OCCU|`/`OCCA|` lines on the
-# output-only serial console) is printed only when the kernel command line has hx_lab=1.
+# build-initramfs.sh ROLE OUT.cpio.gz   ROLE: usbvm-hostile | domain      (LAB ONLY: the USB VM and the audio VM of a host are the packages sys-apps/horcrux-usbvm-image and
+# horcrux-audiovm-image, built by tools/svcvm/package-image/build.sh; this script makes the two things a package must not contain)
+#   usbvm-hostile  the USB VM's own init and agent compiled with -DHX_LAB_HOSTILE (a lying, flooding, hanging, crashing USB VM) + the marker /hx-lab-hostile that makes /init
+#                  honour hx_hostile=; the lab runs it with the PACKAGED USB VM kernel (image_source = "files")
+#   domain         a guest of the host with a vsock device that plays a tone to the host's sound relay (tools/svcvm/pcm.c)
+# From the host's busybox-static (apt: busybox-static) and our static programs.
 set -euo pipefail
 ROLE=${1:?role}; OUT=$(realpath -m "${2:?out}")
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -12,15 +14,7 @@ BB=$(command -v busybox); file "$BB" | grep -q 'statically linked' || { echo "$B
 cp "$BB" "$T/bin/busybox"
 for a in sh ash mount umount sleep cat echo printf head tr cut sed grep ls kill ps basename dirname cp mkdir rm date uname dmesg poweroff reboot sync readlink wc find; do ln -sf busybox "$T/bin/$a"; done
 case "$ROLE" in
-usbvm)   gcc -O2 -static -o "$T/bin/hx-usb-agent" "$HERE/usb-agent.c"; cp "$HERE/init-usbvm.sh" "$T/init" ;;
-audiovm)
-	gcc -O2 -static -o "$T/bin/hx-audio-agent" "$HERE/audio-agent.c"
-	AP=$(command -v aplay) || { echo "aplay missing (apt install alsa-utils)" >&2; exit 2; }
-	AM=$(command -v amixer) || { echo "amixer missing (apt install alsa-utils)" >&2; exit 2; }
-	cp "$AP" "$T/bin/aplay"; cp "$AM" "$T/bin/amixer"   # amixer: an HDA codec starts with its output switches off; the init script switches the PLAYBACK ones on
-	for l in $(ldd "$AP" "$AM" | awk '/=>/{print $3} /ld-linux/{print $1}' | sort -u); do mkdir -p "$T$(dirname "$l")"; cp -L "$l" "$T$l"; done
-	mkdir -p "$T/usr/share"; cp -rL /usr/share/alsa "$T/usr/share/alsa"
-	cp "$HERE/init-audiovm.sh" "$T/init" ;;
+usbvm-hostile) gcc -O2 -static -DHX_LAB_HOSTILE -o "$T/bin/hx-usb-agent" "$HERE/usb-agent.c"; cp "$HERE/init-usbvm.sh" "$T/init"; : > "$T/hx-lab-hostile" ;;
 domain)  gcc -O2 -static -o "$T/bin/hx-pcm" "$HERE/pcm.c" -lm; cp "$HERE/init-domain.sh" "$T/init" ;;
 *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac
