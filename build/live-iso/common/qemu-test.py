@@ -3066,13 +3066,18 @@ sync
     UPDATER_FINDING_SH = r"""
 S=$(cat /var/tmp/pf-fallback.start 2>/dev/null); E=$(cat /var/tmp/pf-fallback.end 2>/dev/null)
 echo "UPDATER-SECONDS $(( ${E:-0} - ${S:-0} ))"
-L=/var/tmp/pf-fallback.log
-echo "UPDATER-BINARY $(grep -c '^>>> Emerging binary' $L)"
-grep -E '^>>> Emerging \([0-9]+ of [0-9]+\) ' $L | sed -E 's/^>>> Emerging \([0-9]+ of [0-9]+\) ([^ ]+).*/\1/' | while read -r a; do
-  s=$(grep -F '>>> emerge (' /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
-  e=$(grep -F '::: completed emerge (' /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
-  echo "UPDATER-SOURCE $a secs=$(( ${e:-0} - ${s:-0} ))"
+# every merge that completed during the run (emerge.log: "<epoch>:  ::: completed emerge (N of M) cat/pkg-ver to /"); a package installed from a binary has BINPKGMD5 in its
+# vdb entry, one built here does not
+b=0
+for a in $(awk -F: -v s="${S:-0}" -v e="${E:-0}" '$1>=s && $1<=e && /::: completed emerge \(/ {sub(/.*completed emerge \([0-9]+ of [0-9]+\) /,""); sub(/ to .*/,""); print}' /var/log/emerge.log); do
+  if [ -f /var/db/pkg/$a/BINPKGMD5 ]; then b=$((b+1)); continue; fi
+  st=$(grep -F ">>> emerge (" /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
+  en=$(grep -F "::: completed emerge (" /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
+  echo "UPDATER-SOURCE $a secs=$(( ${en:-0} - ${st:-0} ))"
 done
+echo "UPDATER-BINARY $b"
+echo "UPDATER-LOG $(ls -t /var/log/horcrux-autoupdate/*.log 2>/dev/null | head -1)"
+tail -n 12 /var/tmp/pf-fallback.log | sed 's/^/UPDATER-TAIL /'
 echo UPDATER-DONE
 """
 
@@ -3115,7 +3120,7 @@ echo UPDATER-DONE
             # an image older than the horcrux-release fix (ebuild pkg_postinst drops baselayout's claim on /usr/lib/os-release) still carries that claim, and the
             # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
             un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q \"^obj /usr/lib/os-release \" /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i \"\\\\#^obj /usr/lib/os-release #d\" $c; done; "   # no single quote: it is sent inside sh -c '...'
-            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '" + un + "date +%s > /var/tmp/pf-fallback.start; rm -f /run/horcrux-autoupdate.hold; horcrux-autoupdate run > /var/tmp/pf-fallback.log 2>&1; rc=$?; "
+            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '" + un + "umask 022; date +%s > /var/tmp/pf-fallback.start; rm -f /run/horcrux-autoupdate.hold; horcrux-autoupdate run > /var/tmp/pf-fallback.log 2>&1; rc=$?; "
               ": > /run/horcrux-autoupdate.hold; (eix-update -q >/dev/null 2>&1 || true); date +%s > /var/tmp/pf-fallback.end; echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
             out = ""; rc = 255
             for _ in range(int(T(5400)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one

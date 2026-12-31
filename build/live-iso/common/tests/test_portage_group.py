@@ -122,6 +122,17 @@ class Gate(unittest.TestCase):
     def test_good(self):
         self.assertTrue(HG.portage_group_verdict(self.GOOD)[0])
 
+    def test_the_commands_run_as_the_admin_user_start_in_a_directory_that_user_can_enter(self):
+        """fresh-install run 72565: after the on-box update a newer findutils printed "Failed to restore initial working directory /root: Permission denied" (setpriv keeps
+        root's cwd), which was counted as an unreadable /etc/portage file and as an eix "permission denied". Every run() of the script starts in /."""
+        sc = HG.portage_group_script("hxadmin")
+        self.assertEqual(sc.count('cd /; $1"'), 2)         # setpriv and su variants
+        self.assertNotIn('sh -c "$1"', sc)
+        self.assertNotIn('-c "$1" $U', sc)
+        # the verdict itself is unchanged: a real unreadable file still fails
+        bad = self.GOOD.replace("CFG-BAD 0", "CFG-BAD 1\nCFG-UNREADABLE /etc/portage/make.conf")
+        self.assertFalse(HG.portage_group_verdict(bad)[0])
+
     def test_offline_install_needs_no_tree(self):
         """a guest without internet never syncs a tree: eix answering 'No matches' from a valid cache is the expected state there, and only there"""
         o = self.GOOD.replace("EIX-RC=0", "EIX-RC=1").replace("EIX [I] sys-apps/portage (3.0.83-r1@11/17/2026): The package management system", "EIX No matches found")

@@ -148,11 +148,14 @@ def editor_defaults_gate(sh, step):
 
 
 def portage_group_script(user):
-    """shell (run as root) that reports the admin user's groups and runs equery + eix AS that user (setpriv: no PAM, no password; su otherwise)"""
+    """shell (run as root) that reports the admin user's groups and runs equery + eix AS that user (setpriv: no PAM, no password; su otherwise).
+    Each command starts in / : setpriv keeps the caller's directory (/root), which the admin user cannot enter, and a findutils newer than the image's
+    answers "Failed to restore initial working directory /root: Permission denied" on stderr; merged into the output that counted as an unreadable
+    config file and as an eix "permission denied" (fresh-install run 72565, after the on-box update). The access test itself is unchanged."""
     return (f"U={user}; id -nG $U 2>&1 | sed 's/^/GROUPS /'; "
             "G=$(id -g $U); H=$(getent passwd $U | cut -d: -f6); "
             "run() { if command -v setpriv >/dev/null 2>&1; then setpriv --reuid=$U --regid=$G --init-groups env -i HOME=$H USER=$U "
-            "PATH=/usr/local/bin:/usr/bin:/bin:/opt/bin sh -c \"$1\"; else su -l -s /bin/sh -c \"$1\" $U; fi; }; "
+            "PATH=/usr/local/bin:/usr/bin:/bin:/opt/bin sh -c \"cd /; $1\"; else su -l -s /bin/sh -c \"cd /; $1\" $U; fi; }; "
             "out=$(run 'equery -q -C list sys-apps/portage' 2>&1); echo \"EQUERY-RC=$?\"; echo \"$out\" | tail -3 | sed 's/^/EQ /'; "
             "out=$(run 'eix -e -c --nocolor portage' 2>&1); echo \"EIX-RC=$?\"; echo \"$out\" | head -8 | sed 's/^/EIX /'; "
             # effective access (access(2) as that user, so group ownership, the directories above and ACLs all count), never mode bits:
