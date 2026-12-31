@@ -584,7 +584,7 @@ mod tests {
                 match want {
                     None => assert!(r.is_ok(), "run {i}: {:?}", r.err()),
                     Some(w) => {
-                        let e = r.err().expect("nft failed").msg;
+                        let e = r.expect_err("nft failed").msg;
                         assert!(e.contains(w), "run {i}: {e}");
                     }
                 }
