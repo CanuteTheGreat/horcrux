@@ -22,6 +22,7 @@ Set HX_COLLECT=1 to report all failures (default: the first one ends the run).
 import base64
 import json
 import os
+import re
 import subprocess
 import textwrap
 import time
@@ -33,8 +34,11 @@ COMMANDS = []  # (group, argv) of every CLI command that was run and checked
 VM = "ls-vm"
 
 # Messages that mean "the front door was wrong", whatever the command is.
-DOOR_ERRORS = ("does not offer", "local admin socket", "local node only", "401", "Unauthorized",
-               "Authentication", "403", "Forbidden", "Permission check failed")
+# "401"/"403" are matched as whole numbers: `user list` prints random UUIDs, and one of them
+# contains "401" or "403" now and then (a bare substring made this test flaky).
+DOOR_ERRORS = ("does not offer", "local admin socket", "local node only", "Unauthorized",
+               "Authentication", "Forbidden", "Permission check failed")
+DOOR_CODES = re.compile(r"(?<![0-9A-Za-z-])(401|403)(?![0-9A-Za-z-])")
 
 
 def log(m):
@@ -281,7 +285,7 @@ SWEEP = [
 def scenario_sweep():
     for group, argv in SWEEP:
         rc, out = cli(*argv)
-        door = [m for m in DOOR_ERRORS if m in out]
+        door = [m for m in DOOR_ERRORS if m in out] + DOOR_CODES.findall(out)
         check(rc != 2 and "unrecognized" not in out, f"`horcrux {' '.join(argv)}` is a command of this CLI ({out[:100]})")
         check(not door, f"`horcrux {' '.join(argv)}` over the socket: no route/login error "
                         f"(rc={rc}, {door}: {out[:200]})")
