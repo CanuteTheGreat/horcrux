@@ -62,9 +62,9 @@ jobs:
           ls -l /tmp/image.iso; sha256sum /tmp/image.iso
       - name: Walk the guide
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_whole_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=10240 --arg stop_after="${{ github.event.inputs.stop_after || 'update2' }}" --out $OUT/${{ matrix.init }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_whole_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg stop_after="${{ github.event.inputs.stop_after || 'update2' }}" --out $OUT/${{ matrix.init }}
       - name: Evidence (always)
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.init) }}
         run: |
           python3 - $OUT/*/result.json <<'PY' || true
           import json, sys
@@ -75,10 +75,10 @@ jobs:
           PY
           exit 0
       - name: Job stall guard report
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.init) }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
-        if: always()
+        if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.init) }}
         with:
           name: whole-path-${{ matrix.init }}
           retention-days: 14

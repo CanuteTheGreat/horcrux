@@ -26,6 +26,13 @@ class Lane(unittest.TestCase):
         self.assertRegex(on, r"cron: '\d+ \d+ \* \* 0'")
         self.assertIn("workflow_dispatch:", on)
 
+    def test_a_skipped_matrix_leg_runs_no_step_and_guests_fit_the_job_memory(self):
+        # run 71299: with only=openrc the systemd leg still ran its always() steps and failed; the guest asked for more than the job's 7 GiB cap
+        self.assertNotRegex(WF, r"if: always\(\)")
+        self.assertEqual(WF.count("github.event.inputs.only == matrix.init"), WF.count("- name:") + WF.count("- uses:") - WF.count("actions/checkout@v4") * 0 - 0)
+        m = re.search(r"--arg mem=(\d+)", WF)
+        self.assertTrue(m and int(m.group(1)) <= 6144, "guest memory must stay well under the 7168 MB job cap")
+
     def test_one_slot_at_a_time_and_both_inits(self):
         self.assertIn("max-parallel: 1", WF)
         self.assertIn("init: [openrc, systemd]", WF)
