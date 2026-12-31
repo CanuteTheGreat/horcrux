@@ -30,7 +30,7 @@ on:
         required: false
         default: 'no'
       sha:
-        description: 'only with dry=yes: build and check this commit instead of the newest green main commit'
+        description: 'build and check this commit instead of the newest green main commit: with dry=yes any commit (a branch), without it a commit of main with a green ci.yml run'
         required: false
         default: ''
       payload_run:
@@ -63,7 +63,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.inputs.sha != '' && github.event.inputs.sha || 'main' }}   # a dry run of a branch commit uses that commit's own script
+          ref: ${{ github.event.inputs.sha != '' && github.event.inputs.dry == 'yes' && github.event.inputs.sha || '' }}   # a dry run of a branch commit uses that commit's own script, everything else the script of the workflow's own ref
           fetch-depth: 0
       - id: g
         env:
@@ -238,9 +238,8 @@ jobs:
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4   # the workflow's own ref: the publish script is not the one of the (possibly older) commit whose payload is published
         with:
-          ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 1
       - uses: actions/download-artifact@v3
         if: ${{ github.event.inputs.payload_run == '' }}
