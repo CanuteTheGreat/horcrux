@@ -24,6 +24,7 @@ api_user = "horcrux"
 # own mark (`horcrux:managed`, set by the helper when it creates a volume); after an upgrade run `horcrux-helperd adopt` once as root
 # to mark what the older version created below these entries. Never list a pool that holds the system (`rpool`) without a sub-dataset.
 # zfs_roots    = ["tank/horcrux"]
+# adopt_sources = ["rpool/data"]   # zfs_adopt: Proxmox VE datasets below these names may be cloned or renamed below a zfs_roots name (empty: none)
 
 # Network file systems (NFS, CIFS, GlusterFS): mounted only from these servers (exact names or addresses; "*" = any), only on a new
 # directory below one of the mount roots. Empty = no mount at all. The volume directories of a network pool must be root-owned
@@ -88,5 +89,6 @@ api_user = "horcrux"
 # boot_environments = true     # boot_env writes (snapshot, rollback, activate, pin, destroy) through horcrux-be; reads are always allowed
 # log_maintenance = true       # host_admin journal_rotate / journal_vacuum_all
 # smart_control = true         # disk_smart start_test / enable on whole disks (reads are always allowed)
+# libvirt_cleanup = true       # libvirt_undefine: remove the definition of a shut-off libvirt domain (import cleanup)
 # allow_role_migrate = false   # role_migrate start/back: converts the whole host, so off until the owner turns it on
 # integrity_dir = "/var/lib/horcrux/security/aide"  # AIDE baseline directory (root-owned, closed to the API); integrity_run refuses any other

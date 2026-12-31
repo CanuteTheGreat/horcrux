@@ -14,6 +14,7 @@
 //! XML is saved before the domain is undefined; the record is dropped when
 //! nothing is left to remove.
 use crate::api::libvirt_import::virsh;
+use crate::api::probes::VirshRead;
 use crate::error::ApiError;
 use crate::AppState;
 use axum::{extract::State, routing::post, Json, Router};
@@ -414,8 +415,19 @@ async fn zfs_destroy(ds: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove an inactive libvirt domain's definition (its NVRAM and TPM state stay): one typed operation of the helper.
+async fn libvirt_undefine(name: &str) -> Result<(), String> {
+    use horcrux_helper::proto::{LibvirtName, Op};
+    let op = Op::LibvirtUndefine {
+        domain: LibvirtName::new(name).map_err(|e| e.to_string())?,
+    };
+    horcrux_api_handlers::handlers::system_admin::helper(op)
+        .await
+        .map(|_| ())
+}
+
 async fn domain_state(name: &str) -> Option<String> {
-    virsh(&["domstate", name])
+    virsh(VirshRead::DomState(name))
         .await
         .ok()
         .flatten()
@@ -568,7 +580,7 @@ async fn cleanup(
         .iter()
         .filter(|i| i.kind == "libvirt-domain" && i.remove)
     {
-        let xml = virsh(&["dumpxml", "--inactive", &it.path])
+        let xml = virsh(VirshRead::DumpXml(&it.path))
             .await?
             .ok_or_else(|| ApiError::BadRequest("virsh is not installed".into()))?;
         let d = state.config.paths.data_dir.join("libvirt-import");
@@ -585,16 +597,7 @@ async fn cleanup(
             continue;
         }
         let r: Result<(), String> = if it.kind == "libvirt-domain" {
-            let a = virsh(&["undefine", &it.path, "--keep-nvram", "--keep-tpm"]).await;
-            match a {
-                Err(ApiError::BadRequest(m)) if m.contains("keep-tpm") => {
-                    virsh(&["undefine", &it.path, "--keep-nvram"])
-                        .await
-                        .map(|_| ())
-                }
-                other => other.map(|_| ()),
-            }
-            .map_err(|e| format!("{e:?}"))
+            libvirt_undefine(&it.path).await
         } else if it.kind == "zfs-dataset" {
             zfs_destroy(&it.path).await
         } else if it.kind == "dir" {

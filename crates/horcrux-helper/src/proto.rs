@@ -212,6 +212,17 @@ pub mod ceph_admin_types;
 pub use ceph_admin_types::*;
 
 checked_string!(
+    /// A libvirt domain name: at most 255 characters, no control character, no `/`, not starting with `-`.
+    LibvirtName,
+    |s| !s.is_empty()
+        && s.len() <= 255
+        && !s.starts_with('-')
+        && !s.contains('/')
+        && !s.chars().any(|c| c.is_control()),
+    "a libvirt domain name"
+);
+
+checked_string!(
     /// An nftables table name: a letter, then letters, digits, `_`, `-`; at most 32.
     NftTable,
     |s| !s.is_empty()
@@ -798,6 +809,47 @@ impl ImageFormat {
     }
 }
 
+/// The format of an image that is read in an import (`qemu-img -f`). The daemon reads raw and qcow2 only (a parser of a foreign
+/// format is attack surface of a root process); a root API that runs the operations itself reads what the import page accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceFormat {
+    Raw,
+    Qcow2,
+    Vmdk,
+    Vdi,
+    Vhdx,
+    Vpc,
+    Qed,
+}
+
+impl SourceFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            SourceFormat::Raw => "raw",
+            SourceFormat::Qcow2 => "qcow2",
+            SourceFormat::Vmdk => "vmdk",
+            SourceFormat::Vdi => "vdi",
+            SourceFormat::Vhdx => "vhdx",
+            SourceFormat::Vpc => "vpc",
+            SourceFormat::Qed => "qed",
+        }
+    }
+    /// The formats the daemon reads.
+    pub fn native(&self) -> bool {
+        matches!(self, SourceFormat::Raw | SourceFormat::Qcow2)
+    }
+}
+
+impl From<ImageFormat> for SourceFormat {
+    fn from(f: ImageFormat) -> Self {
+        match f {
+            ImageFormat::Qcow2 => SourceFormat::Qcow2,
+            ImageFormat::Raw => SourceFormat::Raw,
+        }
+    }
+}
+
 checked_string!(
     /// The text of one cloud-init file: at most 24 KiB, no NUL.
     CloudText,
@@ -870,6 +922,64 @@ pub enum ZfsQuery {
         dataset: ZfsName,
         snap: SnapLabel,
     },
+}
+
+/// A dataset property the adopt plan reads (a fixed list; the answer is one `name<TAB>value` row per name).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdoptProp {
+    Type,
+    Volsize,
+    Mounted,
+    Mountpoint,
+    Used,
+}
+
+impl AdoptProp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AdoptProp::Type => "type",
+            AdoptProp::Volsize => "volsize",
+            AdoptProp::Mounted => "mounted",
+            AdoptProp::Mountpoint => "mountpoint",
+            AdoptProp::Used => "used",
+        }
+    }
+}
+
+/// One step of taking over datasets a Proxmox VE node created (`zfs_adopt`). The sources lie below a policy `adopt_sources` name,
+/// everything the step makes below a `zfs_roots` name; nothing outside the two lists is touched, and no value comes from the caller
+/// except the names and the guest id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "step", deny_unknown_fields)]
+pub enum ZfsAdoptStep {
+    /// `zfs get -Hp -o property,value NAMES DATASET`
+    Props {
+        dataset: ZfsName,
+        names: Vec<AdoptProp>,
+    },
+    /// The properties set locally on the source that a clone must get again (the helper filters the list; see `zfs::local_props`).
+    LocalProps { dataset: ZfsName },
+    /// Bytes the guest changed in the dataset since `DATASET@SNAP` (0: the snapshot's data is exactly the data). The helper counts the
+    /// data records of the incremental stream between the snapshot and a temporary one of its own, which it destroys again.
+    ChangedSince { dataset: ZfsName, snap: SnapLabel },
+    /// `zfs create -p -o mountpoint=none PARENT` when missing.
+    EnsureParent { dataset: ZfsName },
+    /// `zfs clone` of `DATASET@SNAP` into TARGET with the guest's mark, the source's local properties and, for a file system, no mount
+    /// and the size as `refquota`.
+    Clone {
+        dataset: ZfsName,
+        snap: SnapLabel,
+        target: ZfsName,
+        guest: VmId,
+        size_bytes: Option<u64>,
+    },
+    /// `zfs rename SOURCE TARGET`: the source dataset moves below a Horcrux root (marked) and the guest keeps its data.
+    Rename { dataset: ZfsName, target: ZfsName },
+    /// Undo a `rename`: back to the name the source had.
+    Unrename { dataset: ZfsName, target: ZfsName },
+    /// `zfs destroy DATASET` of a clone this feature made (it carries the helper's mark).
+    Destroy { dataset: ZfsName },
 }
 
 /// The strict top level of a ruleset script. Every statement outside braces is `table F T`, `delete table F T` or
@@ -1337,7 +1447,11 @@ pub enum Op {
     ImageCompare {
         src: AbsPath,
         dst: AbsPath,
-        format: ImageFormat,
+        format: SourceFormat,
+    },
+    /// `virsh undefine DOMAIN --keep-nvram --keep-tpm` of a domain that is shut off (the import cleanup of a migrated libvirt guest).
+    LibvirtUndefine {
+        domain: LibvirtName,
     },
     ImageFlatten {
         src: AbsPath,
@@ -1646,7 +1760,7 @@ pub enum Op {
         vm_id: Option<VmId>,
         /// The source's own format (`-f`); none = let qemu-img probe it.
         #[serde(default)]
-        src_format: Option<ImageFormat>,
+        src_format: Option<SourceFormat>,
         /// Read this internal qcow2 snapshot of the source (`-l snapshot.name=`); the source may be open in a running VM.
         #[serde(default)]
         from_snapshot: Option<SnapLabel>,
@@ -1752,6 +1866,9 @@ pub enum Op {
     ZfsQuery {
         query: ZfsQuery,
     },
+    ZfsAdopt {
+        step: ZfsAdoptStep,
+    },
     /// Mount a network file system on a new directory below a mount root; the helper makes the directory.
     Mount {
         spec: MountSpec,
@@ -1824,6 +1941,15 @@ pub enum Op {
     },
     /// Grow an image (never shrink).
     RbdResize {
+        pool: RbdPoolPath,
+        image: RbdName,
+        size_bytes: u64,
+    },
+    /// Replace the contents of a managed RBD image with a disk image: `rbd resize --allow-shrink --size N`, then
+    /// `qemu-img convert -n -f FORMAT -O raw SRC rbd:POOL/IMAGE` (the disk import of a VM whose first disk is on RBD).
+    ImageToRbd {
+        src: AbsPath,
+        src_format: SourceFormat,
         pool: RbdPoolPath,
         image: RbdName,
         size_bytes: u64,
@@ -2197,6 +2323,7 @@ impl Op {
             Op::Ping {} => "ping",
             Op::ImageCompare { .. } => "image_compare",
             Op::ImageFlatten { .. } => "image_flatten",
+            Op::LibvirtUndefine { .. } => "libvirt_undefine",
             Op::InterfaceAddress { .. } => "interface_address",
             Op::PortVlans { .. } => "port_vlans",
             Op::ScanMount { .. } => "scan_mount",
@@ -2275,6 +2402,7 @@ impl Op {
             Op::ZfsReceiveFromFile { .. } => "zfs_receive_from_file",
             Op::ZpoolScrub { .. } => "zpool_scrub",
             Op::ZfsQuery { .. } => "zfs_query",
+            Op::ZfsAdopt { .. } => "zfs_adopt",
             Op::Mount { .. } => "mount",
             Op::Umount { .. } => "umount",
             Op::ShowMount { .. } => "show_mount",
@@ -2290,6 +2418,7 @@ impl Op {
             Op::RbdCopy { .. } => "rbd_copy",
             Op::RbdResize { .. } => "rbd_resize",
             Op::RbdMap { .. } => "rbd_map",
+            Op::ImageToRbd { .. } => "image_to_rbd",
             Op::RbdUnmap { .. } => "rbd_unmap",
             Op::CephQuery { .. } => "ceph_query",
             Op::LinkMtu { .. } => "link_mtu",
@@ -2424,6 +2553,7 @@ impl Op {
             | Op::RbdSnapProtect { pool, image, .. }
             | Op::RbdSnapRollback { pool, image, .. }
             | Op::RbdResize { pool, image, .. }
+            | Op::ImageToRbd { pool, image, .. }
             | Op::RbdMap { pool, image } => {
                 Some(format!("rbd:{}/{}", pool.as_str(), image.as_str()))
             }
@@ -2464,6 +2594,7 @@ impl Op {
             Op::Ping {}
             | Op::ImageCompare { .. }
             | Op::ImageFlatten { .. }
+            | Op::LibvirtUndefine { .. }
             | Op::InterfaceAddress { .. }
             | Op::PortVlans { .. }
             | Op::ScanMount { .. }
@@ -2534,6 +2665,7 @@ impl Op {
             | Op::ZfsReceiveFromFile { .. }
             | Op::ZpoolScrub { .. }
             | Op::ZfsQuery { .. }
+            | Op::ZfsAdopt { .. }
             | Op::ShowMount { .. }
             | Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
@@ -2581,6 +2713,7 @@ impl Op {
             | Op::RbdCopy { .. }
             | Op::RbdResize { .. }
             | Op::RbdMap { .. }
+            | Op::ImageToRbd { .. }
             | Op::RbdUnmap { .. }
             | Op::CephQuery { .. }
             | Op::LinkMtu { .. }
@@ -2698,6 +2831,13 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         } if *size_bytes < 512 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 => {
             return Err(ProtoError::Refused(
                 "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
+            ));
+        }
+        Op::ImageToRbd { size_bytes, .. }
+            if *size_bytes < 1 << 20 || *size_bytes > 1 << 60 || size_bytes % (1 << 20) != 0 =>
+        {
+            return Err(ProtoError::Refused(
+                "image size must be a multiple of 1 MiB, at most 1 EiB".into(),
             ));
         }
         Op::ImageCreate { size_bytes, .. } | Op::ImageResize { size_bytes, .. }

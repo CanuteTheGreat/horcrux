@@ -35,6 +35,9 @@ pub struct PolicyFile {
     /// May the helper start `horcrux role migrate` (a host role conversion)? Off by default, also after an upgrade.
     #[serde(default)]
     pub allow_role_migrate: bool,
+    /// May the helper remove the definition of a shut-off libvirt domain (`libvirt_undefine`, the import cleanup)?
+    #[serde(default = "d_true")]
+    pub libvirt_cleanup: bool,
     /// May the helper start S.M.A.R.T. self-tests and switch S.M.A.R.T. on or off? Reading is always allowed.
     #[serde(default = "d_true")]
     pub smart_control: bool,
@@ -76,6 +79,10 @@ pub struct PolicyFile {
     /// (`horcrux:managed`, set locally by the helper at creation or by `horcrux-helperd adopt`) below one of these.
     #[serde(default)]
     pub zfs_roots: Vec<String>,
+    /// Datasets a Proxmox VE node created that `zfs_adopt` may clone or rename into a `zfs_roots` name (each entry is a root: its
+    /// datasets are the sources). Empty (the default): nothing is adopted.
+    #[serde(default)]
+    pub adopt_sources: Vec<String>,
     /// What the helper does with a read-write disk that has no owner record when a VM starts on it: `claim` (the first VM that starts
     /// on it becomes its owner; the default, for nodes upgraded from a version that kept no record) or `require` (refuse it: every
     /// disk must have been created for its VM through the helper).
@@ -288,6 +295,7 @@ pub struct Policy {
     pub log_maintenance: bool,
     pub integrity_dir: PathBuf,
     pub allow_role_migrate: bool,
+    pub libvirt_cleanup: bool,
     pub smart_control: bool,
     pub directory_domains: Vec<String>,
     pub socket: PathBuf,
@@ -301,6 +309,7 @@ pub struct Policy {
     pub nft_tables: Vec<String>,
     pub modules: Vec<String>,
     pub zfs_roots: Vec<String>,
+    pub adopt_sources: Vec<String>,
     pub ceph_pools: Vec<String>,
     pub ceph_conf: Option<PathBuf>,
     pub ceph_id: Option<String>,
@@ -405,6 +414,13 @@ impl Policy {
                 )));
             }
         }
+        for r in &p.adopt_sources {
+            if !crate::proto::zfs_name_ok(r) {
+                return Err(PolicyError(format!(
+                    "adopt_sources: {r:?} is not a dataset name"
+                )));
+            }
+        }
         for v in &p.lvm_vgs {
             if crate::proto::VgName::new(v).is_err() {
                 return Err(PolicyError(format!(
@@ -452,6 +468,7 @@ impl Policy {
             nft_tables: f.nft_tables,
             modules: f.modules,
             zfs_roots: f.zfs_roots,
+            adopt_sources: f.adopt_sources,
             ceph_pools: f.ceph_pools,
             ceph_conf: f.ceph_conf,
             ceph_id: f.ceph_id,
@@ -480,6 +497,7 @@ impl Policy {
             log_maintenance: f.log_maintenance,
             integrity_dir: f.integrity_dir,
             allow_role_migrate: f.allow_role_migrate,
+            libvirt_cleanup: f.libvirt_cleanup,
             smart_control: f.smart_control,
             directory_domains: f.directory_domains,
             ovs_bridges: f.ovs_bridges,

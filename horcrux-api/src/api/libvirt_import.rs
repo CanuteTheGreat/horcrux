@@ -36,6 +36,7 @@
 //! `POST /api/vms/import/libvirt` answers 202 `{job}`; poll
 //! `POST /api/vms/import/libvirt/status {job}` for `percent`/`result`.
 use crate::api::ovf::{parse_xml, Node};
+use crate::api::probes::{libvirt_uri, unprivileged_probe, Probe, VirshRead};
 use crate::api::vm_import::{checked_format, qemu_img, qemu_img_error};
 use crate::error::ApiError;
 use crate::AppState;
@@ -57,14 +58,6 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 // ------------------------------------------------------------------ virsh
-
-fn virsh_bin() -> String {
-    std::env::var("HORCRUX_VIRSH").unwrap_or_else(|_| "virsh".into())
-}
-
-fn libvirt_uri() -> String {
-    std::env::var("HORCRUX_LIBVIRT_URI").unwrap_or_else(|_| "qemu:///system".into())
-}
 
 /// Where libvirt keeps swtpm state (`<root>/<uuid>/tpm2/`): the override, else
 /// the system location, plus the user's own for a `qemu:///session` URI
@@ -94,21 +87,16 @@ fn swtpm_roots() -> Vec<PathBuf> {
     v
 }
 
-/// `Ok(None)`: virsh is not installed (libvirt is not used on this host).
-pub(crate) async fn virsh(args: &[&str]) -> Result<Option<String>, ApiError> {
-    let out = Command::new(virsh_bin())
-        .arg("-c")
-        .arg(libvirt_uri())
-        .args(args)
-        .output()
-        .await;
-    match out {
+/// A read of libvirt's database (fixed verbs, see `probes::VirshRead`). `Ok(None)`: virsh is not installed (libvirt is not used on
+/// this host).
+pub(crate) async fn virsh(read: VirshRead<'_>) -> Result<Option<String>, ApiError> {
+    match unprivileged_probe(Probe::Virsh(read)).await {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(ApiError::Internal(format!("virsh: {e}"))),
         Ok(o) if o.status.success() => Ok(Some(String::from_utf8_lossy(&o.stdout).to_string())),
         Ok(o) => Err(ApiError::BadRequest(format!(
             "virsh {}: {}",
-            args.join(" "),
+            read.args().join(" "),
             String::from_utf8_lossy(&o.stderr).trim()
         ))),
     }
@@ -551,7 +539,7 @@ fn check_domain_name(n: &str) -> Result<&str, ApiError> {
 }
 
 async fn domain_xml(domain: &str) -> Result<String, ApiError> {
-    virsh(&["dumpxml", "--inactive", domain])
+    virsh(VirshRead::DumpXml(domain))
         .await?
         .ok_or_else(|| ApiError::BadRequest("libvirt (virsh) is not installed on this host".into()))
 }
@@ -709,7 +697,7 @@ async fn peer_list(
 }
 
 async fn list_local(state: &Arc<AppState>) -> Result<ListResponse, ApiError> {
-    let Some(names) = virsh(&["list", "--all", "--name"]).await? else {
+    let Some(names) = virsh(VirshRead::ListAll).await? else {
         return Ok(ListResponse {
             available: false,
             domains: vec![],
@@ -720,7 +708,7 @@ async fn list_local(state: &Arc<AppState>) -> Result<ListResponse, ApiError> {
     let sources = recorded_sources(state);
     let mut domains = Vec::new();
     for n in names.lines().map(str::trim).filter(|n| !n.is_empty()) {
-        let st = virsh(&["domstate", n])
+        let st = virsh(VirshRead::DomState(n))
             .await
             .ok()
             .flatten()
@@ -884,7 +872,7 @@ async fn preview(
     let dom = check_domain_name(&req.domain)?;
     let xml = domain_xml(dom).await?;
     let mut plan = plan_from_domain(&xml, &swtpm_roots()).map_err(ApiError::BadRequest)?;
-    let st = virsh(&["domstate", dom]).await?.unwrap_or_default();
+    let st = virsh(VirshRead::DomState(dom)).await?.unwrap_or_default();
     if st.trim() != "shut off" {
         plan.warnings.push(format!(
             "the domain is {}: shut it down before importing",
@@ -1218,7 +1206,7 @@ async fn run_import(
         })
     };
     let dom = check_domain_name(&req.domain)?;
-    let st = virsh(&["domstate", dom]).await?.ok_or_else(|| {
+    let st = virsh(VirshRead::DomState(dom)).await?.ok_or_else(|| {
         ApiError::BadRequest("libvirt (virsh) is not installed on this host".into())
     })?;
     if st.trim() != "shut off" {
@@ -1365,7 +1353,7 @@ async fn run_import(
                 .iter()
                 .find(|n| n.bridge.is_none() && !n.network.is_empty())
             {
-                if let Ok(Some(x)) = virsh(&["net-dumpxml", &n.network]).await {
+                if let Ok(Some(x)) = virsh(VirshRead::NetDumpXml(&n.network)).await {
                     b = parse_xml(&x).ok().and_then(|r| {
                         r.child("bridge")
                             .and_then(|b| b.attr("name").map(String::from))

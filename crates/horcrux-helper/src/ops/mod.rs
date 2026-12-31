@@ -11,6 +11,7 @@ pub mod fence;
 pub mod ifcfg;
 pub mod image;
 pub mod iscsi;
+pub mod libvirt;
 pub mod lvm;
 pub mod mgmt;
 pub mod mounts;
@@ -165,6 +166,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::RoleMigrate { verb } => sec::role_migrate(ctx, verb),
         Op::DiskSmart { device, verb } => sec::disk_smart(ctx, device, verb),
         Op::UpdateEngine { verb, setting } => sec::update_engine(ctx, *verb, setting.as_ref()),
+        Op::LibvirtUndefine { domain } => libvirt::undefine(ctx, domain),
         Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
         Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
         Op::ScanUnmount {} => scan::unmount(ctx),
@@ -349,6 +351,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ZfsReceiveFromFile { path, target } => zfs::receive_from_file(ctx, path, target),
         Op::ZpoolScrub { pool, stop } => zfs::scrub(ctx, pool, *stop),
         Op::ZfsQuery { query } => zfs::query(ctx, query),
+        Op::ZfsAdopt { step } => zfs::adopt_step(ctx, step),
         Op::Mount { spec, target } => mounts::mount(ctx, spec, target),
         Op::Umount { target } => mounts::umount(ctx, target),
         Op::RbdCreate {
@@ -375,6 +378,13 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             snap,
             target,
         } => ceph::copy(ctx, pool, image, snap, target),
+        Op::ImageToRbd {
+            src,
+            src_format,
+            pool,
+            image,
+            size_bytes,
+        } => ceph::image_to_rbd(ctx, src, *src_format, pool, image, *size_bytes),
         Op::RbdResize {
             pool,
             image,

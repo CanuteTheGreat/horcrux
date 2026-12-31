@@ -63,6 +63,7 @@ fn lab_roots(roots: &[&str]) -> Lab {
     p.callers = vec![me()];
     p.untrusted = vec![4_242_424];
     p.zfs_roots = roots.iter().map(|s| s.to_string()).collect();
+    p.adopt_sources = vec!["rpool/data".to_string()];
     let mut ctx = Ctx::new(p);
     let (st, lg) = (state.display().to_string(), log.display().to_string());
     ctx.store.zfs = vec![
@@ -120,6 +121,8 @@ impl Lab {
             "rpool": {"type":"filesystem","props":{}},
             "rpool/ROOT": {"type":"filesystem","props":{}},
             "rpool/ROOT/default": {"type":"filesystem","props":{}, "mounted":"yes"},
+            "rpool/data": {"type":"filesystem","props":{}},
+            "rpool/data/vm-1-disk-0": {"type":"volume","props":{"compression":["lz4","local"],"horcrux:x":["1","local"]},"volsize":1048576},
             "tank/hx/mine": vol("local"),
             "tank/hx/foreign": vol(""),
             "tank/hx/inherited": vol("inherited"),
@@ -214,7 +217,7 @@ fn the_system_pool_other_pools_and_other_products_data_cannot_be_destroyed() {
             assert_eq!(r.code, Code::Refused, "{d}");
         }
     }
-    assert_eq!(l.datasets().len(), 10);
+    assert_eq!(l.datasets().len(), 12);
 }
 
 #[test]
@@ -330,7 +333,7 @@ fn names_that_are_not_dataset_names_never_reach_zfs() {
     ] {
         l.refused(op);
     }
-    assert_eq!(l.datasets().len(), 10);
+    assert_eq!(l.datasets().len(), 12);
 }
 
 #[test]
@@ -482,4 +485,79 @@ fn a_policy_that_names_a_bad_zfs_root_is_not_loaded() {
     }
     std::fs::write(&f, "api_user = \"root\"\nzfs_roots = [\"tank/horcrux\"]\n").unwrap();
     assert!(Policy::load(&f, me_).is_ok());
+}
+
+// ---- zfs_adopt (Proxmox datasets cloned or renamed below a root)
+
+#[test]
+fn adopt_refuses_sources_and_targets_outside_the_two_lists_and_runs_nothing() {
+    let l = lab();
+    let clone = |ds: &str, target: &str| json!({"op":"zfs_adopt","step":{"step":"clone","dataset":ds,"snap":"s","target":target,"guest":"g1","size_bytes":null}});
+    // the source is not below an adopt source
+    l.refused(clone("rpool/ROOT/default", "tank/hx/g1"));
+    l.refused(clone("tank/other/theirs", "tank/hx/g1"));
+    l.refused(clone("rpool/data", "tank/hx/g1"));
+    // the target is not below a zfs root
+    l.refused(clone("rpool/data/vm-1-disk-0", "tank/other/g1"));
+    l.refused(clone("rpool/data/vm-1-disk-0", "rpool/data/g1"));
+    for (ds, t) in [
+        ("rpool/ROOT/default", "tank/hx/g1"),
+        ("rpool/data/vm-1-disk-0", "tank/other/g1"),
+    ] {
+        l.refused(json!({"op":"zfs_adopt","step":{"step":"rename","dataset":ds,"target":t}}));
+    }
+    // undo only of something below a root that carries the mark, back to an adopt source
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"unrename","dataset":"tank/hx/foreign","target":"rpool/data/x"}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"unrename","dataset":"tank/hx/mine","target":"tank/other/x"}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"destroy","dataset":"tank/hx/foreign"}}));
+    l.refused(
+        json!({"op":"zfs_adopt","step":{"step":"destroy","dataset":"rpool/data/vm-1-disk-0"}}),
+    );
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"ensure_parent","dataset":"tank/other/p"}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"changed_since","dataset":"tank/other/theirs","snap":"s"}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"props","dataset":"rpool/ROOT/default","names":["type"]}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"clone","dataset":"rpool/data/vm-1-disk-0","snap":"-x","target":"tank/hx/g1","guest":"g1","size_bytes":null}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"clone","dataset":"rpool/data/vm-1-disk-0","snap":"s","target":"tank/hx/g1","guest":"-g","size_bytes":null}}));
+    l.refused(json!({"op":"zfs_adopt","step":{"step":"props","dataset":"rpool/data/vm-1-disk-0","names":["name; rm"]}}));
+    assert_eq!(
+        l.calls()
+            .lines()
+            .filter(|c| c.contains("clone") || c.contains("rename"))
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn adopt_clones_marks_and_destroys_only_its_own() {
+    let l = lab();
+    let r = l.ask(json!({"op":"zfs_adopt","step":{"step":"clone","dataset":"rpool/data/vm-1-disk-0","snap":"s","target":"tank/hx/g1","guest":"g1","size_bytes":null}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let c = l.calls();
+    let line = c.lines().find(|x| x.starts_with("zfs clone")).unwrap();
+    assert!(
+        line.contains("-o horcrux:guest=g1") && line.contains("-o horcrux:managed=1"),
+        "{line}"
+    );
+    assert!(line.contains("-o compression=lz4"), "{line}");
+    assert!(
+        !line.contains("horcrux:x"),
+        "user properties are not carried: {line}"
+    );
+    assert!(
+        line.ends_with("-- rpool/data/vm-1-disk-0@s tank/hx/g1"),
+        "{line}"
+    );
+    // the clone is the helper's own: it can go; the source cannot
+    let r = l.ask(json!({"op":"zfs_adopt","step":{"step":"destroy","dataset":"tank/hx/g1"}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert!(l.datasets().contains(&"rpool/data/vm-1-disk-0".to_string()));
+    assert!(!l.datasets().contains(&"tank/hx/g1".to_string()));
+    // rename in and back
+    let r = l.ask(json!({"op":"zfs_adopt","step":{"step":"rename","dataset":"rpool/data/vm-1-disk-0","target":"tank/hx/moved"}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert!(l.datasets().contains(&"tank/hx/moved".to_string()));
+    let r = l.ask(json!({"op":"zfs_adopt","step":{"step":"unrename","dataset":"tank/hx/moved","target":"rpool/data/vm-1-disk-0"}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert!(l.datasets().contains(&"rpool/data/vm-1-disk-0".to_string()));
 }

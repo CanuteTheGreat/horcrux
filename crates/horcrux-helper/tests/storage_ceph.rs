@@ -82,6 +82,14 @@ fn lab() -> Lab {
     std::fs::write(&rbd, script).unwrap();
     std::fs::set_permissions(&rbd, std::fs::Permissions::from_mode(0o755)).unwrap();
     ctx.store.rbd_tool = vec![rbd.display().to_string()];
+    let qi = root.join("fake-qemu-img");
+    std::fs::write(
+        &qi,
+        format!("#!/bin/sh\necho \"qemu-img $*\" >> {}\n", log.display()),
+    )
+    .unwrap();
+    std::fs::set_permissions(&qi, std::fs::Permissions::from_mode(0o755)).unwrap();
+    ctx.store.qemu_img = vec![qi.display().to_string()];
     ctx.store.sys_rbd = root.join("sys");
     ctx.store.dev_dir = root.join("dev");
     ctx.store.proc_mounts = root.join("mounts");
@@ -371,4 +379,60 @@ fn the_fake_rbd_marks_an_image_even_when_no_program_can_be_started() {
             .code(),
         Some(17)
     );
+}
+
+// ---- image_to_rbd (an imported disk written into a managed image)
+
+fn to_rbd(src: &str, fmt: &str, pool: &str, image: &str) -> serde_json::Value {
+    json!({"op":"image_to_rbd","src":src,"src_format":fmt,"pool":pool,"image":image,"size_bytes":1073741824u64})
+}
+
+#[test]
+fn image_to_rbd_refuses_foreign_images_pools_formats_and_paths_and_runs_nothing() {
+    let l = lab();
+    std::fs::write(l.root.join("iso/src.qcow2"), "x").unwrap();
+    std::fs::write(l.root.join("outside/src.qcow2"), "x").unwrap();
+    std::fs::write(l.root.join("state/vmpool_other"), "1").unwrap();
+    let ok_src = l.p("iso/src.qcow2");
+    for op in [
+        // an image made by another product
+        to_rbd(&ok_src, "qcow2", "vmpool", "other"),
+        // a pool the policy does not name
+        to_rbd(&ok_src, "qcow2", "rbd", "x"),
+        // a source outside every root
+        to_rbd(&l.p("outside/src.qcow2"), "qcow2", "vmpool", "x"),
+        to_rbd("/etc/shadow", "raw", "vmpool", "x"),
+        // a format whose parser must not run as root
+        to_rbd(&ok_src, "vmdk", "vmpool", "x"),
+        to_rbd(&ok_src, "vhdx", "vmpool", "x"),
+        // not a format at all, a bad size, a bad name
+        to_rbd(&ok_src, "raw -O vmdk", "vmpool", "x"),
+        to_rbd(&ok_src, "qcow2", "vmpool", "-x"),
+        json!({"op":"image_to_rbd","src":ok_src,"src_format":"qcow2","pool":"vmpool","image":"x","size_bytes":1000}),
+    ] {
+        l.refused(op);
+    }
+    // an image that does not exist yet is not one the helper made
+    l.refused(to_rbd(&ok_src, "qcow2", "vmpool", "never"));
+    let log = l.log();
+    assert!(
+        !log.contains("resize") && !log.contains("qemu-img"),
+        "something ran: {log}"
+    );
+}
+
+#[test]
+fn image_to_rbd_resizes_then_converts_into_the_named_image_only() {
+    let l = lab();
+    std::fs::write(l.root.join("iso/src.qcow2"), "x").unwrap();
+    let r = l.ask(create("vmpool", "img1"));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let r = l.ask(to_rbd(&l.p("iso/src.qcow2"), "qcow2", "vmpool", "img1"));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let log = l.log();
+    assert!(log.contains("resize --allow-shrink --size"), "{log}");
+    let q = log.lines().find(|x| x.starts_with("qemu-img")).unwrap();
+    assert!(q.starts_with("qemu-img convert -n -f qcow2 -O raw "), "{q}");
+    assert!(q.contains("rbd:vmpool/img1"), "{q}");
+    assert!(q.contains(&l.p("iso/src.qcow2")), "{q}");
 }

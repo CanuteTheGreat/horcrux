@@ -15,7 +15,9 @@
 use super::own::{self, run};
 use super::{Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
-use crate::proto::{AbsPath, PoolName, SnapLabel, VmId, ZfsCompression, ZfsName, ZfsQuery};
+use crate::proto::{
+    AbsPath, PoolName, SnapLabel, VmId, ZfsAdoptStep, ZfsCompression, ZfsName, ZfsQuery,
+};
 use std::path::{Path, PathBuf};
 
 pub const MARK: &str = "horcrux:managed";
@@ -680,6 +682,361 @@ pub fn query(ctx: &Ctx, q: &ZfsQuery) -> OpResult {
     Ok(serde_json::json!({ "text": text }))
 }
 
+// ---------------------------------------------------------------------------------------------
+// Adopting the datasets of a Proxmox VE node
+// ---------------------------------------------------------------------------------------------
+
+/// The property that names the guest a dataset belongs to (the same name the API's sidecar uses).
+const OWNER_PROP: &str = "horcrux:guest";
+
+/// The adopt tool: the context's stand-in, else `$HORCRUX_ZFS_BIN`, else `$HORCRUX_ZFS` (the name older versions of the adopt code
+/// read), else `zfs`.
+fn adopt_zfs(ctx: &Ctx) -> Vec<String> {
+    if !ctx.store.zfs.is_empty() {
+        return ctx.store.zfs.clone();
+    }
+    let v = ["HORCRUX_ZFS_BIN", "HORCRUX_ZFS"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .find(|v| !v.is_empty())
+        .unwrap_or_else(|| "zfs".to_string());
+    vec![v]
+}
+
+fn adopt_source(ctx: &Ctx, name: &ZfsName) -> Result<(), OpError> {
+    if !ctx.enforce {
+        return Ok(());
+    }
+    if ctx
+        .policy
+        .adopt_sources
+        .iter()
+        .any(|r| below(r, name.as_str()))
+    {
+        Ok(())
+    } else {
+        Err(OpError::refused(format!(
+            "{} is not below an adopt source the policy allows (adopt_sources: {})",
+            name.as_str(),
+            if ctx.policy.adopt_sources.is_empty() {
+                "none".to_string()
+            } else {
+                ctx.policy.adopt_sources.join(", ")
+            }
+        )))
+    }
+}
+
+/// The locally set properties a clone of the source gets again: no placement, size, sharing or key property, no user property.
+fn local_props(text: &str) -> Vec<(String, String)> {
+    text.lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('\t')?;
+            let skip = matches!(
+                k,
+                "mountpoint"
+                    | "canmount"
+                    | "refreservation"
+                    | "reservation"
+                    | "quota"
+                    | "refquota"
+                    | "volsize"
+                    | "readonly"
+                    | "sharenfs"
+                    | "sharesmb"
+                    | "zoned"
+                    | "keylocation"
+                    | "keyformat"
+                    | "encryption"
+            ) || k.contains(':')
+                || !k
+                    .bytes()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+                || v.is_empty()
+                || v.starts_with('-')
+                || v.bytes().any(|c| c.is_ascii_control() || c == b',');
+            (!skip).then(|| (k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+/// Sum of the data record totals in `zstream dump` output (None: the summary is missing or unreadable, e.g. a truncated stream).
+pub fn stream_data_records(dump: &str) -> Option<u64> {
+    const DATA: [&str; 7] = [
+        "DRR_OBJECT",
+        "DRR_FREEOBJECTS",
+        "DRR_WRITE",
+        "DRR_WRITE_BYREF",
+        "DRR_WRITE_EMBEDDED",
+        "DRR_FREE",
+        "DRR_SPILL",
+    ];
+    let mut seen = 0;
+    let mut total = 0u64;
+    for l in dump.lines() {
+        let Some(rest) = l.trim().strip_prefix("Total ") else {
+            continue;
+        };
+        let Some((kind, rest)) = rest.split_once(" records = ") else {
+            continue;
+        };
+        if !DATA.contains(&kind) {
+            continue;
+        }
+        let n: u64 = rest.split_whitespace().next()?.parse().ok()?;
+        seen += 1;
+        total += n;
+    }
+    (seen >= 3).then_some(total)
+}
+
+/// Data records in the incremental send stream from `ds@snap` to a temporary snapshot of `ds` taken now (None: any step failed).
+fn stream_records_since(ctx: &Ctx, ds: &str, snap: &str) -> Option<u64> {
+    use std::process::{Command, Stdio};
+    let tmp = format!(
+        "{snap}-hxverify-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    );
+    let tmp_full = format!("{ds}@{tmp}");
+    let tool = adopt_zfs(ctx);
+    run(&tool, &["snapshot", "--", &tmp_full]).ok()?;
+    let n = (|| {
+        let mut send = Command::new(&tool[0])
+            .args(&tool[1..])
+            .args(["send", "-i", &format!("@{snap}"), &tmp_full])
+            .env_clear()
+            .env("PATH", own::tool_path())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let zs = own::san_tool(ctx, "zstream");
+        let zs = if ctx.store.san_tool_dir.is_none() {
+            vec![std::env::var("HORCRUX_ZSTREAM")
+                .ok()
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| "zstream".to_string())]
+        } else {
+            zs
+        };
+        let out = Command::new(&zs[0])
+            .args(&zs[1..])
+            .arg("dump")
+            .env_clear()
+            .env("PATH", own::tool_path())
+            .stdin(send.stdout.take()?)
+            .stderr(Stdio::null())
+            .output();
+        let sent = send.wait().map(|s| s.success()).unwrap_or(false);
+        let out = out.ok()?;
+        if !sent || !out.status.success() {
+            return None;
+        }
+        stream_data_records(&String::from_utf8_lossy(&out.stdout))
+    })();
+    let _ = run(&tool, &["destroy", "--", &tmp_full]);
+    n
+}
+
+pub fn adopt_step(ctx: &Ctx, step: &ZfsAdoptStep) -> OpResult {
+    let tool = adopt_zfs(ctx);
+    match step {
+        ZfsAdoptStep::Props { dataset, names } => {
+            adopt_source_or_root(ctx, dataset)?;
+            if names.is_empty() || names.len() > 8 {
+                return Err(OpError::refused("one to eight properties"));
+            }
+            let list = names
+                .iter()
+                .map(|n| n.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            let out = run(
+                &tool,
+                &[
+                    "get",
+                    "-Hp",
+                    "-o",
+                    "property,value",
+                    &list,
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?;
+            Ok(serde_json::json!({ "text": out }))
+        }
+        ZfsAdoptStep::LocalProps { dataset } => {
+            adopt_source_or_root(ctx, dataset)?;
+            let out = run(
+                &tool,
+                &[
+                    "get",
+                    "-H",
+                    "-s",
+                    "local",
+                    "-o",
+                    "property,value",
+                    "all",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?;
+            let rows: Vec<[String; 2]> =
+                local_props(&out).into_iter().map(|(k, v)| [k, v]).collect();
+            Ok(serde_json::json!({ "props": rows }))
+        }
+        ZfsAdoptStep::ChangedSince { dataset, snap } => {
+            adopt_source(ctx, dataset)?;
+            let w = run(
+                &tool,
+                &[
+                    "get",
+                    "-Hp",
+                    "-o",
+                    "value",
+                    &format!("written@{}", snap.as_str()),
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?;
+            let w: u64 = w
+                .trim()
+                .parse()
+                .map_err(|_| OpError::failed("written@ is not a number"))?;
+            let bytes = if w == 0 {
+                0
+            } else {
+                match stream_records_since(ctx, dataset.as_str(), snap.as_str()) {
+                    Some(0) => 0,
+                    _ => w,
+                }
+            };
+            Ok(serde_json::json!({ "bytes": bytes }))
+        }
+        ZfsAdoptStep::EnsureParent { dataset } => {
+            under_root(ctx, dataset)?;
+            if run(&tool, &["list", "-H", "--", dataset.as_str()]).is_ok() {
+                return Ok(serde_json::json!({ "created": false }));
+            }
+            let mark = format!("{MARK}=1");
+            run(
+                &tool,
+                &[
+                    "create",
+                    "-p",
+                    "-o",
+                    "mountpoint=none",
+                    "-o",
+                    &mark,
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?;
+            Ok(serde_json::json!({ "created": true }))
+        }
+        ZfsAdoptStep::Clone {
+            dataset,
+            snap,
+            target,
+            guest,
+            size_bytes,
+        } => {
+            adopt_source(ctx, dataset)?;
+            under_root(ctx, target)?;
+            let kind = run(
+                &tool,
+                &["get", "-Hp", "-o", "value", "type", "--", dataset.as_str()],
+            )?;
+            let props = run(
+                &tool,
+                &[
+                    "get",
+                    "-H",
+                    "-s",
+                    "local",
+                    "-o",
+                    "property,value",
+                    "all",
+                    "--",
+                    dataset.as_str(),
+                ],
+            )?;
+            let mut opts = vec![
+                format!("{OWNER_PROP}={}", guest.as_str()),
+                format!("{MARK}=1"),
+            ];
+            if kind.trim() == "filesystem" {
+                opts.push("mountpoint=none".to_string());
+                if let Some(sz) = size_bytes {
+                    opts.push(format!("refquota={sz}"));
+                }
+            }
+            for (k, v) in local_props(&props) {
+                opts.push(format!("{k}={v}"));
+            }
+            let src = snap_name(dataset, snap);
+            let mut a: Vec<&str> = vec!["clone"];
+            for o in &opts {
+                a.push("-o");
+                a.push(o);
+            }
+            a.extend(["--", &src, target.as_str()]);
+            run(&tool, &a)?;
+            Ok(serde_json::json!({}))
+        }
+        ZfsAdoptStep::Rename { dataset, target } => {
+            adopt_source(ctx, dataset)?;
+            under_root(ctx, target)?;
+            require_idle(ctx, dataset.as_str(), false)?;
+            run(&tool, &["rename", "--", dataset.as_str(), target.as_str()])?;
+            let mark = format!("{MARK}=1");
+            run(&tool, &["set", &mark, "--", target.as_str()])?;
+            Ok(serde_json::json!({}))
+        }
+        ZfsAdoptStep::Unrename { dataset, target } => {
+            under_root(ctx, dataset)?;
+            adopt_source(ctx, target)?;
+            require_managed(ctx, dataset.as_str(), false)?;
+            require_idle(ctx, dataset.as_str(), false)?;
+            run(&tool, &["inherit", MARK, "--", dataset.as_str()])?;
+            run(&tool, &["rename", "--", dataset.as_str(), target.as_str()])?;
+            Ok(serde_json::json!({}))
+        }
+        ZfsAdoptStep::Destroy { dataset } => {
+            under_root(ctx, dataset)?;
+            require_managed(ctx, dataset.as_str(), false)?;
+            require_idle(ctx, dataset.as_str(), false)?;
+            run(&tool, &["destroy", "--", dataset.as_str()])?;
+            Ok(serde_json::json!({}))
+        }
+    }
+}
+
+/// A read of a source, or of something the adopt already made.
+fn adopt_source_or_root(ctx: &Ctx, name: &ZfsName) -> Result<(), OpError> {
+    if !ctx.enforce {
+        return Ok(());
+    }
+    if ctx
+        .policy
+        .adopt_sources
+        .iter()
+        .any(|r| below(r, name.as_str()))
+        || ctx.policy.zfs_roots.iter().any(|r| below(r, name.as_str()))
+    {
+        Ok(())
+    } else {
+        Err(OpError::refused(format!(
+            "{} is neither below an adopt source nor below a ZFS root of the policy",
+            name.as_str()
+        )))
+    }
+}
+
 /// For `horcrux-helperd adopt`: mark every dataset and volume below the roots that does not carry the mark yet. Run by root at
 /// install or upgrade, never by a request.
 pub fn adopt(ctx: &Ctx) -> Result<Vec<String>, OpError> {
@@ -709,4 +1066,25 @@ pub fn adopt(ctx: &Ctx) -> Result<Vec<String>, OpError> {
         }
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod adopt_tests {
+    #[test]
+    fn stream_records_ignore_import_metadata_and_count_data() {
+        use super::stream_data_records;
+        // `zstream dump` summary of a stream across a pool import only
+        let import_only = "BEGIN record\n\tTotal DRR_BEGIN records = 1 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n\tTotal DRR_FREEOBJECTS records = 0 (0 bytes)\n\tTotal DRR_WRITE records = 0 (0 bytes)\n\tTotal DRR_WRITE_BYREF records = 0 (0 bytes)\n\tTotal DRR_WRITE_EMBEDDED records = 0 (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_END records = 1 (0 bytes)\n\tTotal DRR_SPILL records = 0 (0 bytes)\n";
+        assert_eq!(stream_data_records(import_only), Some(0));
+        // one 512-byte file append
+        let data = "\tTotal DRR_OBJECT records = 2 (176 bytes)\n\tTotal DRR_FREEOBJECTS records = 1 (0 bytes)\n\tTotal DRR_WRITE records = 1 (512 bytes)\n\tTotal DRR_FREE records = 3 (0 bytes)\n";
+        assert_eq!(stream_data_records(data), Some(7));
+        assert_eq!(stream_data_records("BEGIN record\n"), None);
+        assert_eq!(
+            stream_data_records(
+                "\tTotal DRR_WRITE records = x (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n"
+            ),
+            None
+        );
+    }
 }

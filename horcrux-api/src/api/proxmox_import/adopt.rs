@@ -24,6 +24,7 @@
 use super::conf::{GuestPlan, PveVol, Resolved, Row, VolKind, VolRole};
 use super::source::{Guest, Kind};
 use crate::error::ApiError;
+use horcrux_helper::proto::{AdoptProp, Op, SnapLabel, VmId, ZfsAdoptStep, ZfsName};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -395,25 +396,44 @@ pub async fn storage_cfg(a: &AdoptSource) -> BTreeMap<String, (String, String)> 
 
 // ------------------------------------------------------------------ zfs
 
-fn zfs() -> std::process::Command {
-    std::process::Command::new(std::env::var("HORCRUX_ZFS").unwrap_or_else(|_| "zfs".into()))
+/// One step of the helper's `zfs_adopt` (its policy decides which datasets may be touched). Blocking: callers are plain functions.
+fn adopt_call(step: ZfsAdoptStep) -> Result<serde_json::Value, String> {
+    horcrux_helper::client::backend()
+        .call(Op::ZfsAdopt { step })
+        .map_err(|e| e.to_string())
 }
 
-fn atokio_zfs() -> tokio::process::Command {
-    tokio::process::Command::new(std::env::var("HORCRUX_ZFS").unwrap_or_else(|_| "zfs".into()))
+async fn adopt_call_async(step: ZfsAdoptStep) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || adopt_call(step))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
-/// `zfs get -Hp` of some properties (None: no such dataset).
+fn zname(s: &str) -> Option<ZfsName> {
+    ZfsName::new(s).ok()
+}
+
+/// `zfs get -Hp` of some properties (None: no such dataset). Only the properties of `AdoptProp` can be asked.
 pub fn zfs_props(ds: &str, props: &[&str]) -> Option<BTreeMap<String, String>> {
-    let o = zfs()
-        .args(["get", "-Hp", "-o", "property,value", &props.join(","), ds])
-        .output()
-        .ok()?;
-    if !o.status.success() {
-        return None;
-    }
+    let names: Vec<AdoptProp> = props
+        .iter()
+        .map(|p| match *p {
+            "type" => Some(AdoptProp::Type),
+            "volsize" => Some(AdoptProp::Volsize),
+            "mounted" => Some(AdoptProp::Mounted),
+            "mountpoint" => Some(AdoptProp::Mountpoint),
+            "used" => Some(AdoptProp::Used),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let v = adopt_call(ZfsAdoptStep::Props {
+        dataset: zname(ds)?,
+        names,
+    })
+    .ok()?;
     Some(
-        String::from_utf8_lossy(&o.stdout)
+        v["text"]
+            .as_str()?
             .lines()
             .filter_map(|l| {
                 let (k, v) = l.split_once('\t')?;
@@ -424,109 +444,19 @@ pub fn zfs_props(ds: &str, props: &[&str]) -> Option<BTreeMap<String, String>> {
 }
 
 pub fn exists(ds: &str) -> bool {
-    zfs()
-        .args(["list", "-H", "-o", "name", ds])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    zfs_props(ds, &["type"]).is_some()
 }
 
-/// Bytes the guest changed in `ds` since `ds@snap`, as far as the guest can
-/// see. ZFS's `written@snap` is not enough on its own: importing the pool
-/// (every boot between the snapshot and the adopt) rewrites one metadata
-/// block of every dataset, so it reads 8192 although no guest byte moved.
-/// When `written@snap` is not 0, a temporary snapshot is taken and the
-/// incremental send stream between the two is counted: no OBJECT, WRITE or
-/// FREE record means the guest's data is exactly the snapshot's (0 is
-/// returned); otherwise `written@snap` is. None: no such dataset/snapshot.
-/// Any failure of the stream check keeps the `written` figure (refuse).
+/// Bytes the guest changed in `ds` since `ds@snap`, as far as the guest can see (the helper reads `written@snap` and, when that is not
+/// 0, counts the data records of the incremental stream to a temporary snapshot: importing the pool rewrites one metadata block of
+/// every dataset, so `written@snap` alone reads 8192 although no guest byte moved). None: no such dataset/snapshot.
 pub fn changed_since(ds: &str, snap: &str) -> Option<u64> {
-    let w = zfs_props(ds, &[&format!("written@{snap}")])
-        .and_then(|m| m.values().next().cloned())
-        .and_then(|x| x.parse::<u64>().ok())?;
-    if w == 0 {
-        return Some(0);
-    }
-    match stream_records_since(ds, snap) {
-        Some(0) => Some(0),
-        _ => Some(w),
-    }
-}
-
-/// Data records (objects, writes, frees) in the incremental send stream
-/// from `ds@snap` to a temporary snapshot of `ds` taken now.
-fn stream_records_since(ds: &str, snap: &str) -> Option<u64> {
-    let tmp = format!(
-        "{snap}-hxverify-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let tmp_full = format!("{ds}@{tmp}");
-    let ok = zfs()
-        .args(["snapshot", &tmp_full])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
-    if !ok {
-        return None;
-    }
-    let n = (|| {
-        let mut send = zfs()
-            .args(["send", "-i", &format!("@{snap}"), &tmp_full])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .ok()?;
-        let out = std::process::Command::new(
-            std::env::var("HORCRUX_ZSTREAM").unwrap_or_else(|_| "zstream".into()),
-        )
-        .arg("dump")
-        .stdin(send.stdout.take()?)
-        .stderr(std::process::Stdio::null())
-        .output();
-        let sent = send.wait().map(|s| s.success()).unwrap_or(false);
-        let out = out.ok()?;
-        if !sent || !out.status.success() {
-            return None;
-        }
-        stream_data_records(&String::from_utf8_lossy(&out.stdout))
-    })();
-    let _ = zfs().args(["destroy", &tmp_full]).output();
-    n
-}
-
-/// Sum of the data record totals in `zstream dump` output (None: the
-/// summary is missing or unreadable, e.g. a truncated stream).
-pub fn stream_data_records(dump: &str) -> Option<u64> {
-    const DATA: [&str; 7] = [
-        "DRR_OBJECT",
-        "DRR_FREEOBJECTS",
-        "DRR_WRITE",
-        "DRR_WRITE_BYREF",
-        "DRR_WRITE_EMBEDDED",
-        "DRR_FREE",
-        "DRR_SPILL",
-    ];
-    let mut seen = 0;
-    let mut total = 0u64;
-    for l in dump.lines() {
-        let Some(rest) = l.trim().strip_prefix("Total ") else {
-            continue;
-        };
-        let Some((kind, rest)) = rest.split_once(" records = ") else {
-            continue;
-        };
-        if !DATA.contains(&kind) {
-            continue;
-        }
-        let n: u64 = rest.split_whitespace().next()?.parse().ok()?;
-        seen += 1;
-        total += n;
-    }
-    (seen >= 3).then_some(total)
+    let v = adopt_call(ZfsAdoptStep::ChangedSince {
+        dataset: zname(ds)?,
+        snap: SnapLabel::new(snap).ok()?,
+    })
+    .ok()?;
+    v["bytes"].as_u64()
 }
 
 /// Properties set locally on the source that a clone must get again
@@ -534,45 +464,20 @@ pub fn stream_data_records(dump: &str) -> Option<u64> {
 /// subvolume, volblocksize is kept by ZFS itself. Size limits are set from
 /// the Proxmox config; placement properties are Horcrux's.
 pub fn local_props(ds: &str) -> Vec<(String, String)> {
-    let Ok(o) = zfs()
-        .args([
-            "get",
-            "-H",
-            "-s",
-            "local",
-            "-o",
-            "property,value",
-            "all",
-            ds,
-        ])
-        .output()
-    else {
+    let Some(d) = zname(ds) else {
         return vec![];
     };
-    String::from_utf8_lossy(&o.stdout)
-        .lines()
-        .filter_map(|l| {
-            let (k, v) = l.split_once('\t')?;
-            let skip = matches!(
-                k,
-                "mountpoint"
-                    | "canmount"
-                    | "refreservation"
-                    | "reservation"
-                    | "quota"
-                    | "refquota"
-                    | "volsize"
-                    | "readonly"
-                    | "sharenfs"
-                    | "sharesmb"
-                    | "zoned"
-                    | "keylocation"
-                    | "keyformat"
-                    | "encryption"
-            ) || k.contains(':');
-            (!skip).then(|| (k.to_string(), v.to_string()))
+    let Ok(v) = adopt_call(ZfsAdoptStep::LocalProps { dataset: d }) else {
+        return vec![];
+    };
+    v["props"]
+        .as_array()
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|r| Some((r[0].as_str()?.to_string(), r[1].as_str()?.to_string())))
+                .collect()
         })
-        .collect()
+        .unwrap_or_default()
 }
 
 // ------------------------------------------------------------------ resolve
@@ -730,7 +635,7 @@ pub fn volumes(
             Some(s) => {
                 let snap = format!("{ds}@{s}");
                 let w = changed_since(&ds, s);
-                if !exists(&snap) {
+                if w.is_none() {
                     blockers.push(format!(
                         "{}: snapshot {snap} does not exist: take it once the guest is stopped (zfs snapshot -r {}@{s})",
                         v.key,
@@ -838,42 +743,34 @@ pub struct Made {
 impl Made {
     pub async fn undo(&mut self) {
         for d in self.created.drain(..).rev() {
-            let _ = atokio_zfs().args(["destroy", &d]).output().await;
+            if let Some(dataset) = zname(&d) {
+                let _ = adopt_call_async(ZfsAdoptStep::Destroy { dataset }).await;
+            }
         }
         for (now, orig) in self.renamed.drain(..).rev() {
-            let _ = atokio_zfs().args(["rename", &now, &orig]).output().await;
+            if let (Some(dataset), Some(target)) = (zname(&now), zname(&orig)) {
+                let _ = adopt_call_async(ZfsAdoptStep::Unrename { dataset, target }).await;
+            }
         }
     }
 }
 
-async fn run_zfs(args: &[String]) -> Result<(), ApiError> {
-    let o = atokio_zfs()
-        .args(args)
-        .output()
+async fn step(s: ZfsAdoptStep) -> Result<(), ApiError> {
+    adopt_call_async(s)
         .await
-        .map_err(|e| ApiError::Internal(format!("zfs: {e}")))?;
-    if !o.status.success() {
-        return Err(ApiError::Internal(format!(
-            "zfs {}: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&o.stderr).trim()
-        )));
-    }
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| ApiError::Internal(format!("zfs: {e}")))
+}
+
+fn need_name(s: &str) -> Result<ZfsName, ApiError> {
+    ZfsName::new(s).map_err(|e| ApiError::BadRequest(format!("{s}: {e}")))
 }
 
 /// The parent of the clones (created with mountpoint=none when missing).
 pub async fn ensure_parent(a: &AdoptSource) -> Result<(), ApiError> {
-    if exists(&a.target_parent_dataset) {
-        return Ok(());
-    }
-    run_zfs(&[
-        "create".into(),
-        "-p".into(),
-        "-o".into(),
-        "mountpoint=none".into(),
-        a.target_parent_dataset.clone(),
-    ])
+    step(ZfsAdoptStep::EnsureParent {
+        dataset: need_name(&a.target_parent_dataset)?,
+    })
     .await
 }
 
@@ -897,24 +794,32 @@ pub async fn materialize(
     }
     match &v.from_snapshot {
         Some(snap) => {
-            let mut args: Vec<String> =
-                vec!["clone".into(), "-o".into(), format!("{OWNER_PROP}={id}")];
-            if v.zfs_type == "filesystem" {
-                args.extend(["-o".into(), "mountpoint=none".into()]);
-                if let Some(sz) = v.size_bytes {
-                    args.extend(["-o".into(), format!("refquota={sz}")]);
+            let (dataset, snap_label) = match snap.split_once('@') {
+                Some((d, l)) if d == v.source_dataset => (d, l),
+                _ => {
+                    return Err(ApiError::Internal(format!(
+                        "{snap} is not a snapshot of {}",
+                        v.source_dataset
+                    )))
                 }
-            }
-            for (k, val) in local_props(&v.source_dataset) {
-                args.extend(["-o".into(), format!("{k}={val}")]);
-            }
-            args.push(snap.clone());
-            args.push(v.dataset.clone());
-            run_zfs(&args).await?;
+            };
+            step(ZfsAdoptStep::Clone {
+                dataset: need_name(dataset)?,
+                snap: SnapLabel::new(snap_label)
+                    .map_err(|e| ApiError::BadRequest(format!("{snap}: {e}")))?,
+                target: need_name(&v.dataset)?,
+                guest: VmId::new(id).map_err(|e| ApiError::BadRequest(format!("{id}: {e}")))?,
+                size_bytes: v.size_bytes,
+            })
+            .await?;
             made.created.push(v.dataset.clone());
         }
         None => {
-            run_zfs(&["rename".into(), v.source_dataset.clone(), v.dataset.clone()]).await?;
+            step(ZfsAdoptStep::Rename {
+                dataset: need_name(&v.source_dataset)?,
+                target: need_name(&v.dataset)?,
+            })
+            .await?;
             made.renamed
                 .push((v.dataset.clone(), v.source_dataset.clone()));
         }
@@ -946,9 +851,12 @@ pub async fn materialize(
 pub async fn drop_temp(v: &AdoptVol, made: &mut Made) {
     if v.from_snapshot.is_some()
         && !v.kept
-        && run_zfs(&["destroy".into(), v.dataset.clone()])
-            .await
-            .is_ok()
+        && match zname(&v.dataset) {
+            Some(dataset) => adopt_call_async(ZfsAdoptStep::Destroy { dataset })
+                .await
+                .is_ok(),
+            None => false,
+        }
     {
         made.created.retain(|d| d != &v.dataset);
     }
@@ -967,24 +875,6 @@ pub struct AdoptRecord {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn stream_records_ignore_import_metadata_and_count_data() {
-        use super::stream_data_records;
-        // `zstream dump` summary of a stream across a pool import only
-        let import_only = "BEGIN record\n\tTotal DRR_BEGIN records = 1 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n\tTotal DRR_FREEOBJECTS records = 0 (0 bytes)\n\tTotal DRR_WRITE records = 0 (0 bytes)\n\tTotal DRR_WRITE_BYREF records = 0 (0 bytes)\n\tTotal DRR_WRITE_EMBEDDED records = 0 (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_END records = 1 (0 bytes)\n\tTotal DRR_SPILL records = 0 (0 bytes)\n";
-        assert_eq!(stream_data_records(import_only), Some(0));
-        // one 512-byte file append
-        let data = "\tTotal DRR_OBJECT records = 2 (176 bytes)\n\tTotal DRR_FREEOBJECTS records = 1 (0 bytes)\n\tTotal DRR_WRITE records = 1 (512 bytes)\n\tTotal DRR_FREE records = 3 (0 bytes)\n";
-        assert_eq!(stream_data_records(data), Some(7));
-        assert_eq!(stream_data_records("BEGIN record\n"), None);
-        assert_eq!(
-            stream_data_records(
-                "\tTotal DRR_WRITE records = x (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n"
-            ),
-            None
-        );
-    }
-
     use super::*;
 
     fn src() -> AdoptSource {

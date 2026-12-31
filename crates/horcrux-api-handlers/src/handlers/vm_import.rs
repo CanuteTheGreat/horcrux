@@ -36,7 +36,6 @@ use horcrux_common::{VmConfig, VmHypervisor};
 use serde::Deserialize;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
 
 const FORMATS: &[&str] = &["qcow2", "raw", "vmdk", "vdi", "vhdx", "vpc", "qed"];
 
@@ -154,68 +153,60 @@ pub async fn verified_image(
     Ok(())
 }
 
+/// The longest an image import may take: the client waits this long for a convert or compare.
+const IMAGE_SECS: u64 = 4 * 3600 + 600;
+
+/// One `qemu-img` request of the import page, as a typed operation: the helper daemon runs it (its own checks apply), a root API
+/// runs the same code in this process with the tool's own answers. Only the argument layouts the import uses are known.
 pub async fn qemu_img(args: &[&str]) -> Result<String, ApiError> {
     use horcrux_helper::{
         client,
-        proto::{AbsPath, ImageFormat, Op},
+        proto::{AbsPath, ImageFormat, Op, SourceFormat},
     };
-    if client::is_remote() {
-        let path = |s: &str| AbsPath::new(s).map_err(|e| ApiError::BadRequest(e.to_string()));
-        let format = |s: &str| match s {
-            "raw" => Ok(ImageFormat::Raw),
-            "qcow2" => Ok(ImageFormat::Qcow2),
-            _ => Err(ApiError::BadRequest(
-                "helper import supports raw and qcow2".into(),
-            )),
-        };
-        let op = match args {
-            ["info", "--output=json", src] => Op::ImageInfo { path: path(src)? },
-            ["compare", "-U", "-f", fmt, "-F", "qcow2", src, dst] => Op::ImageCompare {
-                src: path(src)?,
-                dst: path(dst)?,
-                format: format(fmt)?,
-            },
-            ["convert", "-f", fmt, "-O", "qcow2", src, dst] => Op::ImageConvert {
-                src: path(src)?,
-                dst: path(dst)?,
-                format: ImageFormat::Qcow2,
-                src_format: Some(format(fmt)?),
-                vm_id: None,
-                from_snapshot: None,
-            },
-            ["resize", "-f", "qcow2", dst, size] => Op::ImageResize {
-                path: path(dst)?,
-                format: ImageFormat::Qcow2,
-                size_bytes: size
-                    .strip_suffix('G')
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .and_then(|n| n.checked_mul(1 << 30))
-                    .ok_or_else(|| ApiError::BadRequest("invalid disk size".into()))?,
-            },
-            _ => {
-                return Err(ApiError::BadRequest(
-                    "unsupported helper image operation".into(),
-                ))
-            }
-        };
-        let result = tokio::task::spawn_blocking(move || client::backend().call(op))
-            .await
-            .map_err(|e| ApiError::Internal(e.to_string()))?
-            .map_err(|e| ApiError::Internal(qemu_img_error(args[0], &e.to_string())))?;
-        return Ok(result["text"].as_str().unwrap_or_default().to_owned());
-    }
-    let out = Command::new("qemu-img")
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("qemu-img: {e}")))?;
-    if !out.status.success() {
-        return Err(ApiError::Internal(qemu_img_error(
-            args.first().unwrap_or(&""),
-            &String::from_utf8_lossy(&out.stderr),
-        )));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    let path = |s: &str| AbsPath::new(s).map_err(|e| ApiError::BadRequest(e.to_string()));
+    let format = |s: &str| {
+        serde_json::from_value::<SourceFormat>(serde_json::Value::String(s.into()))
+            .map_err(|_| ApiError::BadRequest(format!("unsupported image format {s:?}")))
+    };
+    let op = match args {
+        ["info", "--output=json", src] => Op::ImageInfo { path: path(src)? },
+        ["compare", "-U", "-f", fmt, "-F", "qcow2", src, dst] => Op::ImageCompare {
+            src: path(src)?,
+            dst: path(dst)?,
+            format: format(fmt)?,
+        },
+        ["convert", "-f", fmt, "-O", "qcow2", src, dst] => Op::ImageConvert {
+            src: path(src)?,
+            dst: path(dst)?,
+            format: ImageFormat::Qcow2,
+            src_format: Some(format(fmt)?),
+            vm_id: None,
+            from_snapshot: None,
+        },
+        ["resize", "-f", "qcow2", dst, size] => Op::ImageResize {
+            path: path(dst)?,
+            format: ImageFormat::Qcow2,
+            size_bytes: size
+                .strip_suffix('G')
+                .and_then(|s| s.parse::<u64>().ok())
+                .and_then(|n| n.checked_mul(1 << 30))
+                .ok_or_else(|| ApiError::BadRequest("invalid disk size".into()))?,
+        },
+        _ => return Err(ApiError::BadRequest("unsupported image operation".into())),
+    };
+    let verb = args[0].to_string();
+    let long = matches!(op, Op::ImageConvert { .. } | Op::ImageCompare { .. });
+    let result = tokio::task::spawn_blocking(move || {
+        if long {
+            client::backend().call_within(op, std::time::Duration::from_secs(IMAGE_SECS))
+        } else {
+            client::backend().call(op)
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| ApiError::Internal(qemu_img_error(&verb, &e.to_string())))?;
+    Ok(result["text"].as_str().unwrap_or_default().to_owned())
 }
 
 /// Removes the temporary files on every exit path.
@@ -560,35 +551,16 @@ async fn import_disk(
     let fmt = validate_image(&info, req.hyperv)?;
     let out = tmp_out.to_string_lossy().to_string();
     if let Some(rbd_path) = rbd_disk {
-        if horcrux_helper::client::is_remote() {
-            return Err(ApiError::BadRequest(
-                "direct RBD import is unavailable in helper mode".into(),
-            ));
-        }
-        crate::vm::rbd::check_client()?;
         let virtual_size = info["virtual-size"].as_u64().unwrap_or(0);
         let bytes = virtual_size.max(vm.disk_size.saturating_mul(1024 * 1024 * 1024));
         let mib = bytes.div_ceil(1 << 20);
-        let spec = crate::vm::rbd::cli_spec(&rbd_path).unwrap_or_default();
-        let r = tokio::process::Command::new("rbd")
-            .args(crate::vm::rbd::base_args())
-            .args([
-                "resize",
-                "--allow-shrink",
-                "--size",
-                &format!("{mib}M"),
-                &spec,
-            ])
-            .output()
-            .await?;
-        if !r.status.success() {
-            return Err(ApiError::Internal(format!(
-                "rbd resize {spec}: {}",
-                String::from_utf8_lossy(&r.stderr).trim()
-            )));
-        }
-        let dst = crate::vm::rbd::qemu_file(&rbd_path).unwrap_or_default();
-        qemu_img(&["convert", "-n", "-f", &fmt, "-O", "raw", &src, &dst]).await?;
+        let fmt_typed = serde_json::from_value::<horcrux_helper::proto::SourceFormat>(
+            serde_json::Value::String(fmt.clone()),
+        )
+        .map_err(|_| ApiError::BadRequest(format!("unsupported image format {fmt:?}")))?;
+        crate::vm::rbd::import_disk(&rbd_path, &source, fmt_typed, mib)
+            .await
+            .map_err(|e| ApiError::Internal(qemu_img_error("convert", &e.to_string())))?;
         tracing::info!("VM {id}: imported disk from {} into {rbd_path}", req.source);
         return Ok(Json(state.vm_manager.get_vm(&id).await?));
     }

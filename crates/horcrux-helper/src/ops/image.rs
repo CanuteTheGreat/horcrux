@@ -7,7 +7,7 @@
 use super::own::{self, run};
 use super::{Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
-use crate::proto::{AbsPath, CloudText, ImageFormat, SnapLabel, VmId};
+use crate::proto::{AbsPath, CloudText, ImageFormat, SnapLabel, SourceFormat, VmId};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn qemu_img(ctx: &Ctx) -> Vec<String> {
@@ -31,7 +31,7 @@ fn new_path(ctx: &Ctx, p: &AbsPath) -> Result<PathBuf, OpError> {
     paths::check_new(&ctx.policy, Path::new(p.as_str()), Kind::File).map_err(OpError::refused)
 }
 
-fn existing(ctx: &Ctx, p: &AbsPath, want: Want) -> Result<PathBuf, OpError> {
+pub(super) fn existing(ctx: &Ctx, p: &AbsPath, want: Want) -> Result<PathBuf, OpError> {
     if !ctx.enforce {
         return Ok(PathBuf::from(p.as_str()));
     }
@@ -165,15 +165,27 @@ fn virtual_size(ctx: &Ctx, real: &Path) -> Result<u64, OpError> {
         .ok_or_else(|| OpError::failed("qemu-img info gave no virtual size"))
 }
 
+/// The daemon reads raw and qcow2 only: a parser of a foreign format is attack surface of a root process.
+pub(super) fn native_only(ctx: &Ctx, f: Option<SourceFormat>) -> Result<(), OpError> {
+    match f {
+        Some(f) if ctx.enforce && !f.native() => Err(OpError::refused(format!(
+            "the helper reads raw and qcow2 images, not {}",
+            f.as_str()
+        ))),
+        _ => Ok(()),
+    }
+}
+
 pub fn convert(
     ctx: &Ctx,
     src: &AbsPath,
     dst: &AbsPath,
     format: ImageFormat,
     vm: Option<&VmId>,
-    src_format: Option<ImageFormat>,
+    src_format: Option<SourceFormat>,
     from_snapshot: Option<&SnapLabel>,
 ) -> OpResult {
+    native_only(ctx, src_format)?;
     let from = existing(ctx, src, Want::Ro)?;
     let to = new_path(ctx, dst)?;
     let from_s = from.to_string_lossy().to_string();
@@ -199,7 +211,7 @@ pub fn convert(
 /// The `qemu-img convert` command line. A snapshot lives in a qcow2 and the file may be open in a running VM, so it is read with `-U`.
 fn convert_argv(
     snap: Option<&str>,
-    src_format: Option<ImageFormat>,
+    src_format: Option<SourceFormat>,
     format: ImageFormat,
     from: &str,
     to: &str,
@@ -437,7 +449,8 @@ pub fn copy(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, vm: Option<&VmId>) -> OpRes
     Ok(serde_json::json!({"path": to.to_string_lossy()}))
 }
 
-pub fn compare(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, format: ImageFormat) -> OpResult {
+pub fn compare(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, format: SourceFormat) -> OpResult {
+    native_only(ctx, Some(format))?;
     let from = existing(ctx, src, Want::Ro)?;
     let to = existing(ctx, dst, Want::Ro)?;
     run(

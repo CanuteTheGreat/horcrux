@@ -485,6 +485,28 @@ pub async fn resize(path: &str, size_gb: u64, allow_shrink: bool) -> Result<()> 
     .await
 }
 
+/// Replace the contents of the RBD image `path` with the disk image `src` (a file of the import), after resizing the image to
+/// `size_mib` MiB (shrinking too: the old contents go). One operation of the helper; the call can take as long as the copy does.
+pub async fn import_disk(
+    path: &str,
+    src: &std::path::Path,
+    src_format: horcrux_helper::proto::SourceFormat,
+    size_mib: u64,
+) -> Result<()> {
+    let (pool, image) = typed(path)?;
+    check_client()?;
+    let op = horcrux_helper::proto::Op::ImageToRbd {
+        src: super::hx::abs(src)?,
+        src_format,
+        pool,
+        image,
+        size_bytes: size_mib.saturating_mul(1 << 20),
+    };
+    super::hx::call_within(op, std::time::Duration::from_secs(4 * 3600 + 600))
+        .await
+        .map(|_| ())
+}
+
 /// Virtual size in bytes of an image.
 pub async fn size_bytes(path: &str) -> Result<u64> {
     let (pool, image) = typed(path)?;

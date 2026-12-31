@@ -39,6 +39,17 @@ if sub == "get":
     if "-p" in o and not "-o" in o:
         for p in rest[0].split(","): print(f"{rest[1]}\t{p}\t1\t-")
         sys.exit(0)
+    if cols == "property,value":
+        name = rest[-1]
+        if name not in D: die(f"cannot open '{name}': dataset does not exist")
+        if "-s" in o:
+            for k, (v, s) in D[name]["props"].items():
+                if s == "local": print(f"{k}\t{v}")
+            sys.exit(0)
+        for p in rest[0].split(","):
+            v = D[name]["type"] if p == "type" else D[name].get("volsize", 0) if p == "volsize" else D[name].get("mounted", "no") if p == "mounted" else props(name, p)[0]
+            print(f"{p}\t{v}")
+        sys.exit(0)
     prop, name = rest[0], rest[1]
     names = [n for n in D if n == name or (("-r" in o) and n.startswith(name + "/"))]
     if not names: die(f"cannot open '{name}': dataset does not exist")
@@ -66,7 +77,7 @@ if sub == "create":
     pr = {}
     for kv in o.get("-o", []):
         k, v = kv.split("=", 1); pr[k] = [v, "local"]
-    D[name] = {"type": "volume", "props": pr, "volsize": int(o["-V"][0])}
+    D[name] = {"type": "volume", "props": pr, "volsize": int(o["-V"][0])} if "-V" in o else {"type": "filesystem", "props": pr}
     save(); sys.exit(0)
 if sub == "destroy":
     name = rest[0]
@@ -78,6 +89,10 @@ if sub == "destroy":
     for n in kids + [base]: del D[n]
     save(); sys.exit(0)
 if sub in ("snapshot", "rollback"): sys.exit(0)
+if sub == "rename":
+    D[rest[1]] = D.pop(rest[0]); save(); sys.exit(0)
+if sub == "inherit":
+    D[rest[1]]["props"].pop(rest[0], None); save(); sys.exit(0)
 if sub == "clone":
     pr = {}
     for kv in o.get("-o", []):

@@ -7,7 +7,7 @@
 //! owned by root only; a request carries no path and no secret. Nothing runs through a shell: the copy pipes two processes.
 use super::own::{self, run};
 use super::{Ctx, OpError, OpResult};
-use crate::proto::{CephQuery, RbdDevice, RbdName, RbdPoolPath, SnapLabel};
+use crate::proto::{AbsPath, CephQuery, RbdDevice, RbdName, RbdPoolPath, SnapLabel, SourceFormat};
 use serde_json::json;
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
@@ -384,6 +384,63 @@ pub fn resize(ctx: &Ctx, pool: &RbdPoolPath, image: &RbdName, size_bytes: u64) -
     }
     let size = size_arg(size_bytes);
     call(ctx, true, &["resize", "--size", &size, &s])?;
+    Ok(serde_json::Value::Null)
+}
+
+/// The disk import of a VM whose first disk is an RBD image: the image of this VM (marked by the helper) gets the size of the
+/// import and the converted contents. Only a managed image in a listed pool; the source is a readable file below a policy root.
+pub fn image_to_rbd(
+    ctx: &Ctx,
+    src: &AbsPath,
+    src_format: SourceFormat,
+    pool: &RbdPoolPath,
+    image: &RbdName,
+    size_bytes: u64,
+) -> OpResult {
+    pool_allowed(ctx, pool)?;
+    let s = spec(pool, image);
+    require_managed(ctx, &s)?;
+    super::image::native_only(ctx, Some(src_format))?;
+    let from = super::image::existing(ctx, src, crate::paths::Want::Ro)?;
+    let size = size_arg(size_bytes);
+    call(
+        ctx,
+        true,
+        &["resize", "--allow-shrink", "--size", &size, &s],
+    )?;
+    // qemu-img names the cluster and identity in the target string
+    let mut target = format!("rbd:{s}");
+    let id = ident(ctx)?;
+    for pair in id.chunks(2) {
+        if let [flag, val] = pair {
+            let key = match flag.as_str() {
+                "--conf" => "conf",
+                "--id" => "id",
+                "--keyring" => "keyring",
+                _ => continue,
+            };
+            // a separator in the value would start another option
+            if val.contains([':', '=', '\\']) {
+                return Err(OpError::refused(
+                    "the Ceph identity names a path with a separator",
+                ));
+            }
+            target.push_str(&format!(":{key}={val}"));
+        }
+    }
+    run(
+        &super::image::qemu_img(ctx),
+        &[
+            "convert",
+            "-n",
+            "-f",
+            src_format.as_str(),
+            "-O",
+            "raw",
+            &from.to_string_lossy(),
+            &target,
+        ],
+    )?;
     Ok(serde_json::Value::Null)
 }
 

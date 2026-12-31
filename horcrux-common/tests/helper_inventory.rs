@@ -255,9 +255,7 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-isolate/src/lib.rs", "RUNTIME and QUERY: builds the launcher command of a sandboxed QEMU (the guest's configured memory applies); setpriv is run to check the account's access, short-lived"),
     ("crates/horcrux-api-handlers/src/handlers/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
     ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),
-    ("horcrux-api/src/api/libvirt_import.rs", "STORAGE: qemu-img on the imported disks"),
     ("horcrux-api/src/api/node_shell.rs", "SERVICE: the operator's own shell session"),
-    ("horcrux-api/src/api/proxmox_import/adopt.rs", "STORAGE"),
     ("crates/horcrux-api-handlers/src/handlers/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
     ("crates/horcrux-api-handlers/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
 ];

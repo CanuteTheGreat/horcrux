@@ -29,6 +29,13 @@ pub(crate) async fn call(op: Op) -> Result<serde_json::Value> {
         .map_err(|e| Error::System(format!("helper call: {e}")))?
 }
 
+/// As [`call`], for an operation that runs for hours (the client's usual 900 s would cut it).
+pub(crate) async fn call_within(op: Op, limit: std::time::Duration) -> Result<serde_json::Value> {
+    tokio::task::spawn_blocking(move || backend().call_within(op, limit).map_err(map_err))
+        .await
+        .map_err(|e| Error::System(format!("helper call: {e}")))?
+}
+
 pub(crate) fn abs(p: impl AsRef<std::path::Path>) -> Result<AbsPath> {
     AbsPath::new(&p.as_ref().to_string_lossy()).map_err(bad)
 }
@@ -62,7 +69,7 @@ pub(crate) async fn convert(
         dst: abs(dst)?,
         format,
         vm_id: vm.map(vm_id).transpose()?,
-        src_format,
+        src_format: src_format.map(Into::into),
         from_snapshot: from_snapshot.map(snap).transpose()?,
     })
     .await

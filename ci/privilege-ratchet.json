@@ -2,11 +2,11 @@
   "counts": {
     "containers_nas": 565,
     "network": 2,
-    "services": 29,
+    "services": 23,
     "storage": 1,
     "vm": 53
   },
   "info": "what is left, for people; never compared (ci/privilege-ratchet.py compares with the merge base)",
   "schema_version": 2,
-  "total": 650
+  "total": 644
 }

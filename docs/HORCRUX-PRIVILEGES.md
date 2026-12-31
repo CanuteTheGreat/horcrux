@@ -639,6 +639,22 @@ links; `addr_flush` also needs the interface named in `interface_addresses`. `sy
 route, MTU and link-state edits through `host_net::network_command` (typed operations when the API is its own account, the same `ip` call in
 the API's process when it is root). A physical NIC is therefore refused in helper mode: edit it on the console of the node.
 
+### Imports: disks, libvirt, Proxmox datasets (second round)
+
+| Was | Now | Gate |
+|---|---|---|
+| `vm_import.rs` `qemu-img info/compare/convert/resize` of an imported disk | `image_info`, `image_compare`, `image_convert`, `image_resize` in both modes (`call_within` 4 h 10 min for convert and compare) | the existing path gates; under the switch only raw and qcow2 sources are read (`SourceFormat`: a VMDK/VHDX/VDI parser is not run as root) |
+| `vm_import.rs` `rbd resize` + `qemu-img convert` into an RBD image | `image_to_rbd` (new): resize, then `qemu-img convert -n` to `rbd:POOL/IMAGE:conf=..:id=..:keyring=..` built by the helper from its own policy | `ceph_pools`, managed image only, the same source gate |
+| `libvirt_import.rs`, `import_cleanup.rs` `virsh list/domstate/dumpxml/net-dumpxml` | `Probe::Virsh(VirshRead)` in `probes.rs`: four fixed read verbs, a name that is empty or starts with `-` is refused, the URI is the process's `HORCRUX_LIBVIRT_URI` | read-only, the libvirt socket decides |
+| `import_cleanup.rs` `virsh undefine --keep-nvram --keep-tpm` | `libvirt_undefine` (new): the helper asks `domstate` itself and refuses a domain that is not `shut off` | policy `libvirt_cleanup` (default on); fixed URI `qemu:///system` |
+| `adopt.rs` `zfs get/list/clone/rename/create/destroy`, `zfs send \| zstream dump` (3 scanner sites) | `zfs_adopt` (new), one typed step per verb: `props` (five fixed property names), `local_props`, `changed_since` (the helper counts the data records of the incremental stream and destroys its temporary snapshot), `ensure_parent`, `clone`, `rename`, `unrename`, `destroy` | sources only below policy `adopt_sources` (empty by default: nothing is adopted), everything made only below `zfs_roots`; the clone carries `horcrux:guest` and the helper's mark; `destroy`/`unrename` need the mark; no property value comes from the caller (the helper reads the local properties itself and drops placement, size, share, key and user properties) |
+
+In direct mode (the API is root) the same operations run in its own process, without the policy, exactly as the old calls did. Not done and why:
+
+- `ct_move.rs` (`tar` extract of a peer's bundle, `tar` create of a stage) and `proxmox_import/mod.rs:891` (`nice` around `tar`/`cp`/`qemu-img` of container imports): both handle a container's root file system (numeric owners, xattrs) for the root-only LXC manager, which is not migrated (the containers family, 564 sites). A typed operation would need a streaming transfer the frame protocol does not have (or a second full copy in a staging file), and it would serve a manager that cannot run unprivileged yet.
+- `guest_state/location.rs`: provisions an encrypted dataset or LUKS volume (`zfs create -o encryption`, `cryptsetup`, `mkfs`, `mount`) with a root-only key file. A typed family for disk encryption and a key store is a design of its own.
+- `auth/sysgroups.rs`: in helper mode only `gpasswd -a/-d` of a `horcrux-*` group is reachable and it already goes through `sys_group_member` (a name outside `horcrux-*`, `root` as the user, or any other tool is refused). The remaining spawn runs only when the API is root (direct mode): `groupadd`, `useradd`, `userdel`, `chpasswd` of Add User. Typed account creation and password setting would let a compromised API set the password of any account, so it stays a host administrator's task in helper mode and one counted site in direct mode.
+
 ### Every caller of `run` / `run_secs`, classified
 
 (a) = needs root: typed operation, or listed under "left". (b) = unprivileged by nature: stays, with the reason.
