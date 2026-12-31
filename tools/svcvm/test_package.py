@@ -5,7 +5,7 @@ import os, re, sys
 
 R = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 P = os.path.join(R, "gentoo", "sys-apps", "horcrux-svcvm")
-eb = open(os.path.join(P, "horcrux-svcvm-1.ebuild")).read()
+eb = open(os.path.join(P, "horcrux-svcvm-1-r1.ebuild")).read()
 unit = open(os.path.join(P, "files", "horcrux-svcvm.service")).read()
 initd = open(os.path.join(P, "files", "horcrux-svcvm.initd")).read()
 bad = []
@@ -29,6 +29,7 @@ need("ExecStart=/usr/bin/horcrux svcvm run" in unit and 'command_args="svcvm run
 need("[ -f /etc/horcrux/occlumency/svcvm.toml ]" in initd, "OpenRC script does not look for svcvm.toml")
 need(re.search(r"^KEYWORDS=\"amd64\"", eb, re.M) is not None, "keywords")
 need("sys-apps/horcrux-occlumency" in eb, "RDEPEND on the role package")
+need("sys-apps/horcrux-usbvm-image" in eb and "sys-apps/horcrux-audiovm-image" in eb, "RDEPEND on the two signed VM image packages")
 if bad:
     print("FAIL:\n  " + "\n  ".join(bad)); sys.exit(1)
 print("ok: horcrux-svcvm installs two inert units, enables nothing, writes nothing else")

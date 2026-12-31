@@ -19,6 +19,9 @@ KEYWORDS="amd64"
 RDEPEND="
 	|| ( app-emulation/horcrux-bin app-emulation/horcrux )
 	sys-apps/horcrux-occlumency
+	sys-apps/horcrux-usbvm-image
+	sys-apps/horcrux-audiovm-image
+	sec-keys/openpgp-keys-errantsolutions
 	app-emulation/qemu
 	sys-apps/util-linux
 	sys-apps/acl

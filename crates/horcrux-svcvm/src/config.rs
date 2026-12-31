@@ -69,7 +69,7 @@ pub struct Vm {
     pub max_devices: usize,
 }
 fn d_key() -> PathBuf {
-    "/usr/share/horcrux/keys/release-signing.asc".into()
+    "/usr/share/openpgp-keys/errantsolutions.asc".into()
 }
 fn d_source() -> ImageSource {
     ImageSource::Package
@@ -260,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             c.trust_key,
-            PathBuf::from("/usr/share/horcrux/keys/release-signing.asc")
+            PathBuf::from("/usr/share/openpgp-keys/errantsolutions.asc")
         );
         let f = Config::parse("[usb]\nimage_source = \"files\"\n").unwrap();
         assert_eq!(f.usb.image_source, ImageSource::Files);

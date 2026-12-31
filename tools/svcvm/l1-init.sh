@@ -304,20 +304,20 @@ img_case() { # img_case NAME VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: the 
 	say img-$n-verify "$(horcrux svcvm image verify $vm "$3" --key "$5" 2>&1 | tr '\n' ' ' | cut -c1-300)"
 }
 badcopy changed usbvm; flip /tmp/bad/changed/usbvm/initrd.img
-img_case usb-changed usb /tmp/bad/changed/usbvm /tmp/bad/store1 $PK/keys/release-signing.asc
+img_case usb-changed usb /tmp/bad/changed/usbvm /tmp/bad/store1 /usr/share/openpgp-keys/errantsolutions.asc
 badcopy kernel usbvm; flip /tmp/bad/kernel/usbvm/vmlinuz
-img_case usb-changed-kernel usb /tmp/bad/kernel/usbvm /tmp/bad/store2 $PK/keys/release-signing.asc
+img_case usb-changed-kernel usb /tmp/bad/kernel/usbvm /tmp/bad/store2 /usr/share/openpgp-keys/errantsolutions.asc
 badcopy unsigned usbvm; rm -f /tmp/bad/unsigned/usbvm/manifest.json.asc
-img_case usb-unsigned usb /tmp/bad/unsigned/usbvm /tmp/bad/store3 $PK/keys/release-signing.asc
+img_case usb-unsigned usb /tmp/bad/unsigned/usbvm /tmp/bad/store3 /usr/share/openpgp-keys/errantsolutions.asc
 img_case usb-wrongkey usb $PK/usbvm /tmp/bad/store4 /opt/l2/other-key.asc
 mkdir -p /tmp/bad/store5; echo '{"newest": 99999999999}' > /tmp/bad/store5/state.json   # a host that already accepted a newer image meets this older (replayed) one
-stop_all; reset_state; cfg_img usb $PK/usbvm /tmp/bad/store5 $PK/keys/release-signing.asc; start_sup
+stop_all; reset_state; cfg_img usb $PK/usbvm /tmp/bad/store5 /usr/share/openpgp-keys/errantsolutions.asc; start_sup
 wait_for 60 bash -c "grep -Eq '\"state\": ?\"(backoff|failed)\"' $RUN/usbvm-status.json 2>/dev/null"; sleep 2
 say img-usb-older-up "$([ -f $RUN/usbvm.up ] && echo yes || echo no)"
 say img-usb-older-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['usb']['message'])")"
-img_case usb-wrongkind usb $PK/audiovm /tmp/bad/store6 $PK/keys/release-signing.asc
+img_case usb-wrongkind usb $PK/audiovm /tmp/bad/store6 /usr/share/openpgp-keys/errantsolutions.asc
 badcopy achanged audiovm; flip /tmp/bad/achanged/audiovm/initrd.img
-img_case audio-changed audio /tmp/bad/achanged/audiovm /tmp/bad/store7 $PK/keys/release-signing.asc
+img_case audio-changed audio /tmp/bad/achanged/audiovm /tmp/bad/store7 /usr/share/openpgp-keys/errantsolutions.asc
 # the way back: the real packages and a restart give both VMs back
 stop_all; reset_state; cfg ""; start_sup
 wait_for 150 usbup; wait_for 120 audioup
