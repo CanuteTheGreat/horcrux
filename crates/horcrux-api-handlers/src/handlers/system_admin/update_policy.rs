@@ -11,8 +11,8 @@
 //! Without the web service the same works locally, as root: `horcrux-api update-policy show|set` (`horcrux updates ...`).
 //! `HORCRUX_SYSROOT` / `HORCRUX_DATA_DIR` move the files under a scratch root for tests.
 use super::{helper, rooted, user_of, which};
-use crate::handlers::tasks;
 use crate::error::ApiError;
+use crate::handlers::tasks;
 use crate::AppState;
 use axum::{extract::State, routing::get, routing::post, Extension, Json, Router};
 use horcrux_core::db::config_store::ConfigStore;
