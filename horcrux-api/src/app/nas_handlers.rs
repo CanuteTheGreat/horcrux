@@ -2326,18 +2326,27 @@ pub async fn nas_kerberos_kdestroy(
     State(_state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     #[cfg(feature = "kerberos")]
-    crate::api::unavailable::tool("kdestroy", "app-crypt/mit-krb5")?;
-    #[cfg(feature = "kerberos")]
     {
-        use tokio::process::Command;
-        let output = Command::new("kdestroy").output().await;
-        match output {
-            Ok(out) if out.status.success() => Ok(Json(serde_json::json!({"status": "destroyed"}))),
-            Ok(out) => {
-                let stderr = String::from_utf8_lossy(&out.stderr);
-                Err(ApiError::Internal(format!("kdestroy failed: {}", stderr)))
+        // the API user's own ticket cache file, removed here (what kdestroy does for a FILE cache); klist names the cache when
+        // neither $KRB5CCNAME nor the default file tells
+        let listed = match unprivileged_probe(Probe::Tickets).await {
+            Ok(out) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
+            Err(_) => None,
+        };
+        let uid = nix::unistd::geteuid().as_raw();
+        let env = std::env::var("KRB5CCNAME").ok();
+        match ticket_cache_file(env.as_deref(), listed.as_deref(), uid)
+            .map_err(TicketCacheError::Other)
+            .and_then(|f| destroy_ticket_cache(&f, uid))
+        {
+            Ok(()) => Ok(Json(serde_json::json!({"status": "destroyed"}))),
+            // nothing to destroy is the caller's state, not a failure of the server
+            Err(TicketCacheError::Missing(p)) => Err(ApiError::NotFound(format!(
+                "No credentials cache found ({p})"
+            ))),
+            Err(TicketCacheError::Other(e)) => {
+                Err(ApiError::Internal(format!("kdestroy failed: {e}")))
             }
-            Err(e) => Err(ApiError::Internal(format!("Failed to run kdestroy: {}", e))),
         }
     }
     #[cfg(not(feature = "kerberos"))]
@@ -2346,6 +2355,95 @@ pub async fn nas_kerberos_kdestroy(
             "Kerberos feature not enabled".to_string(),
         ))
     }
+}
+
+/// The file of the API user's Kerberos ticket cache: `$KRB5CCNAME` (`FILE:path` or a bare path), else the cache `klist` names,
+/// else `/tmp/krb5cc_UID`. Other cache types (KEYRING, KCM, DIR, MEMORY) are not files: they are refused, not guessed.
+#[cfg(any(feature = "kerberos", test))]
+fn ticket_cache_file(
+    env: Option<&str>,
+    klist: Option<&str>,
+    uid: u32,
+) -> Result<std::path::PathBuf, String> {
+    let from_name = |name: &str| -> Result<std::path::PathBuf, String> {
+        let name = name.trim();
+        let path = match name.strip_prefix("FILE:") {
+            Some(p) => p,
+            None if name.starts_with(|c: char| c.is_ascii_uppercase())
+                && name.split(':').next().is_some_and(|t| {
+                    name.contains(':') && t.chars().all(|c| c.is_ascii_uppercase())
+                }) =>
+            {
+                return Err(format!(
+                    "the ticket cache {name} is not a file; destroy it with kdestroy"
+                ))
+            }
+            None => name,
+        };
+        if !path.starts_with('/') || path.contains('\0') {
+            return Err(format!(
+                "the ticket cache {name:?} is not an absolute file name"
+            ));
+        }
+        Ok(path.into())
+    };
+    if let Some(n) = env.filter(|n| !n.trim().is_empty()) {
+        return from_name(n);
+    }
+    let named = klist.and_then(|t| {
+        t.lines()
+            .find_map(|l| l.trim().strip_prefix("Ticket cache:").map(str::to_owned))
+    });
+    match named {
+        Some(n) => from_name(&n),
+        None => Ok(format!("/tmp/krb5cc_{uid}").into()),
+    }
+}
+
+/// Overwrite with zeros, then unlink, as kdestroy does for a FILE cache. Only a regular file of this user, never through a symlink.
+#[cfg(any(feature = "kerberos", test))]
+#[derive(Debug, PartialEq)]
+enum TicketCacheError {
+    /// The cache file does not exist (the path).
+    Missing(String),
+    Other(String),
+}
+
+#[cfg(any(feature = "kerberos", test))]
+fn destroy_ticket_cache(path: &std::path::Path, uid: u32) -> Result<(), TicketCacheError> {
+    use std::io::Write;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(TicketCacheError::Missing(path.display().to_string()))
+        }
+        Err(e) => return Err(TicketCacheError::Other(format!("{}: {e}", path.display()))),
+    };
+    if !md.is_file() || md.uid() != uid {
+        return Err(TicketCacheError::Other(format!(
+            "{} is not a ticket cache file of this user",
+            path.display()
+        )));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(nix::libc::O_NOFOLLOW)
+        .open(path)
+    {
+        let zeros = [0u8; 4096];
+        let mut left = md.len();
+        while left > 0 {
+            let n = left.min(zeros.len() as u64) as usize;
+            if f.write_all(&zeros[..n]).is_err() {
+                break;
+            }
+            left -= n as u64;
+        }
+        let _ = f.sync_all();
+    }
+    std::fs::remove_file(path)
+        .map_err(|e| TicketCacheError::Other(format!("{}: {e}", path.display())))
 }
 
 pub async fn nas_list_kerberos_keytabs(
@@ -3069,7 +3167,7 @@ pub async fn nas_list_timemachine_targets(
 
 #[cfg(test)]
 mod tests {
-    use super::ldap_probe_uri;
+    use super::{destroy_ticket_cache, ldap_probe_uri, ticket_cache_file};
 
     #[test]
     fn ldap_probe_uri_honours_port_and_scheme() {
@@ -3126,5 +3224,65 @@ mod tests {
         }
         assert!(ldap_probe_uri("dc1", Some(0)).is_err());
         assert!(ldap_probe_uri("dc1", Some(70000)).is_err());
+    }
+
+    #[test]
+    fn ticket_cache_is_the_users_own_file() {
+        let f = |e, k| ticket_cache_file(e, k, 1000);
+        assert_eq!(
+            f(None, None).unwrap(),
+            std::path::Path::new("/tmp/krb5cc_1000")
+        );
+        assert_eq!(
+            f(Some("FILE:/run/c"), None).unwrap(),
+            std::path::Path::new("/run/c")
+        );
+        assert_eq!(
+            f(Some("/run/c2"), None).unwrap(),
+            std::path::Path::new("/run/c2")
+        );
+        assert_eq!(
+            f(
+                None,
+                Some("Ticket cache: FILE:/var/t/x\nDefault principal: a@B\n")
+            )
+            .unwrap(),
+            std::path::Path::new("/var/t/x")
+        );
+        for bad in [
+            "KEYRING:persistent:1000",
+            "KCM:",
+            "DIR:/x",
+            "MEMORY:x",
+            "FILE:rel",
+            "rel",
+        ] {
+            assert!(f(Some(bad), None).is_err(), "{bad}");
+        }
+        assert!(f(None, Some("Ticket cache: KEYRING:persistent:1000\n")).is_err());
+    }
+
+    #[test]
+    fn ticket_cache_destroy_removes_only_a_regular_file_of_the_user() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let me = std::fs::metadata(d.path()).unwrap().uid();
+        let f = d.path().join("krb5cc_x");
+        std::fs::write(&f, b"secret ticket").unwrap();
+        assert!(destroy_ticket_cache(&f, me.wrapping_add(1)).is_err());
+        assert!(f.exists());
+        destroy_ticket_cache(&f, me).unwrap();
+        assert!(!f.exists());
+        assert!(matches!(
+            destroy_ticket_cache(&f, me),
+            Err(super::TicketCacheError::Missing(_))
+        ));
+        let target = d.path().join("target");
+        std::fs::write(&target, b"keep").unwrap();
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(destroy_ticket_cache(&link, me).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
+        assert!(destroy_ticket_cache(d.path(), me).is_err());
     }
 }

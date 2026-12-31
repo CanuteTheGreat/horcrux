@@ -178,15 +178,13 @@ for install in new upgrade; do
     if grep -q -e hunter2 -e s3cret /run/fence-log; then exit 1; fi
     grep -q -- '-f /etc/horcrux/helper/bmc/password' /run/fence-log
     sec_checks
-    helper stop
-    rm -f /run/horcrux-helper/helper.sock
-    HORCRUX_HELPER=off /usr/bin/service_lab
-    sec_off
+    # the directory join through the running daemon (it was asked after the daemon had been stopped: refused as "failed", not as run)
     remote_dir
     dir_checks 6
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab
+    sec_off
     HORCRUX_HELPER=off /usr/bin/directory_lab
     dir_checks 9
     test "$(wc -l < /run/starts)" = 3

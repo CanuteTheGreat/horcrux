@@ -317,52 +317,43 @@ pub fn bridges(p: &Probe) -> Vec<Bridge> {
     v
 }
 
-/// Docker and Podman containers, as the runtimes list them (absent runtime = none).
+/// Docker and Podman containers, as the runtimes list them (`ps -a`), asked over each runtime's own socket (absent runtime or no
+/// access to its socket = none).
+#[cfg(target_os = "linux")]
 fn host_containers() -> Vec<Guest> {
+    use horcrux_common::runtime_socket::{containers, socket_of, Engine};
     let mut v = vec![];
-    for rt in ["docker", "podman"] {
-        let Ok(o) = std::process::Command::new(rt)
-            .args([
-                "ps",
-                "-a",
-                "--format",
-                "{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Ports}}",
-            ])
-            .output()
-        else {
+    for (rt, engine) in [("docker", Engine::Docker), ("podman", Engine::Podman)] {
+        let Some(list) = socket_of(engine).and_then(|s| containers(&s, true).ok()) else {
             continue;
         };
-        if !o.status.success() {
-            continue;
-        }
-        for l in String::from_utf8_lossy(&o.stdout).lines() {
-            let f: Vec<&str> = l.split('\t').collect();
-            if f.len() < 3 {
-                continue;
-            }
-            let ports = f.get(3).copied().unwrap_or("");
-            let host_ports = ports
-                .split(',')
-                .filter_map(|x| x.split("->").next()?.rsplit(':').next()?.parse().ok())
-                .collect();
-            v.push(Guest {
-                id: f[0].into(),
-                name: f[1].into(),
-                kind: GuestKind::Container,
-                runtime: rt.into(),
-                running: f[2] == "running",
-                nics: vec![],
-                hostpci: vec![],
-                usb: vec![],
-                disks: vec![],
-                snapshots: 0,
-                host_ports,
-                ha: false,
-                memory_mb: 0,
-            });
-        }
+        v.extend(list.into_iter().map(|c| guest_of(rt, c)));
     }
     v
+}
+
+#[cfg(not(target_os = "linux"))]
+fn host_containers() -> Vec<Guest> {
+    vec![]
+}
+
+#[cfg(target_os = "linux")]
+fn guest_of(rt: &str, c: horcrux_common::runtime_socket::Container) -> Guest {
+    Guest {
+        id: c.id,
+        name: c.name,
+        kind: GuestKind::Container,
+        runtime: rt.into(),
+        running: c.state == "running",
+        nics: vec![],
+        hostpci: vec![],
+        usb: vec![],
+        disks: vec![],
+        snapshots: 0,
+        host_ports: c.host_ports,
+        ha: false,
+        memory_mb: 0,
+    }
 }
 
 /// The node database file, opened per call (the API keeps its own connections; sqlite serialises writers).

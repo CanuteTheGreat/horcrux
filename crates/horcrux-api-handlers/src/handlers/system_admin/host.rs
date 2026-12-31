@@ -1,7 +1,8 @@
 //! Host name / time zone / locale, network interfaces, DNS, NTP and health.
-use super::{data_dir, rooted, run, user_of, which, Init};
+use super::{data_dir, native, rooted, user_of, which, Init};
 use crate::db::config_store::{kinds, ConfigStore};
 use crate::error::ApiError;
+use crate::handlers::probes::{probe_text, Probe};
 use crate::handlers::tasks;
 use crate::AppState;
 use axum::{
@@ -210,19 +211,12 @@ pub fn parse_locale_list(text: &str) -> Vec<String> {
 async fn get_config_options() -> Json<ConfigOptions> {
     let mut zones = list_zoneinfo(&rooted("usr/share/zoneinfo"));
     if zones.is_empty() {
-        if let Ok(t) = run("timedatectl", &["list-timezones"]).await {
-            zones = t
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.is_empty())
-                .map(String::from)
-                .collect();
-        }
+        zones = native::timezones(&rooted("/"));
     }
-    let mut locales = run("locale", &["-a"])
-        .await
-        .map(|t| parse_locale_list(&t))
-        .unwrap_or_default();
+    let mut locales = native::locales(&rooted("/"))
+        .into_iter()
+        .filter(|l| valid_locale(l))
+        .collect::<Vec<_>>();
     for l in ["C", "POSIX"] {
         if !locales.iter().any(|x| x == l) {
             locales.push(l.to_string());
@@ -564,14 +558,35 @@ async fn net_edit(args: &[&str]) -> Result<String, String> {
     crate::handlers::host_net::network_command("ip", args).await
 }
 
-async fn ip_json(args: &[&str]) -> serde_json::Value {
-    let mut a = vec!["-j", "-d"];
-    a.extend_from_slice(args);
-    run("ip", &a)
-        .await
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(serde_json::Value::Null)
+/// The links with their addresses, in the shape of `ip -j -d addr show`: the detailed link list (kind, VLAN id) with the `addr_info`
+/// of the IPv4 and IPv6 address listings joined on the interface name. Null when `ip` cannot be run.
+async fn ip_addr_json() -> serde_json::Value {
+    let parse = |t: String| serde_json::from_str::<Vec<serde_json::Value>>(&t).ok();
+    let Some(mut links) = probe_text(Probe::Links).await.ok().and_then(parse) else {
+        return serde_json::Value::Null;
+    };
+    for v6 in [false, true] {
+        let Some(listing) = probe_text(Probe::AddrJson(v6)).await.ok().and_then(parse) else {
+            continue;
+        };
+        for l in &mut links {
+            let Some(from) = listing.iter().find(|x| x["ifname"] == l["ifname"]) else {
+                continue;
+            };
+            let have = l["addr_info"].as_array().cloned().unwrap_or_default();
+            let all: Vec<serde_json::Value> = have
+                .into_iter()
+                .chain(from["addr_info"].as_array().cloned().unwrap_or_default())
+                .collect();
+            l["addr_info"] = serde_json::Value::Array(all);
+        }
+    }
+    serde_json::Value::Array(links)
+}
+
+/// The default routes in the shape of `ip -j route show`, read from the kernel's own tables.
+fn ip_route_json() -> serde_json::Value {
+    serde_json::Value::Array(native::default_routes(&rooted("/")))
 }
 
 async fn applied_methods(state: &Arc<AppState>) -> std::collections::HashMap<String, String> {
@@ -585,11 +600,11 @@ async fn applied_methods(state: &Arc<AppState>) -> std::collections::HashMap<Str
 }
 
 async fn list_interfaces(State(state): State<Arc<AppState>>) -> Res<Vec<NetworkInterface>> {
-    let addr = ip_json(&["addr", "show"]).await;
+    let addr = ip_addr_json().await;
     if addr.is_null() {
         return Err(crate::handlers::unavailable::iproute2());
     }
-    let routes = ip_json(&["route", "show"]).await;
+    let routes = ip_route_json();
     Ok(Json(interfaces_from_ip(
         &addr,
         &routes,
@@ -741,8 +756,8 @@ async fn set_interface(
     }
     i.name = name.clone();
     validate_iface(&i).map_err(ApiError::ValidationError)?;
-    let addr = ip_json(&["addr", "show"]).await;
-    let routes = ip_json(&["route", "show"]).await;
+    let addr = ip_addr_json().await;
+    let routes = ip_route_json();
     let current = interfaces_from_ip(&addr, &routes, &Default::default());
     let r = apply_iface(&i, &current).await;
     tasks::record_done(
@@ -756,8 +771,8 @@ async fn set_interface(
         .put(kinds::SYSTEM_IFACE, &name, &i)
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let addr = ip_json(&["addr", "show"]).await;
-    let routes = ip_json(&["route", "show"]).await;
+    let addr = ip_addr_json().await;
+    let routes = ip_route_json();
     interfaces_from_ip(&addr, &routes, &applied_methods(&state).await)
         .into_iter()
         .find(|c| c.name == name)
@@ -775,8 +790,8 @@ fn spawn_reapply(state: Arc<AppState>) {
             .await
             .unwrap_or_default();
         for (name, i) in saved {
-            let addr = ip_json(&["addr", "show"]).await;
-            let routes = ip_json(&["route", "show"]).await;
+            let addr = ip_addr_json().await;
+            let routes = ip_route_json();
             let current = interfaces_from_ip(&addr, &routes, &Default::default());
             if let Err(e) = apply_iface(&i, &current).await {
                 tracing::warn!("re-applying network config of {name}: {e:?}");

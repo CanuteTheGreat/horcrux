@@ -34,6 +34,22 @@ pub enum Probe<'a> {
     /// `BIN version` / `BIN --version` of a vulnerability scanner or the Falco sensor the settings name (a program path, never a
     /// request value; the answer is parsed for a version string only).
     Version(VersionTool, &'a str),
+    /// `systemctl list-units --type=service --all --plain --no-legend --no-pager` (the services page).
+    SystemdUnits,
+    /// `systemctl list-unit-files --type=service --plain --no-legend --no-pager`
+    SystemdUnitFiles,
+    /// `systemctl show --type=service --property=Id,MainPID --no-pager`
+    SystemdMainPids,
+    /// `journalctl --list-boots --no-pager [-o json]` (the boots the log page offers).
+    JournalBoots(bool),
+    /// `journalctl -F _SYSTEMD_UNIT --no-pager` (the units that logged).
+    JournalUnits,
+    /// `apt list --upgradable`
+    AptUpgradable,
+    /// `apt-cache search --names-only PATTERN`
+    AptSearch(&'a str),
+    /// `bridge fdb show dev DEV`
+    FdbShow(&'a str),
 }
 
 /// The libvirt reads the import pages make. A domain or network name that starts with `-` is refused (it would be an option).
@@ -75,6 +91,8 @@ pub fn libvirt_uri() -> String {
 pub enum VersionTool {
     Scanner,
     Falco,
+    /// `qemu-system-ARCH --version` of the binary the Diagnostics page finds.
+    Qemu,
 }
 
 impl<'a> Probe<'a> {
@@ -127,11 +145,52 @@ impl<'a> Probe<'a> {
                     "-J",
                     "-b",
                     "-o",
-                    "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,ROTA,TRAN,FSTYPE,MOUNTPOINT,LABEL,FSUSED",
+                    "NAME,PATH,SIZE,MODEL,SERIAL,TYPE,ROTA,TRAN,FSTYPE,MOUNTPOINT,LABEL,FSUSED,RO",
                 ],
             ),
             Self::Version(VersionTool::Scanner, bin) => (bin, vec!["version"]),
-            Self::Version(VersionTool::Falco, bin) => (bin, vec!["--version"]),
+            Self::Version(VersionTool::Falco | VersionTool::Qemu, bin) => (bin, vec!["--version"]),
+            Self::SystemdUnits => (
+                "systemctl",
+                vec![
+                    "list-units",
+                    "--type=service",
+                    "--all",
+                    "--plain",
+                    "--no-legend",
+                    "--no-pager",
+                ],
+            ),
+            Self::SystemdUnitFiles => (
+                "systemctl",
+                vec![
+                    "list-unit-files",
+                    "--type=service",
+                    "--plain",
+                    "--no-legend",
+                    "--no-pager",
+                ],
+            ),
+            Self::SystemdMainPids => (
+                "systemctl",
+                vec![
+                    "show",
+                    "--type=service",
+                    "--property=Id,MainPID",
+                    "--no-pager",
+                ],
+            ),
+            Self::JournalBoots(json) => {
+                let mut a = vec!["--list-boots", "--no-pager"];
+                if json {
+                    a.extend(["-o", "json"]);
+                }
+                ("journalctl", a)
+            }
+            Self::JournalUnits => ("journalctl", vec!["-F", "_SYSTEMD_UNIT", "--no-pager"]),
+            Self::AptUpgradable => ("apt", vec!["list", "--upgradable"]),
+            Self::AptSearch(q) => ("apt-cache", vec!["search", "--names-only", q]),
+            Self::FdbShow(dev) => ("bridge", vec!["fdb", "show", "dev", dev]),
             Self::Ldap(uri) => (
                 "ldapsearch",
                 vec![
@@ -172,6 +231,13 @@ pub async fn unprivileged_probe(probe: Probe<'_>) -> std::io::Result<std::proces
             "a version probe needs an absolute program path",
         ));
     }
+    if matches!(probe, Probe::AptSearch(q) | Probe::FdbShow(q) if q.is_empty() || q.starts_with('-') || q.contains('\0'))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid name",
+        ));
+    }
     let (program, args) = probe.command();
     // libvirt's client may be named by the node's own environment (a test installs a stand-in) and takes its URI as the first option
     let (program, first): (std::ffi::OsString, Vec<String>) = match probe {
@@ -188,6 +254,30 @@ pub async fn unprivileged_probe(probe: Probe<'_>) -> std::io::Result<std::proces
         .kill_on_drop(true)
         .output()
         .await
+}
+
+/// A probe's standard output, as the system pages read command text: an error carries the tool's own message. 60 s at most.
+pub async fn probe_text(probe: Probe<'_>) -> Result<String, String> {
+    let (program, args) = probe.command();
+    let shown = format!("{program} {}", args.join(" "));
+    let out = tokio::time::timeout(
+        std::time::Duration::from_secs(60),
+        unprivileged_probe(probe),
+    )
+    .await
+    .map_err(|_| format!("{shown} timed out"))?
+    .map_err(|e| format!("{program}: {e}"))?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        let err = String::from_utf8_lossy(&out.stderr);
+        let err = if err.trim().is_empty() {
+            String::from_utf8_lossy(&out.stdout)
+        } else {
+            err
+        };
+        Err(format!("{shown}: {}", err.trim()))
+    }
 }
 
 fn tar_flag(name: &str) -> &'static str {
@@ -242,6 +332,16 @@ mod tests {
             DiskList,
             Version(VersionTool::Scanner, "/usr/bin/grype"),
             Version(VersionTool::Falco, "/usr/bin/falco"),
+            Version(VersionTool::Qemu, "/usr/bin/qemu-system-x86_64"),
+            SystemdUnits,
+            SystemdUnitFiles,
+            SystemdMainPids,
+            JournalBoots(true),
+            JournalBoots(false),
+            JournalUnits,
+            AptUpgradable,
+            AptSearch("curl"),
+            FdbShow("vx0"),
         ]
         .map(|probe| probe.command().0);
         assert_eq!(
@@ -277,7 +377,17 @@ mod tests {
                 "virsh",
                 "lsblk",
                 "/usr/bin/grype",
-                "/usr/bin/falco"
+                "/usr/bin/falco",
+                "/usr/bin/qemu-system-x86_64",
+                "systemctl",
+                "systemctl",
+                "systemctl",
+                "journalctl",
+                "journalctl",
+                "journalctl",
+                "apt",
+                "apt-cache",
+                "bridge"
             ]
         );
     }
@@ -298,6 +408,47 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_is_an_option_never_reaches_apt_cache_or_bridge() {
+        use super::unprivileged_probe;
+        for p in [
+            AptSearch("-o"),
+            AptSearch(""),
+            FdbShow("--help"),
+            FdbShow(""),
+        ] {
+            let e = unprivileged_probe(p).await.unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+
+    #[test]
+    fn the_new_reads_pass_only_their_fixed_arguments() {
+        assert_eq!(
+            JournalBoots(true).command(),
+            (
+                "journalctl",
+                vec!["--list-boots", "--no-pager", "-o", "json"]
+            )
+        );
+        assert_eq!(
+            JournalBoots(false).command(),
+            ("journalctl", vec!["--list-boots", "--no-pager"])
+        );
+        assert_eq!(
+            AptSearch("curl").command(),
+            ("apt-cache", vec!["search", "--names-only", "curl"])
+        );
+        assert_eq!(
+            FdbShow("vx0").command(),
+            ("bridge", vec!["fdb", "show", "dev", "vx0"])
+        );
+        assert_eq!(
+            AptUpgradable.command(),
+            ("apt", vec!["list", "--upgradable"])
+        );
     }
 
     #[test]

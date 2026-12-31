@@ -7,7 +7,9 @@
 use super::own::{self, run};
 use super::{Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
-use crate::proto::{AbsPath, CloudText, ImageFormat, SnapLabel, SourceFormat, VmId};
+use crate::proto::{
+    AbsPath, AnswerFileName, CloudText, ImageFormat, SnapLabel, SourceFormat, VmId,
+};
 use std::path::{Path, PathBuf};
 
 pub(crate) fn qemu_img(ctx: &Ctx) -> Vec<String> {
@@ -594,6 +596,42 @@ pub fn cloud_init_iso(
     network_config: Option<&CloudText>,
     vm: Option<&VmId>,
 ) -> OpResult {
+    let mut files = vec![
+        ("user-data", user_data.as_str()),
+        ("meta-data", meta_data.as_str()),
+    ];
+    if let Some(n) = network_config {
+        files.push(("network-config", n.as_str()));
+    }
+    iso_of_files(ctx, path, "cidata", ".cidata", &files, vm)
+}
+
+/// The unattended-install disc: one file, volume id `HXANSWERS`.
+pub fn answers_iso(
+    ctx: &Ctx,
+    path: &AbsPath,
+    file_name: &AnswerFileName,
+    content: &CloudText,
+    vm: Option<&VmId>,
+) -> OpResult {
+    iso_of_files(
+        ctx,
+        path,
+        "HXANSWERS",
+        ".answers",
+        &[(file_name.as_str(), content.as_str())],
+        vm,
+    )
+}
+
+fn iso_of_files(
+    ctx: &Ctx,
+    path: &AbsPath,
+    volid: &str,
+    stage_prefix: &str,
+    files: &[(&str, &str)],
+    vm: Option<&VmId>,
+) -> OpResult {
     if std::fs::symlink_metadata(path.as_str()).is_err() {
         ensure_parent(ctx, path)?;
     }
@@ -603,7 +641,7 @@ pub fn cloud_init_iso(
         .ok_or_else(|| OpError::refused("no parent directory"))?;
     // the staging directory is made by the helper, in a directory the API cannot write
     let stage = parent.join(format!(
-        ".cidata-{}-{}",
+        "{stage_prefix}-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -614,14 +652,9 @@ pub fn cloud_init_iso(
     std::fs::create_dir(&stage)
         .map_err(|e| OpError::failed(format!("{}: {e}", stage.display())))?;
     let done = (|| -> Result<(), OpError> {
-        let w = |n: &str, t: &str| {
+        for (n, t) in files {
             std::fs::write(stage.join(n), t)
-                .map_err(|e| OpError::failed(format!("{}/{n}: {e}", stage.display())))
-        };
-        w("user-data", user_data.as_str())?;
-        w("meta-data", meta_data.as_str())?;
-        if let Some(n) = network_config {
-            w("network-config", n.as_str())?;
+                .map_err(|e| OpError::failed(format!("{}/{n}: {e}", stage.display())))?;
         }
         let mut last = String::from("no ISO writer is installed (genisoimage, mkisofs or xorriso)");
         for tool in ISO_TOOLS {
@@ -633,7 +666,7 @@ pub fn cloud_init_iso(
                 "-output".into(),
                 to.to_string_lossy().into(),
                 "-volid".into(),
-                "cidata".into(),
+                volid.into(),
                 "-joliet".into(),
                 "-rock".into(),
                 stage.to_string_lossy().into(),

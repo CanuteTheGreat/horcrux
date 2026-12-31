@@ -2,9 +2,10 @@
 //! DNS, KVM, QEMU, time sync, failed services, database, TLS, firewall),
 //! the scores the System > Diagnostics page shows, and a downloadable report.
 use super::host::{self, detect_ntp};
-use super::{data_dir, rooted, run, which};
+use super::{data_dir, native, rooted, which};
 use crate::db::config_store::ConfigStore;
 use crate::error::ApiError;
+use crate::handlers::probes::{probe_text, Probe, VersionTool};
 use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
@@ -175,21 +176,27 @@ async fn execute(state: &Arc<AppState>, name: &str) -> DiagnosticTestResult {
                 Some("the node is overloaded".into()),
             )
         }
-        "network-route" => match run("ip", &["route", "show", "default"]).await {
-            Ok(o) if !o.trim().is_empty() => res(
-                true,
-                o.lines().next().unwrap_or("").trim().to_string(),
-                t,
-                None,
-            ),
-            Ok(_) => res(
-                false,
-                "no default route".into(),
-                t,
-                Some("`ip route show default` is empty".into()),
-            ),
-            Err(e) => res(false, "cannot read routes".into(), t, Some(e)),
-        },
+        "network-route" => {
+            let routes = native::default_routes(&rooted("/"));
+            match routes.first() {
+                Some(r) => res(
+                    true,
+                    format!(
+                        "default via {} dev {}",
+                        r["gateway"].as_str().unwrap_or("?"),
+                        r["dev"].as_str().unwrap_or("?")
+                    ),
+                    t,
+                    None,
+                ),
+                None => res(
+                    false,
+                    "no default route".into(),
+                    t,
+                    Some("the kernel route tables hold no default route".into()),
+                ),
+            }
+        }
         "dns-config" => {
             let conf = host::parse_resolv(
                 &std::fs::read_to_string(rooted("etc/resolv.conf")).unwrap_or_default(),
@@ -237,7 +244,12 @@ async fn execute(state: &Arc<AppState>, name: &str) -> DiagnosticTestResult {
                 "riscv64" => "qemu-system-riscv64",
                 _ => "qemu-system-x86_64",
             };
-            match run(bin, &["--version"]).await {
+            let found = which(bin);
+            let probe = match found.as_ref().and_then(|p| p.to_str()) {
+                Some(p) => probe_text(Probe::Version(VersionTool::Qemu, p)).await,
+                None => Err(format!("{bin} is not installed")),
+            };
+            match probe {
                 Ok(o) => res(
                     true,
                     o.lines().next().unwrap_or("").trim().to_string(),

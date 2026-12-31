@@ -19,7 +19,8 @@
 //! Routes: `/api/sdn/zones[/:id]`, `/api/sdn/vnets[/:id]`,
 //! `/api/sdn/vnets/:id/subnets`, `/api/sdn/subnets[/:id]`,
 //! `/api/sdn/subnets/:id/ipam[/:ip]`, `GET /api/sdn/status`, `POST /api/sdn/apply`.
-use super::system_admin::{helper, run, which};
+use super::probes::{probe_text, Probe};
+use super::system_admin::{helper, which};
 use crate::db::config_store::{kinds, ConfigStore};
 use crate::error::ApiError;
 use crate::AppState;
@@ -608,9 +609,7 @@ async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String
 
 /// Head-end replication list of a VXLAN device: exactly `peers`.
 async fn sync_flood_list(dev: &str, peers: &[String]) -> Result<(), String> {
-    let cur = run("bridge", &["fdb", "show", "dev", dev])
-        .await
-        .unwrap_or_default();
+    let cur = probe_text(Probe::FdbShow(dev)).await.unwrap_or_default();
     let have: Vec<String> = cur
         .lines()
         .filter(|l| l.starts_with("00:00:00:00:00:00"))
@@ -1168,12 +1167,12 @@ async fn status(State(state): State<Arc<AppState>>) -> Json<Vec<VNetStatus>> {
     for v in cfg.vnets().await {
         let z = zones.iter().find(|z| z.id == v.zone);
         let carrier = z.and_then(|z| carrier_name(z, &v));
-        let j = run("ip", &["-j", "-d", "addr", "show", "dev", &v.id])
+        let j = probe_text(Probe::Addresses(&v.id))
             .await
             .ok()
             .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
         let l = j.as_ref().and_then(|j| j.get(0));
-        let ports = run("ip", &["-j", "link", "show", "master", &v.id])
+        let ports = probe_text(Probe::Ports(&v.id))
             .await
             .ok()
             .and_then(|s| serde_json::from_str::<Vec<serde_json::Value>>(&s).ok())

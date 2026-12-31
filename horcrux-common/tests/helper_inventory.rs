@@ -220,11 +220,10 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-container/src/container/transfer.rs", "RUNTIME and STORAGE: runtime CLI, tar of volumes (streams)"),
     ("crates/horcrux-container/src/container/veth.rs", "QUERY: ip"),
     ("crates/horcrux-container/src/container/ws_handlers.rs", "RUNTIME: console/exec into a container (the guest's own limit applies)"),
-    ("crates/horcrux-convert/src/migrate/gather.rs", "QUERY: runtime inventory"),
     ("crates/horcrux-convert/src/occlumency.rs", "QUERY: host role checks"),
     ("crates/horcrux-k8s/src/kubernetes/helm/cli.rs", "RUNTIME: helm client; the workload runs in the cluster"),
     ("crates/horcrux-measured/src/runner.rs", "QUERY: measured-boot tool runner with a timeout"),
-    ("crates/horcrux-monitoring/src/runtime_client.rs", "RUNTIME: fixed local instance state transitions, PID and inventory queries"),
+    ("crates/horcrux-monitoring/src/runtime_client.rs", "RUNTIME: Incus/LXD `start`, `stop` and `config set migration.stateful` of one named instance (the inventory and PID reads go over the runtime socket)"),
     ("crates/horcrux-nas/src/nas/auto.rs", "STORAGE: only `zfs` (snapshot, destroy, list, send, recv) and `ssh`; send | recv streams through the pipe in fixed buffers (zfs send/recv memory does not grow with the stream), ssh only carries it; names are validated, no shell"),
     ("crates/horcrux-nas/src/nas/services/mod.rs", "SERVICE: init system"),
     ("crates/horcrux-nas/src/nas/services/s3.rs", "SERVICE: S3 gateway started as a service"),
@@ -256,8 +255,6 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-api-handlers/src/handlers/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
     ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),
     ("horcrux-api/src/api/node_shell.rs", "SERVICE: the operator's own shell session"),
-    ("crates/horcrux-api-handlers/src/handlers/system_admin/mod.rs", "QUERY: run_secs wrapper with a timeout (which, status tools)"),
-    ("crates/horcrux-api-handlers/src/init.rs", "QUERY: rc-service, rc-update, systemctl"),
 ];
 
 /// Files that must keep their memory guard: (file, text that proves it).

@@ -27,48 +27,77 @@ pub trait CommandRunner: Send + Sync {
     async fn run(&self, program: &str, args: &[&str]) -> Result<CmdOutput, String>;
 }
 
-/// Runs the real command.
+/// Runs the init operation as one typed operation of the helper: over the socket for an unprivileged API (the unit must be on the
+/// root policy's `services` list), in this process for a root API (`service_control`, or `service_control_local` for a service the
+/// closed list does not name, which only a root API that runs the operations itself is served).
 pub struct SystemRunner;
+
+/// The init command line a backend builds, as (service, helper verb); the one place that knows the wire words.
+fn init_call(program: &str, args: &[&str]) -> Result<(String, &'static str), String> {
+    let (unit, verb) = match (program, args) {
+        ("systemctl", [verb, unit]) => (
+            unit.strip_suffix(".service").unwrap_or(unit),
+            match *verb {
+                "is-active" | "status" => "status",
+                "enable" => "boot_enable",
+                "disable" => "boot_disable",
+                "is-enabled" => "boot_enabled",
+                other => other,
+            },
+        ),
+        ("rc-service", [unit, verb]) => (*unit, *verb),
+        // never run as typed: the helper asks `rc-update show` and the backend looks for the service in the table
+        ("rc-update", ["add", unit, "default"]) => (*unit, "boot_enable"),
+        ("rc-update", ["del", unit]) => (*unit, "boot_disable"),
+        ("rc-update", ["show", unit]) => (*unit, "boot_enabled"),
+        _ => return Err("unsupported init operation".into()),
+    };
+    let verb = match verb {
+        "start" => "start",
+        "stop" => "stop",
+        "restart" => "restart",
+        "reload" => "reload",
+        "status" => "status",
+        "boot_enable" => "boot_enable",
+        "boot_disable" => "boot_disable",
+        "boot_enabled" => "boot_enabled",
+        _ => return Err("unsupported helper service verb".into()),
+    };
+    Ok((unit.to_string(), verb))
+}
+
+/// The helper operation of an init call (`remote`: the unit must be one of the closed list the daemon knows).
+fn init_op(
+    program: &str,
+    args: &[&str],
+    remote: bool,
+) -> Result<horcrux_helper::proto::Op, String> {
+    use horcrux_helper::proto::{Op, ServiceName, ServiceUnit, ServiceVerb};
+    let (unit, verb) = init_call(program, args)?;
+    let verb: ServiceVerb = serde_json::from_value(verb.into()).map_err(|e| e.to_string())?;
+    match serde_json::from_value::<ServiceUnit>(unit.clone().into()) {
+        Ok(unit) => Ok(Op::ServiceControl { unit, verb }),
+        Err(_) if remote => Err("unsupported helper service".into()),
+        Err(_) => Ok(Op::ServiceControlLocal {
+            name: ServiceName::new(&unit).map_err(|e| e.to_string())?,
+            verb,
+        }),
+    }
+}
 
 #[async_trait]
 impl CommandRunner for SystemRunner {
     async fn run(&self, program: &str, args: &[&str]) -> Result<CmdOutput, String> {
-        use horcrux_helper::{client, proto::Op};
-        if client::is_remote() {
-            let (unit, verb) = match (program, args) {
-                ("systemctl", [verb, unit]) => {
-                    (unit.strip_suffix(".service").unwrap_or(unit), *verb)
-                }
-                ("rc-service", [unit, verb]) => (*unit, *verb),
-                _ => return Err("unsupported helper init operation".into()),
-            };
-            let verb = if verb == "is-active" { "status" } else { verb };
-            let op = Op::ServiceControl {
-                unit: serde_json::from_value(unit.into())
-                    .map_err(|_| "unsupported helper service")?,
-                verb: serde_json::from_value(verb.into())
-                    .map_err(|_| "unsupported helper service verb")?,
-            };
-            let reply = tokio::task::spawn_blocking(move || client::backend().call(op))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?;
-            return Ok(CmdOutput {
-                code: if reply["ok"] == true { 0 } else { 1 },
-                stdout: reply["stdout"].as_str().unwrap_or_default().to_owned(),
-                stderr: reply["stderr"].as_str().unwrap_or_default().to_owned(),
-            });
-        }
-        let out = tokio::process::Command::new(program)
-            .kill_on_drop(true)
-            .args(args)
-            .output()
+        use horcrux_helper::client;
+        let op = init_op(program, args, client::is_remote())?;
+        let reply = tokio::task::spawn_blocking(move || client::backend().call(op))
             .await
-            .map_err(|e| format!("{program}: {e}"))?;
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
         Ok(CmdOutput {
-            code: out.status.code().unwrap_or(-1),
-            stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            code: if reply["ok"] == true { 0 } else { 1 },
+            stdout: reply["stdout"].as_str().unwrap_or_default().to_owned(),
+            stderr: reply["stderr"].as_str().unwrap_or_default().to_owned(),
         })
     }
 }
@@ -237,7 +266,7 @@ impl<R: CommandRunner> InitBackend for OpenRcBackend<R> {
     }
     async fn is_enabled(&self, name: &str) -> Result<bool, String> {
         check(name)?;
-        let o = self.runner.run("rc-update", &["show"]).await?;
+        let o = self.runner.run("rc-update", &["show", name]).await?;
         Ok(parse_rc_update_show(&o.stdout, name, "default")
             || parse_rc_update_show(&o.stdout, name, "boot"))
     }
@@ -603,6 +632,73 @@ mod tests {
         );
         assert_eq!(detect_with(&d, |_| false), None);
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn init_calls_become_typed_operations_and_nothing_else() {
+        use horcrux_helper::proto::{Op, ServiceUnit, ServiceVerb};
+        let op = |p: &str, a: &[&str], remote| init_op(p, a, remote);
+        // a unit of the closed list: the same operation for a root API and for the daemon
+        for remote in [false, true] {
+            assert_eq!(
+                op("systemctl", &["enable", "smbd.service"], remote).unwrap(),
+                Op::ServiceControl {
+                    unit: ServiceUnit::Smbd,
+                    verb: ServiceVerb::BootEnable
+                }
+            );
+            assert_eq!(
+                op("rc-update", &["del", "smbd"], remote).unwrap(),
+                Op::ServiceControl {
+                    unit: ServiceUnit::Smbd,
+                    verb: ServiceVerb::BootDisable
+                }
+            );
+            assert_eq!(
+                op("rc-update", &["show", "smbd"], remote).unwrap(),
+                Op::ServiceControl {
+                    unit: ServiceUnit::Smbd,
+                    verb: ServiceVerb::BootEnabled
+                }
+            );
+            assert_eq!(
+                op("systemctl", &["is-active", "corosync.service"], remote).unwrap(),
+                Op::ServiceControl {
+                    unit: ServiceUnit::Corosync,
+                    verb: ServiceVerb::Status
+                }
+            );
+        }
+        // any other name: only a root API that runs the operations itself
+        assert!(matches!(
+            op("rc-service", &["display-manager", "restart"], false).unwrap(),
+            Op::ServiceControlLocal { .. }
+        ));
+        assert!(matches!(
+            op("systemctl", &["disable", "backup.timer"], false).unwrap(),
+            Op::ServiceControlLocal { .. }
+        ));
+        assert_eq!(
+            op("rc-service", &["display-manager", "restart"], true).unwrap_err(),
+            "unsupported helper service"
+        );
+        // nothing the backends do not build
+        for (p, a) in [
+            ("systemctl", vec!["mask", "smbd.service"]),
+            ("systemctl", vec!["--now", "enable"]),
+            ("systemctl", vec!["enable", "--now", "smbd"]),
+            ("rc-service", vec!["smbd", "zap"]),
+            ("rc-update", vec!["add", "smbd", "boot"]),
+            ("rc-update", vec!["show"]),
+            ("sh", vec!["-c", "x"]),
+        ] {
+            for remote in [false, true] {
+                assert!(op(p, &a, remote).is_err(), "{p} {a:?}");
+            }
+        }
+        // a name that is an option never becomes a service
+        assert!(op("systemctl", &["start", "--force"], false).is_err());
+        assert!(op("rc-service", &["-x", "start"], false).is_err());
     }
 
     #[test]

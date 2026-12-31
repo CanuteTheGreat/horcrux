@@ -2,8 +2,9 @@
 //! database, `emerge` changes it), apt on Debian-family hosts. Reading is
 //! instant; changes run as tasks (see `api/tasks.rs`) because `emerge` takes
 //! minutes to hours, one at a time (Portage locks anyway).
-use super::{data_dir, rooted, run, sysroot, user_of, which};
+use super::{data_dir, native, rooted, sysroot, user_of, which};
 use crate::error::ApiError;
+use crate::handlers::probes::{probe_text, Probe};
 use crate::handlers::tasks;
 use crate::AppState;
 use axum::{
@@ -427,17 +428,10 @@ async fn list() -> Res<Vec<PackageInfo>> {
             ))
         }
         Pm::Apt => {
-            let out = run(
-                "dpkg-query",
-                &["-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Installed-Size}\t${binary:Summary}\n"],
-            )
-            .await
-            .map_err(ApiError::Internal)?;
-            let up = parse_apt_upgradable(
-                &run("apt", &["list", "--upgradable"])
-                    .await
-                    .unwrap_or_default(),
-            );
+            let out = native::dpkg_installed(&sysroot())
+                .map_err(|e| ApiError::Internal(format!("var/lib/dpkg/status: {e}")))?;
+            let up =
+                parse_apt_upgradable(&probe_text(Probe::AptUpgradable).await.unwrap_or_default());
             Ok(Json(
                 parse_dpkg_query(&out)
                     .into_iter()
@@ -486,23 +480,16 @@ async fn search(Query(q): Query<SearchQ>) -> Res<Vec<PackageInfo>> {
             .into_iter()
             .map(|p| (p.atom, p.version))
             .collect(),
-        Pm::Apt => parse_dpkg_query(
-            &run(
-                "dpkg-query",
-                &["-W", "-f=${db:Status-Abbrev}\t${Package}\t${Version}\t${Installed-Size}\t${binary:Summary}\n"],
-            )
-            .await
-            .unwrap_or_default(),
-        )
-        .into_iter()
-        .map(|(n, v, _, _)| (n, v))
-        .collect(),
+        Pm::Apt => parse_dpkg_query(&native::dpkg_installed(&sysroot()).unwrap_or_default())
+            .into_iter()
+            .map(|(n, v, _, _)| (n, v))
+            .collect(),
     };
     let hits: Vec<(String, String)> = match need_pm()? {
         Pm::Portage => portage_search(&sysroot(), &q, 100),
         Pm::Apt => {
             let mut v = parse_apt_search(
-                &run("apt-cache", &["search", "--names-only", &q])
+                &probe_text(Probe::AptSearch(&q))
                     .await
                     .map_err(ApiError::Internal)?,
             );
@@ -756,12 +743,9 @@ async fn upgrade_all(u: AuthExt) -> Res<TaskRef> {
     let pm = need_pm()?;
     let pending = match pm {
         Pm::Portage => pending_upgrades().len(),
-        Pm::Apt => parse_apt_upgradable(
-            &run("apt", &["list", "--upgradable"])
-                .await
-                .unwrap_or_default(),
-        )
-        .len(),
+        Pm::Apt => {
+            parse_apt_upgradable(&probe_text(Probe::AptUpgradable).await.unwrap_or_default()).len()
+        }
     };
     let Json(mut t) = start(
         "package-upgrade",

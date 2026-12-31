@@ -114,6 +114,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::CephAdmin { act } => cephadm::act(ctx, act),
         Op::CephOsdLocal { act } => cephadm::local(ctx, act),
         Op::ServiceControl { unit, verb } => services::control(ctx, *unit, *verb),
+        Op::ServiceControlLocal { name, verb } => services::control_local(ctx, name, *verb),
         Op::HostPower { action } => services::power(ctx, *action),
         Op::DirectoryJoin {
             domain,
@@ -296,6 +297,12 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ImageCopy { src, dst, vm_id } => image::copy(ctx, src, dst, vm_id.as_ref()),
         Op::ImageInfo { path } => image::info(ctx, path),
         Op::ImageDelete { path } => image::delete(ctx, path),
+        Op::AnswersIso {
+            path,
+            file_name,
+            content,
+            vm_id,
+        } => image::answers_iso(ctx, path, file_name, content, vm_id.as_ref()),
         Op::CloudInitIso {
             path,
             user_data,

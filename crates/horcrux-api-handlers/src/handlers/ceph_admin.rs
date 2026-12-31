@@ -19,7 +19,8 @@
 //! node that holds it, only when the cluster says it is safe, and deploying monitors is not done here.
 use crate::error::ApiError;
 use crate::handlers::ceph_cmd::{self, CmdError};
-use crate::handlers::system_admin::{run_secs, which};
+use crate::handlers::probes::{probe_text, Probe};
+use crate::handlers::system_admin::which;
 use crate::handlers::tasks;
 use crate::AppState;
 use axum::{
@@ -652,6 +653,19 @@ pub fn validate_osd_device_path(dev: &str) -> Result<(), String> {
     }
 }
 
+/// The entry of `dev` (by its `path`) in the nested `lsblk -J` device tree.
+fn lsblk_node(list: &Value, dev: &str) -> Option<Value> {
+    for n in list.as_array().into_iter().flatten() {
+        if n["path"].as_str() == Some(dev) || n["name"].as_str() == Some(dev) {
+            return Some(n.clone());
+        }
+        if let Some(k) = lsblk_node(&n["children"], dev) {
+            return Some(k);
+        }
+    }
+    None
+}
+
 fn lsblk_busy(node: &Value) -> Option<String> {
     let name = node["name"].as_str().unwrap_or("?");
     let mounted = |v: &Value| match v {
@@ -731,23 +745,21 @@ async fn create_osd(
                 ))
             })?;
     }
-    // lsblk reads what the kernel and udev publish: it runs as the API account
-    let out = run_secs(
-        "lsblk",
-        &[
-            "-J",
-            "-p",
-            "-o",
-            "NAME,TYPE,FSTYPE,MOUNTPOINT,RO",
-            &b.device,
-        ],
-        15,
-    )
-    .await
-    .map_err(|_| ApiError::NotFound(format!("{} is not a block device of this node", b.device)))?;
-    let j: Value = serde_json::from_str(&out)
+    // lsblk reads what the kernel and udev publish: the disk list probe runs as the API account
+    let out = probe_text(Probe::DiskList).await.map_err(|_| {
+        ApiError::NotFound(format!("{} is not a block device of this node", b.device))
+    })?;
+    let all: Value = serde_json::from_str(&out)
         .map_err(|e| ApiError::Internal(format!("lsblk: unreadable JSON: {e}")))?;
-    check_osd_disk(&b.device, &j).map_err(ApiError::Conflict)?;
+    // a by-id link names the same disk as the kernel's own path, which is what lsblk lists
+    let real = std::fs::canonicalize(&b.device)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| b.device.clone());
+    let node = lsblk_node(&all["blockdevices"], &real).ok_or_else(|| {
+        ApiError::NotFound(format!("{} is not a block device of this node", b.device))
+    })?;
+    check_osd_disk(&b.device, &serde_json::json!({"blockdevices": [node]}))
+        .map_err(ApiError::Conflict)?;
     // the helper checks the disk again (its own guard) and runs ceph-volume; on OpenRC it also starts the OSD services itself
     let device = horcrux_helper::proto::AbsPath::new(&b.device)
         .map_err(|e| ApiError::ValidationError(e.to_string()))?;

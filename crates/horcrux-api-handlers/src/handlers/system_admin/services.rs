@@ -1,7 +1,8 @@
 //! Host services (OpenRC on Gentoo, systemd elsewhere): list with state, pid
 //! and memory, and start / stop / restart / enable / disable.
-use super::{init_system, run, user_of, Init};
+use super::{init_system, native, rooted, user_of, Init};
 use crate::error::ApiError;
+use crate::handlers::probes::{probe_text, Probe};
 use crate::handlers::tasks;
 use crate::AppState;
 use axum::{
@@ -161,13 +162,11 @@ pub async fn list_services() -> Result<Vec<ServiceStatus>, ApiError> {
             // `rc-status` lists only services that are in a runlevel; every
             // init script is a service, so ask `rc-service` for the names and
             // each one's real state.
-            let names = run("rc-service", &["-l"])
-                .await
-                .map_err(ApiError::Internal)?;
-            let enabled = parse_rc_update(&run("rc-update", &["show"]).await.unwrap_or_default());
+            let names = native::rc_init_scripts(&rooted("/"));
+            let enabled = native::rc_enabled(&rooted("/"));
             let wanted: Vec<String> = names
-                .lines()
-                .map(str::trim)
+                .iter()
+                .map(String::as_str)
                 .filter(|n| !n.is_empty() && *n != "rc" && *n != "rcS")
                 .filter(|n| valid_service_name(n))
                 .map(String::from)
@@ -202,44 +201,15 @@ pub async fn list_services() -> Result<Vec<ServiceStatus>, ApiError> {
             Ok(out)
         }
         Init::Systemd => {
-            let units = run(
-                "systemctl",
-                &[
-                    "list-units",
-                    "--type=service",
-                    "--all",
-                    "--plain",
-                    "--no-legend",
-                    "--no-pager",
-                ],
-            )
-            .await
-            .map_err(ApiError::Internal)?;
-            let enabled = parse_systemd_enabled(
-                &run(
-                    "systemctl",
-                    &[
-                        "list-unit-files",
-                        "--type=service",
-                        "--plain",
-                        "--no-legend",
-                        "--no-pager",
-                    ],
-                )
+            let units = probe_text(Probe::SystemdUnits)
                 .await
-                .unwrap_or_default(),
+                .map_err(ApiError::Internal)?;
+            let enabled = parse_systemd_enabled(
+                &probe_text(Probe::SystemdUnitFiles)
+                    .await
+                    .unwrap_or_default(),
             );
-            let pids = run(
-                "systemctl",
-                &[
-                    "show",
-                    "--type=service",
-                    "--property=Id,MainPID",
-                    "--no-pager",
-                ],
-            )
-            .await
-            .unwrap_or_default();
+            let pids = probe_text(Probe::SystemdMainPids).await.unwrap_or_default();
             let mut pid_of = std::collections::HashMap::new();
             for block in pids.split("\n\n") {
                 let (mut id, mut pid) = (None, 0u32);

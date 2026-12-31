@@ -33,6 +33,7 @@ pub mod diagnostics;
 pub mod host;
 pub mod kernel_line;
 pub mod logs;
+pub mod native;
 pub mod packages;
 pub mod portage_tree;
 pub mod reboot_required;
@@ -98,36 +99,6 @@ pub async fn helper(op: horcrux_helper::proto::Op) -> Result<serde_json::Value, 
 /// The `stdout` text of a helper answer.
 pub fn helper_text(v: &serde_json::Value) -> String {
     v["stdout"].as_str().unwrap_or_default().to_string()
-}
-
-/// Run a command to completion (60 s cap). Ok = stdout; Err = a message that
-/// carries stderr.
-pub async fn run(program: &str, args: &[&str]) -> Result<String, String> {
-    run_secs(program, args, 60).await
-}
-
-pub async fn run_secs(program: &str, args: &[&str], secs: u64) -> Result<String, String> {
-    let bin = which(program).ok_or_else(|| format!("{program} is not installed"))?;
-    let child = tokio::process::Command::new(&bin)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    let out = tokio::time::timeout(std::time::Duration::from_secs(secs), child)
-        .await
-        .map_err(|_| format!("{program} timed out after {secs}s"))?
-        .map_err(|e| format!("{program}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).to_string())
-    } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        let err = if err.trim().is_empty() {
-            String::from_utf8_lossy(&out.stdout)
-        } else {
-            err
-        };
-        Err(format!("{program} {}: {}", args.join(" "), err.trim()))
-    }
 }
 
 pub fn user_of(u: &Option<axum::Extension<crate::middleware::auth::AuthUser>>) -> String {

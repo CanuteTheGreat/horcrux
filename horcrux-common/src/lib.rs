@@ -23,6 +23,8 @@ pub mod pentest;
 pub mod power_ops;
 pub mod redact;
 pub mod remote_play;
+#[cfg(target_os = "linux")]
+pub mod runtime_socket;
 pub mod sandbox;
 pub mod security;
 pub mod security_activity;

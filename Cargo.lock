@@ -3485,6 +3485,7 @@ version = "0.2.0-dev"
 dependencies = [
  "flate2",
  "hex",
+ "horcrux-common",
  "libc",
  "serde",
  "serde_json",

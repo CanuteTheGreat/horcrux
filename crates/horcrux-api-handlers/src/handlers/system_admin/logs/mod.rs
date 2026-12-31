@@ -23,9 +23,10 @@ mod live;
 mod tests;
 
 pub use self::core::*;
-use super::{rooted, run, user_of, which};
+use super::{rooted, user_of, which};
 use crate::db::config_store::ConfigStore;
 use crate::error::ApiError;
+use crate::handlers::probes::{probe_text, Probe};
 use crate::handlers::tasks;
 use crate::middleware::auth::{AuthUser, CLUSTER_HA_ROLE};
 use crate::AppState;
@@ -384,11 +385,11 @@ fn local_name_str() -> String {
 async fn boots_local(s: &LogSettings) -> Result<Vec<BootInfo>, ApiError> {
     match detect(s).ok_or_else(|| no_source(s))? {
         Source::Journald => {
-            let json = run("journalctl", &["--list-boots", "--no-pager", "-o", "json"]).await;
+            let json = probe_text(Probe::JournalBoots(true)).await;
             if let Some(b) = json.ok().and_then(|t| parse_list_boots_json(&t)) {
                 return Ok(b);
             }
-            let text = run("journalctl", &["--list-boots", "--no-pager"])
+            let text = probe_text(Probe::JournalBoots(false))
                 .await
                 .map_err(ApiError::Internal)?;
             Ok(parse_list_boots_text(&text))
@@ -407,7 +408,7 @@ pub struct UnitList {
 async fn units_local(s: &LogSettings) -> Result<UnitList, ApiError> {
     match detect(s).ok_or_else(|| no_source(s))? {
         Source::Journald => {
-            let out = run("journalctl", &["-F", "_SYSTEMD_UNIT", "--no-pager"])
+            let out = probe_text(Probe::JournalUnits)
                 .await
                 .map_err(ApiError::Internal)?;
             let mut units: Vec<String> = out

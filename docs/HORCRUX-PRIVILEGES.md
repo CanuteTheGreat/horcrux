@@ -238,7 +238,7 @@ VM family (53 of 82 left; 29 converted: clone, resize, firmware vars, sidecar zv
 - vm/vhost_guard.rs:149 check_and_note: vhost binary `--version` probe — stays, unprivileged probe.
 - domain/backend.rs:27 run: virsh-style CLI — stays for now: the libvirt client talks to the libvirt socket as the API user (socket permission, not root). Revisit if the libvirt backend is ever used with `qemu:///system` needing root.
 - vm/replication.rs:757 zfs_dataset_of_path: findmnt — stays, read-only mount table lookup, world-readable.
-- app/nas_handlers.rs `nas_kerberos_kinit`, `nas_kerberos_kdestroy`: kinit/kdestroy — stay, they act on the API user's OWN Kerberos credential cache; `kinit -k -t KEYTAB` runs as the API user, so it cannot read a root-only keytab whatever path the request names.
+- app/nas_handlers.rs `nas_kerberos_kinit`: kinit — stays, it acts on the API user's OWN Kerberos credential cache; `kinit -k -t KEYTAB` runs as the API user, so it cannot read a root-only keytab whatever path the request names. `nas_kerberos_kdestroy` is no longer a command: it removes the API user's own ticket cache file (`$KRB5CCNAME`, else the cache `klist` names, else `/tmp/krb5cc_UID`; zeroed, then unlinked, only a regular file of this user, never through a symlink). A cache that is not a file (KEYRING, KCM, DIR, MEMORY) is refused with the advice to run `kdestroy` by hand.
 
 #### Admin hook script (stays)
 - vm/advanced.rs:336 rust_virtiofsd: the admin-configured script — stays. The administrator's own program; running it as root would hand root to whatever the admin (or a config edit) names. It must keep running as the API user.
@@ -345,19 +345,18 @@ Needs root and is NOT converted (open, stated plainly):
 | `security/pentest.rs` unpack | xz, zstd, gzip, 7-Zip of the API's own download | unprivileged by nature (its own files, own staging directory), in the archive cgroup; no `xz2`/`zstd` crate is a dependency and a 7-Zip format has no crate we would trust with a hostile image |
 | `security/pentest.rs` gpg | `gpg --verify` | the API's own keyring and files |
 | `security/runtime.rs` falco | the Falco eBPF sensor | **needs root and is not converted**: a long-running sensor whose JSON alerts the API reads line by line from the child's stdout. The helper's frame protocol has no stream, so a typed `sensor_run` would need a streaming channel (or a spool file the API tails) and a service-control design of its own. Open, stated plainly |
-| `system_admin/mod.rs` `run`/`run_secs` | the generic runner | after the second round every caller is an unprivileged read or runs on the API's own files: `ip -j ... show`, `bridge fdb show`, `df`, apt and dpkg listings, `rc-service -l`, `systemctl list-units`, `journalctl --list-boots`, `timedatectl list-timezones`, `locale -a`, `docker images`/`podman images`, `ceph_admin.rs` `create_osd`'s `lsblk` read, pentest's own qemu-img and ISO tools. No `ip link/addr` change, `bridge fdb` change, `nft`, `qemu-img` into a VM disk directory, `auditctl`, `horcrux-be`, `sshd`, or `sh -c` is left behind it |
-| `init.rs` | `systemctl` / `rc-service` fallback | the init client when the helper has no service op for the name (`service_control` takes the typed path first) |
+| ~~`system_admin/mod.rs` `run`/`run_secs`~~ | **deleted in round 3** | no caller is left, so the site is gone, not renamed; see "Round 3" below for where each of its callers went |
+| ~~`init.rs`~~ | **gone in round 3** | every init call is `service_control` (a unit of the closed list) or `service_control_local` (any other service name; served only to a root API that runs the operations itself, refused by the daemon) |
 | `horcrux-cluster/src/lib.rs` | `ssh` | the API user's own ssh client and keys (peer calls); a root ssh would be the wrong identity |
 | `node_shell.rs` | the node shell | a login shell for the caller who asked for it, under the API account on purpose |
-| `nas_handlers.rs` 2269, 2333 | `kinit`, `kdestroy` | the API user's own ticket cache |
-| `convert/migrate/gather.rs` | `docker ps` / `podman ps` | read of the runtimes' own socket for the conversion report (group access, not root); the crate is the offline conversion tool and has no handler layer to hold a probe |
+| `nas_handlers.rs` 2269 | `kinit` | the API user's own ticket cache (`kdestroy` is a file removal since round 3) |
 | `convert/occlumency.rs` `Sh` | the conversion tool's steps (`emerge`, `rc-update`, ...) | the host administrator's conversion tool, run as root by hand or by the installer, never by the manager service; its steps are a fixed list under the rollback contract |
-| `monitoring/runtime_client.rs` | `docker`/`podman`/`lxc-ls`/`lxc-info`/`incus` | one gateway with a fixed allow-list; the reads need the runtime's socket group, the incus start/stop/config verbs belong to the containers family (not migrated) |
+| `monitoring/runtime_client.rs` | `incus` / `lxc` `start`, `stop`, `config set migration.stateful=true` of one named instance | the reads (`docker|podman ps`, `inspect` for the PID, `lxc-ls`, `lxc-info -p`, `incus|lxc query .../state`) are no commands since round 3 (socket, directory read, `lxc_init_pid`). What stays are state changes of Incus/LXD: no typed operation exists for them, they run under the API account's own `incus-admin` group, and `PUT /1.0/instances/NAME/state` is an asynchronous operation that would have to be waited for and cancelled (not a read) |
 | `auth/sysgroups.rs` | `groupadd`, `useradd`, `userdel`, `chpasswd` | only when the API is itself root (direct mode); in helper mode only `gpasswd` of a `horcrux-*` group is reachable and it is the typed `sys_group_member`. Typed account creation would let a compromised API set any account's password |
 | `ct_move.rs` (2), `proxmox_import/mod.rs` `nice` | `tar` of a container's root file system, `nice` around `tar`/`cp` | numeric owners and xattrs need root, and the consumer is the root-only LXC manager (containers family, not migrated); the frame protocol has no stream |
 | `guest_state/location.rs` | `zfs create -o encryption`, `cryptsetup`, `mkfs`, `mount` | provisions an encrypted state volume with a root-only key file; a typed family for disk encryption and a key store is a design of its own |
 
-What stops the count from reaching 10 without folding: the five sites that need root and are not converted (falco, ct_move x2, location, the `nice` wrapper) belong to the containers family and to a streaming protocol; the others (sysgroups, runtime_client, gather, occlumency, runner, init) are named above as unprivileged reads or direct-mode-only. Folding them behind one function would lower the number and hide the five.
+What stops the count from reaching 10 without folding (state after round 3, branch D; branch E is not done): the five sites that need root and are not converted (falco `runtime.rs`, `ct_move.rs` x2, `location.rs`, the `nice` wrapper in `proxmox_import/mod.rs`) need a supervised-sensor design, a tar-file design and an encrypted-volume design respectively; the other ten are unprivileged by nature and named in the table (probes, scanner, pentest unpack, pentest gpg, ssh, node shell, kinit, sysgroups, the conversion tool's `Sh`, the Incus/LXD state changes of `runtime_client.rs`). Folding them behind one function would lower the number and hide the five.
 
 ## What stays root at the end, and why
 
@@ -696,7 +695,7 @@ In direct mode (the API is root) the same operations run in its own process, wit
 | `security/pentest.rs` download side (`qemu-img info`, `qemu-img convert` of the unpacked image, ISO tools `xorriso`/`genisoimage`/`mkisofs` for the answers disc) | `qemu-img`, `xorriso`, ... | (b) the files are the API's own, in its pentest library and staging directory |
 | `security/pentest.rs` VM disk from the template (`qemu-img convert`, `qemu-img resize` into the VM's disk directory) | `qemu-img` | (a) **converted** to `image_ingest` (below); the call may run for hours, so its client waits `4 h + 10 min` instead of the usual 900 s |
 | `system_admin/packages.rs` (`apt list`, `apt-cache search`, `dpkg-query`) | apt tools | (b) read the package database |
-| `system_admin/services.rs` (`rc-service -l`, `rc-update show`, `systemctl list-units`/`list-unit-files`, `ps`) | init tools | (b) listings, readable by any account; changes go through `service_control` |
+| `system_admin/services.rs` (`rc-service -l`, `rc-update show`, `systemctl list-units`/`list-unit-files`, `ps`) | init tools | round 3: `/etc/init.d` and `/etc/runlevels` are read, the systemd listings are fixed probes; changes go through `service_control` |
 | `system_admin/logs/mod.rs` (`journalctl --list-boots`, `-F`) | `journalctl` | (b) needs the account to be in `systemd-journal`/`adm`, not root |
 | `system_admin/diagnostics.rs` (`ip route show default`, `PROGRAM --version`) | `ip`, tool names | (b) |
 | `security/mod.rs` `docker images` / `podman images` | container CLIs | (b) group access to the container socket, not root |
@@ -742,3 +741,27 @@ and no external data file, then `qemu-img convert -f qcow2 -O qcow2` into the ne
 copy and the new disk. The call has no helper-side time limit; the API's client waits `4 h + 10 min` for it (`call_within`). With the switch off the API converts into a temporary file and renames it, as before.
 
 `lxc_init_pid` answers `lxc-info [-P PATH] -n NAME -p -H` (a read; the path must be in `lxc_paths`, default `/var/lib/lxc`).
+
+### Round 3: what changed in the services family (branch `helper-rest3-real`)
+
+Every change below is a typed operation, a real syscall, a read of the file the tool itself reads, or a request on the runtime's own socket. Nothing was moved behind another counted function, and no uncounted crate got a spawn.
+
+| Was | Now |
+|---|---|
+| `gather.rs`: `docker ps -a`, `podman ps -a` | `horcrux_common::runtime_socket`: `GET /containers/json?all=1` over the runtime's unix socket with `std::os::unix::net::UnixStream`. Docker: `$DOCKER_HOST` or `/var/run/docker.sock`; Podman: `$CONTAINER_HOST`, `$XDG_RUNTIME_DIR/podman/podman.sock`, `/run/podman/podman.sock`. Only GET, request path checked, answer capped at 16 MiB, 30 s |
+| `runtime_client.rs`: docker/podman `ps`, `inspect` PID, `lxc-ls`, `lxc-info -p`, `incus|lxc query` | socket reads (same module), `lxc-ls` = directory read of the LXC path (`lxc.lxcpath` of `/etc/lxc/lxc.conf`, default `/var/lib/lxc`), `lxc-info -p` = the helper's `lxc_init_pid`. The allow-list now also refuses `.` and `..` as a name. Incus/LXD state changes stay a command (see the table) |
+| `security/mod.rs`: `docker|podman images` | `GET /images/json` over the socket |
+| `init.rs` direct-mode fallback | `service_control` runs in the process of a root API (the `Direct` backend, no policy check) and in the daemon (policy `services`). New verbs `boot_enable`, `boot_disable`, `boot_enabled` (`systemctl enable|disable|is-enabled`, `rc-update add NAME default|del NAME|show`) are held to the same `services` list as start and stop. A service the closed list does not name (the services page of a root API, the GPU hand-off) uses `service_control_local`, which the daemon refuses always. Direct mode keeps behaving as before: the same tools with the same arguments, now with a cleared environment and a 15 minute limit |
+| `system_admin` runner, `rc-service -l`, `rc-update show` | read of `/etc/init.d` and `/etc/runlevels/*` |
+| runner: `timedatectl list-timezones`, `locale -a` | `tzdata.zi` / `zone1970.tab`, `usr/lib/locale` directories and the names in glibc's `locale-archive` |
+| runner: `ip route show default`, `ip -j -d route show` | `/proc/net/route`, `/proc/net/ipv6_route` |
+| runner: `ip -j -d addr show` | the existing `Links` and `AddrJson` probes, joined by interface name |
+| runner: `dpkg-query -W` | `/var/lib/dpkg/status` |
+| runner: `bridge fdb show`, status page `ip` reads | existing `Ports`, `Addresses` probes, new fixed probe `FdbShow` |
+| runner: `systemctl list-units`/`list-unit-files`/`show`, `journalctl --list-boots`/`-F`, `apt list --upgradable`, `apt-cache search --names-only`, `qemu-system-* --version` | new fixed read probes in `probes.rs` (`SystemdUnits`, `SystemdUnitFiles`, `SystemdMainPids`, `JournalBoots`, `JournalUnits`, `AptUpgradable`, `AptSearch`, `Version(Qemu)`): no caller argument except a name that may not start with `-`. These have no file or syscall equivalent (D-Bus, the journal format, apt's cache). They are in the one probe list, the site `probes.rs` stays and is named |
+| runner: `lsblk` of `create_osd` | the existing `DiskList` probe (now with the `RO` column), the entry of the device is picked from the tree; the helper checks the disk again |
+| runner: pentest `qemu-img info`, `qemu-img convert` of the unpacked download | root API (switch off): `image_info` and `image_convert` run in the process, any format as before. Switch on: the header of the file is read (qcow2 magic, no backing file, no external data file, virtual size); **a template image that is not qcow2 is refused with a clear message under the switch** (the daemon reads qcow2 and raw only, and the helper roots do not include the pentest store). This is a narrowing with the switch on |
+| runner: pentest `xorriso`/`genisoimage`/`mkisofs` for the answers disc | typed `answers_iso` (volume id `HXANSWERS`, one file whose name is `[A-Za-z0-9._-]{1,64}`, not starting with `.` or `-`, at most 24 KiB, only below a write root, new file only). This also fixes the disc for a VM directory the API cannot write |
+| `nas_kerberos_kdestroy` | removal of the user's own ticket cache file, see above |
+
+Scanner count of the services family after this branch: 15 (was 19). The runner is deleted, not left as a stub.

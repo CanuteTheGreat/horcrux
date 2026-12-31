@@ -691,20 +691,29 @@ async fn queue(
 pub async fn list_targets(state: &AppState) -> Vec<ScanTarget> {
     let s = load_settings(state).await.vuln_scan;
     let mut out = Vec::new();
-    for (kind, prog) in [
-        (ScanTargetKind::Podman, "podman"),
-        (ScanTargetKind::Docker, "docker"),
+    for (kind, engine) in [
+        (
+            ScanTargetKind::Podman,
+            horcrux_common::runtime_socket::Engine::Podman,
+        ),
+        (
+            ScanTargetKind::Docker,
+            horcrux_common::runtime_socket::Engine::Docker,
+        ),
     ] {
-        if which(prog).is_none() {
-            continue;
-        }
-        if let Ok(t) = super::system_admin::run_secs(
-            prog,
-            &["images", "--format", "{{.Repository}}:{{.Tag}} {{.ID}}"],
-            30,
-        )
+        // the runtime's own socket (what `docker images` asks), as the API account: no child process
+        let rows = tokio::task::spawn_blocking(move || {
+            let sock = horcrux_common::runtime_socket::socket_of(engine)?;
+            horcrux_common::runtime_socket::images(&sock).ok()
+        })
         .await
-        {
+        .ok()
+        .flatten();
+        if let Some(rows) = rows {
+            let t: String = rows
+                .iter()
+                .map(|(tag, id)| format!("{tag} {id}\n"))
+                .collect();
             out.extend(vulnscan::parse_image_list(kind, &t));
         }
     }

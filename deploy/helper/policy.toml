@@ -4,7 +4,7 @@
 #
 # The account horcrux-api runs as when the unprivileged switch is on. Only this account (and root) may talk to the helper.
 api_user = "horcrux"
-# services = []  # e.g. ["corosync", "pacemaker"]
+# services = []  # e.g. ["corosync", "pacemaker"]: start, stop, restart, reload, status and the boot verbs (enable, disable, is-enabled) of exactly these units
 # allow_reboot = false
 # directory_domains = []  # realms this host may join with `net ads join`, e.g. ["corp.example.com"]; empty = no join, no leave
 #

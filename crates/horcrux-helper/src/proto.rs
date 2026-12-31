@@ -212,6 +212,18 @@ pub mod ceph_admin_types;
 pub use ceph_admin_types::*;
 
 checked_string!(
+    /// The name of an init service a root API manages itself (`service_control_local`): the rule of the services page, at most
+    /// 100 characters of letters, digits and `@ . _ - : \\`, not starting with `-`.
+    ServiceName,
+    |s| !s.is_empty()
+        && s.len() <= 100
+        && !s.starts_with('-')
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '@' | '.' | '_' | '-' | ':' | '\\')),
+    "an init service name"
+);
+
+checked_string!(
     /// A libvirt domain name: at most 255 characters, no control character, no `/`, not starting with `-`.
     LibvirtName,
     |s| !s.is_empty()
@@ -857,6 +869,17 @@ checked_string!(
     "cloud-init text"
 );
 
+checked_string!(
+    /// The name of the one file on an unattended-install disc: letters, digits, `.`, `_`, `-`, at most 64, not starting with `.` or `-`.
+    AnswerFileName,
+    |s| !s.is_empty()
+        && s.len() <= 64
+        && !s.starts_with(['.', '-'])
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')),
+    "an answer file name"
+);
+
 impl ZfsName {
     pub fn pool(&self) -> &str {
         self.0.split('/').next().unwrap_or("")
@@ -1413,6 +1436,7 @@ service_names!(ServiceUnit,
 service_names!(ServiceVerb,
     Start => "start", Stop => "stop", Restart => "restart",
     Reload => "reload", Status => "status",
+    BootEnable => "boot_enable", BootDisable => "boot_disable", BootEnabled => "boot_enabled",
 );
 /// The link type of a VLAN device: 802.1Q (the customer tag), or 802.1ad (the QinQ service tag).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1531,6 +1555,12 @@ pub enum Op {
     },
     IpmiQuery {
         verb: IpmiVerb,
+    },
+    /// The same verbs for any init service by name: only a root API that runs the operations itself (no policy, `Ctx::direct`) is
+    /// served; the daemon refuses it, because its services are the policy list of `service_control`.
+    ServiceControlLocal {
+        name: ServiceName,
+        verb: ServiceVerb,
     },
     ServiceControl {
         unit: ServiceUnit,
@@ -1799,6 +1829,14 @@ pub enum Op {
         user_data: CloudText,
         meta_data: CloudText,
         network_config: Option<CloudText>,
+        vm_id: Option<VmId>,
+    },
+    /// The unattended-install disc of a pentest or Windows template VM: an ISO (volume id `HXANSWERS`) holding one file, built by the
+    /// helper next to the VM's disk, like the cloud-init seed.
+    AnswersIso {
+        path: AbsPath,
+        file_name: AnswerFileName,
+        content: CloudText,
         vm_id: Option<VmId>,
     },
     /// Create a volume below a root of the policy's `zfs_roots`; the helper marks it as managed. `vm_id` records which VM owns it.
@@ -2340,6 +2378,7 @@ impl Op {
             Op::KernelLog { .. } => "kernel_log",
             Op::IpmiQuery { .. } => "ipmi_query",
             Op::ServiceControl { .. } => "service_control",
+            Op::ServiceControlLocal { .. } => "service_control_local",
             Op::HostPower { .. } => "host_power",
             Op::SecBlock { .. } => "sec_block",
             Op::AuditQuery { .. } => "audit_query",
@@ -2389,6 +2428,7 @@ impl Op {
             Op::ImageInfo { .. } => "image_info",
             Op::ImageDelete { .. } => "image_delete",
             Op::CloudInitIso { .. } => "cloud_init_iso",
+            Op::AnswersIso { .. } => "answers_iso",
             Op::ZfsVolumeCreate { .. } => "zfs_volume_create",
             Op::ZfsDestroy { .. } => "zfs_destroy",
             Op::ZfsSnapshot { .. } => "zfs_snapshot",
@@ -2511,6 +2551,7 @@ impl Op {
             | Op::BtrfsSetCompression { path, .. }
             | Op::BtrfsDefrag { path }
             | Op::ImageDelete { path }
+            | Op::AnswersIso { path, .. }
             | Op::CloudInitIso { path, .. } => Some(format!("image:{}", path.as_str())),
             Op::BtrfsSnapshot { dest, .. } => Some(format!("image:{}", dest.as_str())),
             Op::ImageConvert { dst, .. }
@@ -2611,6 +2652,7 @@ impl Op {
             | Op::KernelLog { .. }
             | Op::IpmiQuery { .. }
             | Op::ServiceControl { .. }
+            | Op::ServiceControlLocal { .. }
             | Op::HostPower { .. }
             | Op::SecBlock { .. }
             | Op::AuditQuery { .. }
@@ -2652,6 +2694,7 @@ impl Op {
             | Op::ImageInfo { .. }
             | Op::ImageDelete { .. }
             | Op::CloudInitIso { .. }
+            | Op::AnswersIso { .. }
             | Op::ZfsVolumeCreate { .. }
             | Op::ZfsDestroy { .. }
             | Op::ZfsSnapshot { .. }

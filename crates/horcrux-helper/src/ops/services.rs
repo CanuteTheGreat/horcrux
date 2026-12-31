@@ -1,26 +1,49 @@
 //! Fixed init operations. The daemon selects the init system and program.
 use super::{own, Ctx, OpError, OpResult};
-use crate::proto::{ClusterVerb, IpmiVerb, PowerAction, ServiceUnit, ServiceVerb};
+use crate::proto::{ClusterVerb, IpmiVerb, PowerAction, ServiceName, ServiceUnit, ServiceVerb};
 use std::path::Path;
 
 pub fn control(ctx: &Ctx, unit: ServiceUnit, verb: ServiceVerb) -> OpResult {
     if ctx.enforce && !ctx.policy.services.contains(&unit) {
         return Err(OpError::refused("unit absent from services policy"));
     }
-    let name = unit.as_str();
-    let action = verb.as_str();
-    let (tool, args) = if unit == ServiceUnit::Corosync && verb == ServiceVerb::Reload {
+    run_init(ctx, unit.as_str(), verb, 120)
+}
+
+/// Any init service by name, for a root API that runs the operations itself. The daemon never serves it: its services are the
+/// policy list of [`control`]. Starting a service can take long, so the limit is wider than the daemon's.
+pub fn control_local(ctx: &Ctx, name: &ServiceName, verb: ServiceVerb) -> OpResult {
+    if ctx.enforce {
+        return Err(OpError::refused(
+            "services by name are not available through the helper daemon",
+        ));
+    }
+    run_init(ctx, name.as_str(), verb, 900)
+}
+
+fn run_init(ctx: &Ctx, name: &str, verb: ServiceVerb, secs: u32) -> OpResult {
+    let systemd = Path::new("/run/systemd/system").exists()
+        || !(Path::new("/sbin/rc-service").exists() || Path::new("/usr/sbin/rc-service").exists());
+    let (tool, args): (&str, Vec<&str>) = if name == "corosync" && verb == ServiceVerb::Reload {
         ("corosync-cfgtool", vec!["-R"])
-    } else if !Path::new("/run/systemd/system").exists()
-        && (Path::new("/sbin/rc-service").exists() || Path::new("/usr/sbin/rc-service").exists())
-    {
-        ("rc-service", vec![name, action])
-    } else if verb == ServiceVerb::Status {
-        ("systemctl", vec!["is-active", name])
+    } else if !systemd {
+        match verb {
+            ServiceVerb::BootEnable => ("rc-update", vec!["add", name, "default"]),
+            ServiceVerb::BootDisable => ("rc-update", vec!["del", name]),
+            // the whole table: the caller looks for the service in a runlevel
+            ServiceVerb::BootEnabled => ("rc-update", vec!["show"]),
+            _ => ("rc-service", vec![name, verb.as_str()]),
+        }
     } else {
-        ("systemctl", vec![action, name])
+        match verb {
+            ServiceVerb::Status => ("systemctl", vec!["is-active", name]),
+            ServiceVerb::BootEnable => ("systemctl", vec!["enable", name]),
+            ServiceVerb::BootDisable => ("systemctl", vec!["disable", name]),
+            ServiceVerb::BootEnabled => ("systemctl", vec!["is-enabled", name]),
+            _ => ("systemctl", vec![verb.as_str(), name]),
+        }
     };
-    Ok(own::run_raw(&own::san_tool(ctx, tool), &args, 120)?.json())
+    Ok(own::run_raw(&own::san_tool(ctx, tool), &args, secs)?.json())
 }
 
 pub fn power(ctx: &Ctx, action: PowerAction) -> OpResult {

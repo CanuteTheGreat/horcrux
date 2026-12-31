@@ -253,6 +253,50 @@ fn the_cloud_init_seed_is_built_from_files_the_helper_stages_and_removes() {
 }
 
 #[test]
+fn the_answers_disc_holds_one_named_file_below_a_write_root_and_nothing_else() {
+    let l = lab();
+    let iso = l.p("vms/answers.iso");
+    let r = l.ask(json!({"op":"answers_iso","path":iso,"file_name":"autounattend.xml","content":"<xml/>\n","vm_id":"vm-6"}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let disc = std::fs::read_to_string(&iso).unwrap();
+    assert_eq!(disc.lines().collect::<Vec<_>>(), ["autounattend.xml 7"]);
+    let left: Vec<_> = std::fs::read_dir(l.root.join("vms"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(
+        left,
+        ["answers.iso"],
+        "the staging directory is gone: {left:?}"
+    );
+    // outside the roots, over an existing file
+    l.refused(json!({"op":"answers_iso","path":"/etc/answers.iso","file_name":"a.xml","content":"x","vm_id":null}));
+    l.refused(
+        json!({"op":"answers_iso","path":iso,"file_name":"a.xml","content":"x","vm_id":null}),
+    );
+    // a file name that is a path or an option, a NUL, too long
+    for name in [
+        "../x",
+        ".hidden",
+        "a/b",
+        "-o",
+        "",
+        "a b",
+        "a\u{0}b",
+        &"n".repeat(65),
+    ] {
+        let v = json!({"op":"answers_iso","path":l.p("vms/bad.iso"),"file_name":name,"content":"x","vm_id":null});
+        assert!(
+            serde_json::from_value::<horcrux_helper::proto::Op>(v).is_err(),
+            "{name:?}"
+        );
+    }
+    l.refused(json!({"op":"answers_iso","path":l.p("vms/nul.iso"),"file_name":"a.xml","content":"a\u{0}b","vm_id":null}));
+    l.refused(json!({"op":"answers_iso","path":l.p("vms/big.iso"),"file_name":"a.xml","content":"x".repeat(24 * 1024 + 1),"vm_id":null}));
+    assert!(!l.root.join("vms/bad.iso").exists() && !l.root.join("vms/big.iso").exists());
+}
+
+#[test]
 fn a_snapshot_is_made_converted_out_deleted_and_never_applied_and_deleted_at_once() {
     let l = lab();
     let a = l.p("vms/s.qcow2");
