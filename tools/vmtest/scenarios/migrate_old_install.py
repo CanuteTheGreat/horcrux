@@ -188,7 +188,27 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             return {k: v for k, v in a.items() if k not in ignore} == {k: v for k, v in b.items() if k not in ignore}
 
         def diff_note(a, b, ignore=()):
-            return "; ".join(k for k in a if k not in ignore and a[k] != b.get(k))
+            """which key, which guest and which line differ, with both values (never just the key: run 72583 said only `data`)"""
+            out = []
+            for k in a:
+                if k in ignore or a[k] == b.get(k):
+                    continue
+                va, vb = a[k], b.get(k)
+                if isinstance(va, dict) and isinstance(vb, dict):
+                    for g in sorted(set(va) | set(vb)):
+                        if va.get(g) == vb.get(g):
+                            continue
+                        x, y = va.get(g), vb.get(g)
+                        if isinstance(x, list) and isinstance(y, list):
+                            for i in range(max(len(x), len(y))):
+                                p, q = (x[i] if i < len(x) else None), (y[i] if i < len(y) else None)
+                                if p != q:
+                                    out.append(f"{k}/{g} line {i} ({str(p or q).split(' ')[0]}): {str(p)[:90]} -> {str(q)[:90]}")
+                        else:
+                            out.append(f"{k}/{g}: {json.dumps(x)[:120]} -> {json.dumps(y)[:120]}")
+                else:
+                    out.append(f"{k}: {json.dumps(va)[:160]} -> {json.dumps(vb)[:160]}")
+            return "; ".join(out)[:1800]
 
         OWNER_KEYS = ("id", "vm_id", "name", "description", "created_at", "parent_snapshot", "vm_state", "memory_included", "memory_snapshot")
 
@@ -317,7 +337,13 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             restored = n.succeed(f"{env}/root/sig.sh {g0}", timeout=300).strip().splitlines()
             m.check("snapshot-restore-after-update", sid is not None and r["status"] < 300 and ruined[0] != orig["data"][g0][0] and restored[1:] == orig["data"][g0][1:],
                     f"snapshot {sid} restore status {r['status']} {json.dumps(r['body'])[:200]} | files before {orig['data'][g0][1:]} | after ruin {ruined[1:]} | after restore {restored[1:]}")
-            orig = after
+            # A restore rewrites the raw disk of `web` (the qcow2 is rolled back, the bytes are not the old ones, the files in it are). So from here on the base is
+            # what the machine looks like NOW: first prove that nothing but that one disk hash moved, then every later step must keep this base bit for bit.
+            first = after
+            orig = collect()
+            only_web_disk = all(orig["data"][g][1:] == first["data"][g][1:] for g in GUESTS) and all(orig["data"][g] == first["data"][g] for g in GUESTS if g != g0)
+            m.check("restore-changed-only-the-disk-hash-of-" + g0, only_web_disk and orig["data"][g0][0] != first["data"][g0][0] and same(first, orig, ignore=("data", "snapshots")) and names(first) == names(orig),
+                    f"{diff_note(first['data'], orig['data'])} | other keys: {diff_note(first, orig, ignore=('data', 'snapshots'))}")
         else:
             m.note("update-skipped", True, "update=0: no normal update was run in this leg")
 
@@ -401,7 +427,8 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("check-go-on-zfs", rc == 0 and rep.get("verdict") in ("GO", "GO-WITH-WARNINGS"), f"rc={rc} {text[:500]}")
         else:
             m.check("check-refuses-non-zfs-in-plain-words", rc == 2 and "no safe way back" in text and rep.get("verdict") == "NO-GO", f"rc={rc} {text[:500]}")
-            m.check("non-zfs-nothing-changed", same(orig, collect()), "")
+            now = collect()
+            m.check("non-zfs-nothing-changed", same(orig, now), diff_note(orig, now))
             return
 
         # ---------------------------------------------------------------- 6. migrate, change something, go back
