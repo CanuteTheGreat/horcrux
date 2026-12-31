@@ -849,7 +849,7 @@ way except `horcrux auth ...` (it is about the login itself).
   (`rc-service horcrux-api restart` or `systemctl restart horcrux-api`; running
   guests keep running) and, where the old service has one, an older command that
   works until then (`vm shutdown` -> `vm stop`). A service that is the same build
-  keeps the plain message (the feature is not built in). `horcrux versions` and
+  says so (the feature is not built in; a restart would not help). `horcrux versions` and
   `horcrux doctor` show the same comparison against the installed package.
 - `horcrux vm set ID --memory N` (also `--cpus`, `--name`) on a RUNNING VM saves
   what the hypervisor cannot take while it runs as a pending change and says so:

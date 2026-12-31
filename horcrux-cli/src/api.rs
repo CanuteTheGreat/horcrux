@@ -401,9 +401,13 @@ pub fn describe_older_service(
              {method} {shown}. Update the horcrux package on this machine.",
             cli.one_line()
         ),
-        Age::Same | Age::Unknown => {
-            return None; // same build: the feature is not built in, the generic message says so
+        Age::Same => {
+            return Some(format!(
+                "this Horcrux version does not offer {method} {shown}: the running horcrux-api is the same build \
+                 as this command ({what}{since}), so this feature is not built into it. Restarting does not help."
+            ))
         }
+        Age::Unknown => return None, // cannot compare: the generic message in `describe_failure` applies
     };
     if age == Age::Older && svc.restart_needed {
         out.push_str("\n  The installed package is newer than what runs, so the restart brings the new version.");
@@ -655,17 +659,18 @@ mod local_socket_tests {
     }
 
     #[test]
-    fn equal_versions_keep_the_plain_message() {
-        // same build on both sides: the service is not older, say nothing about it
+    fn equal_versions_say_the_feature_is_not_built_in() {
+        // same build on both sides: the service is not older, and a restart would not help
         let cli = build(CLI_COMMIT, NEW_EPOCH);
         let same = ServiceInfo {
             build: Some(cli.clone()),
             ..Default::default()
         };
-        assert_eq!(
-            describe_older_service("POST", "/api/vms/1/shutdown", Some(&same), &cli, 0),
-            None
-        );
+        let m =
+            describe_older_service("POST", "/api/vms/1/shutdown", Some(&same), &cli, 0).unwrap();
+        assert!(m.contains("same build as this command"), "{m}");
+        assert!(!m.contains("older"), "{m}");
+        assert!(!m.contains("rc-service"), "{m}");
         // service unreachable: also nothing (the generic message applies)
         assert_eq!(
             describe_older_service("POST", "/api/x", None, &cli, 0),
@@ -728,6 +733,110 @@ mod local_socket_tests {
         };
         let l = service_status_lines(&ok, &cli, 1_798_700_000);
         assert_eq!(l[1], "the running service is the installed version");
+    }
+
+    /// A one-thread HTTP server: `/api/version` answers `version_answer`, everything else 404 with an empty body (an old
+    /// service that has none of the new routes). Returns the address and the requests seen, in order.
+    async fn fake_service(
+        version_answer: serde_json::Value,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; 8192];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let line = req.lines().next().unwrap_or("").to_string();
+                let mut it = line.split_whitespace();
+                let (method, path) = (it.next().unwrap_or(""), it.next().unwrap_or(""));
+                log.lock().unwrap().push(format!("{method} {path}"));
+                let (status, body) = if path == "/api/version" {
+                    ("200 OK", version_answer.to_string())
+                } else {
+                    ("404 Not Found", String::new())
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (addr, seen)
+    }
+
+    #[tokio::test]
+    async fn the_client_explains_an_old_service_once_and_keeps_the_answer() {
+        // an old service: answers /api/version with the package version only, knows no /shutdown
+        let (addr, seen) =
+            fake_service(serde_json::json!({"version": "0.1.0_p202612220658"})).await;
+        let c = ApiClient::with_tls(&addr, None, false).unwrap();
+        let e = c
+            .post_empty("/api/vms/117/shutdown", &serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("older than this horcrux command"), "{e}");
+        assert!(e.contains("`horcrux vm stop 117` works"), "{e}");
+        assert!(e.contains("rc-service horcrux-api restart"), "{e}");
+        // a second failure reuses the answer: /api/version was asked once
+        let _ = c
+            .post_empty("/api/vms/117/reboot", &serde_json::json!({}))
+            .await;
+        let asked = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| *l == "GET /api/version")
+            .count();
+        assert_eq!(asked, 1, "{:?}", seen.lock().unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_client_with_equal_versions_does_not_blame_the_service() {
+        let cli = horcrux_common::buildinfo::current();
+        let (addr, _) =
+            fake_service(serde_json::json!({"version": "p", "running": cli, "started": 5})).await;
+        let c = ApiClient::with_tls(&addr, None, false).unwrap();
+        let e = c
+            .post_empty("/api/vms/117/shutdown", &serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("older than"), "{e}");
+        assert!(
+            e.contains("does not offer POST /api/vms/117/shutdown"),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_object_is_not_blamed_on_the_service_version() {
+        // 404 with the server's own message names the VM and never asks the service for its version
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut b = vec![0u8; 4096];
+            let _ = s.read(&mut b).await;
+            let body = r#"{"error":"NOT_FOUND","message":"Virtual machine 'nope' not found"}"#;
+            let _ = s
+                .write_all(format!("HTTP/1.1 404 Not Found\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes())
+                .await;
+        });
+        let c = ApiClient::with_tls(&addr, None, false).unwrap();
+        let e = c
+            .post_empty("/api/vms/nope/shutdown", &serde_json::json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(e, "not found: Virtual machine 'nope' not found");
     }
 
     #[test]
