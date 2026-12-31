@@ -61,6 +61,15 @@ api_user = "horcrux"
 # Open vSwitch: bridges Horcrux may create and change (names, `*` within a name). Empty = every OVS change is refused. Bridges, ports and
 # flows are only deleted when the helper made them (external_ids:horcrux-managed=1).
 # ovs_bridges = ["ovsbr*"]
+# SDN zones (VNets): the bridges of the zones the API manages (names, `*` within a name). Empty = a zone gets its plain bridge and VLAN links
+# but no VXLAN carrier, no gateway address, no IPv6 switch-off and no IP forwarding. Gateway addresses of these bridges need no line in
+# interface_addresses. The SNAT table of the zones is the nftables table horcrux_sdn (it matches the default nft_tables).
+# sdn_bridges = ["vn*"]
+# Directories the API fills with verified qcow2 downloads (the pentest template library); the helper copies one file privately, refuses a
+# backing file or external data file, and converts it into a new VM disk below rw_roots (`image_ingest`).
+# ingest_roots = ["/var/lib/horcrux/pentest-images"]
+# LXC container stores `lxc_init_pid` may ask (the init PID of a running container).
+# lxc_paths = ["/var/lib/lxc"]
 # Devices a VXLAN link may be bound to (default: any device name; the link is still only enslaved to a Linux bridge).
 # vxlan_devices = ["eth*", "bond0"]
 # The net VM supervisor loads two nftables tables of its own; a node that runs it adds them to nft_tables:

@@ -24,6 +24,7 @@ impl BridgeManager {
         helper(Op::BridgeCreate {
             name: ifname(name)?,
             vlan_filtering: false,
+            up: true,
         })
         .map_err(|e| format!("Failed to create bridge: {e}"))
     }

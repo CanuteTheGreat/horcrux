@@ -486,6 +486,16 @@ checked_string!(
     "a ZFS dataset name"
 );
 checked_string!(
+    /// A container name: a letter or digit, then letters, digits, `_ . -`; at most 64.
+    ContainerName,
+    |s| !s.is_empty()
+        && s.len() <= 64
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-')),
+    "a container name"
+);
+checked_string!(
     /// The label of a snapshot (the part after `@`).
     SnapLabel,
     |s| !s.is_empty()
@@ -1294,6 +1304,19 @@ service_names!(ServiceVerb,
     Start => "start", Stop => "stop", Restart => "restart",
     Reload => "reload", Status => "status",
 );
+/// The link type of a VLAN device: 802.1Q (the customer tag), or 802.1ad (the QinQ service tag).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VlanProtocol {
+    #[default]
+    Dot1q,
+    Dot1ad,
+}
+
+fn yes() -> bool {
+    true
+}
+
 service_names!(ClusterVerb, Quorum => "quorum", Version => "version");
 service_names!(IpmiVerb, Sensors => "sensors");
 service_names!(FenceAgent, Ipmi => "ipmi", Snmp => "snmp", Libvirt => "libvirt");
@@ -1524,6 +1547,9 @@ pub enum Op {
     BridgeCreate {
         name: IfName,
         vlan_filtering: bool,
+        /// Bring the bridge up at the end (the default). The SDN zones create theirs down, switch IPv6 off on it and only then bring it up.
+        #[serde(default = "yes")]
+        up: bool,
     },
     /// Delete a bridge, VLAN or VXLAN link or a tap (never a physical NIC).
     LinkDelete {
@@ -1545,12 +1571,35 @@ pub enum Op {
         bridge: IfName,
         on: bool,
     },
-    /// `ip link add link P name N type vlan id V`, then up.
+    /// `ip link add link P name N type vlan [protocol 802.1ad] id V`, then up. `protocol` is the QinQ service tag's link type.
     VlanCreate {
         parent: IfName,
         id: u16,
         name: IfName,
+        #[serde(default)]
+        protocol: VlanProtocol,
     },
+    /// The SDN zone's VXLAN carrier `ip link add NAME type vxlan id VNI dstport PORT [local L]` (no underlay device), enslaved to the
+    /// zone's bridge. The name must be `vx<vni>` and the bridge one the policy's `sdn_bridges` lists.
+    VxlanLink {
+        name: IfName,
+        vni: u32,
+        port: u16,
+        local: Option<std::net::IpAddr>,
+        bridge: IfName,
+    },
+    /// One entry of a VXLAN link's head-end replication list: `bridge fdb append|del 00:00:00:00:00:00 dev DEV dst D`.
+    FdbFlood {
+        dev: IfName,
+        dst: std::net::IpAddr,
+        add: bool,
+    },
+    /// `net.ipv6.conf.DEV.disable_ipv6 = 1` on an SDN bridge (no link-local address: nothing of the host listens on it).
+    LinkIpv6Off {
+        dev: IfName,
+    },
+    /// `net.ipv4.ip_forward = 1` (a node that masquerades SDN subnets).
+    IpForwardOn {},
     /// `ip route replace default via G dev D`.
     RouteDefaultSet {
         via: std::net::IpAddr,
@@ -1601,6 +1650,20 @@ pub enum Op {
         /// Read this internal qcow2 snapshot of the source (`-l snapshot.name=`); the source may be open in a running VM.
         #[serde(default)]
         from_snapshot: Option<SnapLabel>,
+    },
+    /// Turn a verified qcow2 download the API account owns (below a policy `ingest_roots` directory) into a new qcow2 below a write root, and
+    /// grow it to `size_bytes` when that is more than it has. The helper copies the file to a private file first and refuses an image with a
+    /// backing file or an external data file; the source is never read twice.
+    ImageIngest {
+        src: AbsPath,
+        dst: AbsPath,
+        size_bytes: Option<u64>,
+        vm_id: Option<VmId>,
+    },
+    /// The PID of a running LXC container's init process: `lxc-info [-P PATH] -n NAME -p -H` (a read; the answer's `text` is the PID).
+    LxcInitPid {
+        name: ContainerName,
+        lxc_path: Option<AbsPath>,
     },
     /// A plain sparse copy of an image into a new file.
     ImageCopy {
@@ -2181,6 +2244,10 @@ impl Op {
             Op::BridgePortRemove { .. } => "bridge_port_remove",
             Op::BridgeVlanFiltering { .. } => "bridge_vlan_filtering",
             Op::VlanCreate { .. } => "vlan_create",
+            Op::VxlanLink { .. } => "vxlan_link",
+            Op::FdbFlood { .. } => "fdb_flood",
+            Op::LinkIpv6Off { .. } => "link_ipv6_off",
+            Op::IpForwardOn { .. } => "ip_forward_on",
             Op::RouteDefaultSet { .. } => "route_default_set",
             Op::Nft { .. } => "nft",
             Op::NftRuleset { .. } => "nft_ruleset",
@@ -2189,6 +2256,8 @@ impl Op {
             Op::ImageCreate { .. } => "image_create",
             Op::ImageResize { .. } => "image_resize",
             Op::ImageConvert { .. } => "image_convert",
+            Op::ImageIngest { .. } => "image_ingest",
+            Op::LxcInitPid { .. } => "lxc_init_pid",
             Op::ImageCopy { .. } => "image_copy",
             Op::ImageInfo { .. } => "image_info",
             Op::ImageDelete { .. } => "image_delete",
@@ -2315,9 +2384,9 @@ impl Op {
             | Op::ImageDelete { path }
             | Op::CloudInitIso { path, .. } => Some(format!("image:{}", path.as_str())),
             Op::BtrfsSnapshot { dest, .. } => Some(format!("image:{}", dest.as_str())),
-            Op::ImageConvert { dst, .. } | Op::ImageCopy { dst, .. } => {
-                Some(format!("image:{}", dst.as_str()))
-            }
+            Op::ImageConvert { dst, .. }
+            | Op::ImageIngest { dst, .. }
+            | Op::ImageCopy { dst, .. } => Some(format!("image:{}", dst.as_str())),
             Op::IscsiEnsurePath { iqn, portal, .. }
             | Op::IscsiLogin { iqn, portal, .. }
             | Op::IscsiLogout { iqn, portal, .. }
@@ -2434,6 +2503,10 @@ impl Op {
             | Op::BridgePortRemove { .. }
             | Op::BridgeVlanFiltering { .. }
             | Op::VlanCreate { .. }
+            | Op::VxlanLink { .. }
+            | Op::FdbFlood { .. }
+            | Op::LinkIpv6Off { .. }
+            | Op::IpForwardOn { .. }
             | Op::RouteDefaultSet { .. }
             | Op::Nft { .. }
             | Op::NftRuleset { .. }
@@ -2442,6 +2515,8 @@ impl Op {
             | Op::ImageCreate { .. }
             | Op::ImageResize { .. }
             | Op::ImageConvert { .. }
+            | Op::ImageIngest { .. }
+            | Op::LxcInitPid { .. }
             | Op::ImageCopy { .. }
             | Op::ImageInfo { .. }
             | Op::ImageDelete { .. }
@@ -2617,6 +2692,14 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
                 return Err(ProtoError::Refused("rate out of range".into()));
             }
         }
+        Op::ImageIngest {
+            size_bytes: Some(size_bytes),
+            ..
+        } if *size_bytes < 512 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 => {
+            return Err(ProtoError::Refused(
+                "image size must be a multiple of 512 bytes, at most 1 EiB".into(),
+            ));
+        }
         Op::ImageCreate { size_bytes, .. } | Op::ImageResize { size_bytes, .. }
             if *size_bytes < 512 || *size_bytes > 1 << 60 || size_bytes % 512 != 0 =>
         {
@@ -2657,6 +2740,12 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             return Err(ProtoError::Refused(
                 "VXLAN VNI must be 0-16777215 and at most 64 remote endpoints".into(),
             ));
+        }
+        Op::VxlanLink { vni, .. } if *vni == 0 || *vni > 16_777_215 => {
+            return Err(ProtoError::Refused("VXLAN VNI must be 1-16777215".into()));
+        }
+        Op::VxlanLink { port: 0, .. } => {
+            return Err(ProtoError::Refused("VXLAN port must not be 0".into()));
         }
         Op::VxlanDelete { vni }
         | Op::VxlanRemote { vni, .. }

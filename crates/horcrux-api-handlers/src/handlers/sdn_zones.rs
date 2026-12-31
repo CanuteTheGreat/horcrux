@@ -19,7 +19,7 @@
 //! Routes: `/api/sdn/zones[/:id]`, `/api/sdn/vnets[/:id]`,
 //! `/api/sdn/vnets/:id/subnets`, `/api/sdn/subnets[/:id]`,
 //! `/api/sdn/subnets/:id/ipam[/:ip]`, `GET /api/sdn/status`, `POST /api/sdn/apply`.
-use super::system_admin::{run, which};
+use super::system_admin::{helper, run, which};
 use crate::db::config_store::{kinds, ConfigStore};
 use crate::error::ApiError;
 use crate::AppState;
@@ -28,6 +28,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
+use horcrux_helper::proto::{IfName, NftCmd, NftFamily, NftScript, NftTable, Op, VlanProtocol};
 use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -411,20 +412,57 @@ pub fn render_nft(subnets: &[Subnet]) -> String {
     s
 }
 
+/// The kernel's own list of links (what `ip link show dev` answers), read from sysfs.
 async fn link_exists(name: &str) -> bool {
-    run("ip", &["link", "show", "dev", name]).await.is_ok()
+    horcrux_common::valid_ifname(name) && std::path::Path::new("/sys/class/net").join(name).exists()
 }
 
 fn tolerable(e: &str) -> bool {
     e.contains("File exists") || e.contains("already")
 }
 
-async fn ip(args: &[&str]) -> Result<(), String> {
-    match run("ip", args).await {
-        Ok(_) => Ok(()),
-        Err(e) if tolerable(&e) => Ok(()),
-        Err(e) => Err(e),
+fn ifn(s: &str) -> Result<IfName, String> {
+    IfName::new(s).map_err(|e| e.to_string())
+}
+
+/// One typed network operation (the helper daemon, or this process for a root API).
+async fn net(op: Op) -> Result<(), String> {
+    helper(op).await.map(|_| ())
+}
+
+/// As [`net`], where "already there" is the answer that was wanted.
+async fn net_tol(op: Op) -> Result<(), String> {
+    match net(op).await {
+        Err(e) if !tolerable(&e) => Err(e),
+        _ => Ok(()),
     }
+}
+
+async fn set_state(dev: &str, up: bool) -> Result<(), String> {
+    net(Op::LinkSetState {
+        name: ifn(dev)?,
+        up,
+    })
+    .await
+}
+
+async fn set_mtu(dev: &str, mtu: u16) -> Result<(), String> {
+    net(Op::LinkMtu {
+        name: ifn(dev)?,
+        mtu,
+    })
+    .await
+}
+
+fn address_op(cidr: &str, dev: &str, add: bool) -> Result<Op, String> {
+    let (a, p) = cidr.split_once('/').ok_or("missing prefix length")?;
+    Ok(Op::InterfaceAddress {
+        dev: ifn(dev)?,
+        addr: a.parse().map_err(|_| format!("invalid address {a}"))?,
+        prefix: p.parse().map_err(|_| format!("invalid prefix {p}"))?,
+        add,
+        nodad: false,
+    })
 }
 
 /// The shared 802.1ad service-VLAN device of a qinq zone (one per S-VLAN id).
@@ -435,15 +473,14 @@ pub fn service_dev(z: &Zone) -> Option<String> {
     }
 }
 
-/// `ip link add` arguments of the service-VLAN device (802.1ad on the uplink).
-pub fn service_dev_args(up: &str, dev: &str, svlan: u16) -> Vec<String> {
-    [
-        "link", "add", "link", up, "name", dev, "type", "vlan", "protocol", "802.1ad", "id",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .chain([svlan.to_string()])
-    .collect()
+/// The service-VLAN device (802.1ad on the uplink) as a typed request.
+pub fn service_dev_op(up: &str, dev: &str, svlan: u16) -> Result<Op, String> {
+    Ok(Op::VlanCreate {
+        parent: ifn(up)?,
+        id: svlan,
+        name: ifn(dev)?,
+        protocol: VlanProtocol::Dot1ad,
+    })
 }
 
 pub fn carrier_name(z: &Zone, v: &VNet) -> Option<String> {
@@ -457,27 +494,27 @@ pub fn carrier_name(z: &Zone, v: &VNet) -> Option<String> {
 async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String> {
     let br = v.id.as_str();
     if !link_exists(br).await {
-        let mut a = vec!["link", "add", "name", br, "type", "bridge"];
-        if v.vlan_aware {
-            a.extend(["vlan_filtering", "1"]);
-        }
-        run("ip", &a).await?;
+        net(Op::BridgeCreate {
+            name: ifn(br)?,
+            vlan_filtering: v.vlan_aware,
+            up: false,
+        })
+        .await?;
     }
     if v.host_isolated {
         // No kernel-assigned link-local address: nothing of the host listens
         // on this bridge. (No IPv6 stack = nothing to switch off.)
-        let f = format!("/proc/sys/net/ipv6/conf/{br}/disable_ipv6");
-        match std::fs::write(&f, "1") {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("isolating {br} from the host ({f}): {e}")),
-        }
+        net(Op::LinkIpv6Off { dev: ifn(br)? }).await?;
     }
     if let Some(m) = z.mtu {
-        ip(&["link", "set", "dev", br, "mtu", &m.to_string()]).await?;
+        net_tol(Op::LinkMtu {
+            name: ifn(br)?,
+            mtu: m,
+        })
+        .await?;
     }
     if let Some(car) = carrier_name(z, v) {
-        let tag = v.tag.unwrap_or(0).to_string();
+        let tag = v.tag.unwrap_or(0);
         if !link_exists(&car).await {
             match z.zone_type.as_str() {
                 "vlan" => {
@@ -485,12 +522,12 @@ async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String
                     if !link_exists(up).await {
                         return Err(format!("uplink {up} does not exist on this node"));
                     }
-                    run(
-                        "ip",
-                        &[
-                            "link", "add", "link", up, "name", &car, "type", "vlan", "id", &tag,
-                        ],
-                    )
+                    net(Op::VlanCreate {
+                        parent: ifn(up)?,
+                        id: u16::try_from(tag).map_err(|_| "invalid VLAN id")?,
+                        name: ifn(&car)?,
+                        protocol: VlanProtocol::Dot1q,
+                    })
                     .await?;
                 }
                 "qinq" => {
@@ -500,37 +537,56 @@ async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String
                     }
                     let svc = service_dev(z).unwrap_or_default();
                     if !link_exists(&svc).await {
-                        let a = service_dev_args(up, &svc, z.outer_vlan.unwrap_or(0));
-                        let a: Vec<&str> = a.iter().map(String::as_str).collect();
-                        run("ip", &a).await?;
+                        net(service_dev_op(up, &svc, z.outer_vlan.unwrap_or(0))?).await?;
                     }
-                    ip(&["link", "set", "dev", &svc, "up"]).await?;
-                    run(
-                        "ip",
-                        &[
-                            "link", "add", "link", &svc, "name", &car, "type", "vlan", "protocol",
-                            "802.1Q", "id", &tag,
-                        ],
-                    )
+                    net_tol(Op::LinkSetState {
+                        name: ifn(&svc)?,
+                        up: true,
+                    })
+                    .await?;
+                    net(Op::VlanCreate {
+                        parent: ifn(&svc)?,
+                        id: u16::try_from(tag).map_err(|_| "invalid VLAN id")?,
+                        name: ifn(&car)?,
+                        protocol: VlanProtocol::Dot1q,
+                    })
                     .await?;
                 }
                 _ => {
-                    let port = z.dst_port.unwrap_or(4789).to_string();
-                    let mut a = vec![
-                        "link", "add", &car, "type", "vxlan", "id", &tag, "dstport", &port,
-                    ];
-                    if let Some(l) = z.local_ip.as_deref().filter(|l| !l.is_empty()) {
-                        a.extend(["local", l]);
-                    }
-                    run("ip", &a).await?;
+                    net(Op::VxlanLink {
+                        name: ifn(&car)?,
+                        vni: tag,
+                        port: z.dst_port.unwrap_or(4789),
+                        local: match z.local_ip.as_deref().filter(|l| !l.is_empty()) {
+                            Some(l) => Some(
+                                l.parse()
+                                    .map_err(|_| format!("invalid local address {l}"))?,
+                            ),
+                            None => None,
+                        },
+                        bridge: ifn(br)?,
+                    })
+                    .await?;
                 }
             }
         }
         if let Some(m) = z.mtu {
-            ip(&["link", "set", "dev", &car, "mtu", &m.to_string()]).await?;
+            net_tol(Op::LinkMtu {
+                name: ifn(&car)?,
+                mtu: m,
+            })
+            .await?;
         }
-        ip(&["link", "set", "dev", &car, "master", br]).await?;
-        ip(&["link", "set", "dev", &car, "up"]).await?;
+        net_tol(Op::BridgePortAdd {
+            bridge: ifn(br)?,
+            port: ifn(&car)?,
+        })
+        .await?;
+        net_tol(Op::LinkSetState {
+            name: ifn(&car)?,
+            up: true,
+        })
+        .await?;
         if z.zone_type == "vxlan" {
             sync_flood_list(&car, &z.peers).await?;
         }
@@ -540,10 +596,14 @@ async fn apply_vnet(z: &Zone, v: &VNet, subnets: &[Subnet]) -> Result<(), String
             s.gateway.as_deref().filter(|g| !g.is_empty()),
             parse_cidr(&s.cidr),
         ) {
-            ip(&["addr", "replace", &format!("{g}/{p}"), "dev", br]).await?;
+            net_tol(address_op(&format!("{g}/{p}"), br, true)?).await?;
         }
     }
-    ip(&["link", "set", "dev", br, "up"]).await
+    net_tol(Op::LinkSetState {
+        name: ifn(br)?,
+        up: true,
+    })
+    .await
 }
 
 /// Head-end replication list of a VXLAN device: exactly `peers`.
@@ -561,24 +621,22 @@ async fn sync_flood_list(dev: &str, peers: &[String]) -> Result<(), String> {
                 .map(String::from)
         })
         .collect();
+    let flood = |peer: &str, add: bool| -> Result<Op, String> {
+        Ok(Op::FdbFlood {
+            dev: ifn(dev)?,
+            dst: peer
+                .parse()
+                .map_err(|_| format!("invalid peer address {peer}"))?,
+            add,
+        })
+    };
     for h in have.iter().filter(|h| !peers.contains(h)) {
-        let _ = run(
-            "bridge",
-            &["fdb", "del", "00:00:00:00:00:00", "dev", dev, "dst", h],
-        )
-        .await;
+        if let Ok(op) = flood(h, false) {
+            let _ = net(op).await;
+        }
     }
     for p in peers.iter().filter(|p| !have.contains(p)) {
-        match run(
-            "bridge",
-            &["fdb", "append", "00:00:00:00:00:00", "dev", dev, "dst", p],
-        )
-        .await
-        {
-            Ok(_) => {}
-            Err(e) if tolerable(&e) => {}
-            Err(e) => return Err(e),
-        }
+        net_tol(flood(p, true)?).await?;
     }
     Ok(())
 }
@@ -592,36 +650,62 @@ fn service_dev_unused(svc: &str) -> bool {
     }
 }
 
+async fn link_del(name: &str) {
+    if let Ok(n) = ifn(name) {
+        let _ = net(Op::LinkDelete { name: n }).await;
+    }
+}
+
 async fn teardown_vnet(z: Option<&Zone>, v: &VNet) {
     if let Some(car) = z.and_then(|z| carrier_name(z, v)) {
-        let _ = run("ip", &["link", "del", &car]).await;
+        link_del(&car).await;
     }
     // the shared service-VLAN device goes with its last customer VLAN (never
     // while another VNet still sits on it: deleting it would take them along)
     if let Some(svc) = z.and_then(service_dev) {
         if service_dev_unused(&svc) {
-            let _ = run("ip", &["link", "del", &svc]).await;
+            link_del(&svc).await;
         }
     }
-    let _ = run("ip", &["link", "del", &v.id]).await;
+    link_del(&v.id).await;
+}
+
+fn sdn_table() -> Result<NftTable, String> {
+    NftTable::new("horcrux_sdn").map_err(|e| e.to_string())
+}
+
+async fn delete_sdn_table() {
+    if let Ok(table) = sdn_table() {
+        let _ = net(Op::Nft {
+            cmd: NftCmd::DeleteTable {
+                family: NftFamily::Inet,
+                table,
+            },
+        })
+        .await;
+    }
 }
 
 async fn apply_nft(subnets: &[Subnet]) -> Result<(), String> {
     if !subnets.iter().any(|s| s.snat) {
         // nothing to masquerade: drop our table if it is there
-        let _ = run("nft", &["delete", "table", "inet", "horcrux_sdn"]).await;
+        delete_sdn_table().await;
         return Ok(());
     }
     if which("nft").is_none() {
         return Err("SNAT needs nftables (nft) on this node".into());
     }
-    let _ = run("nft", &["delete", "table", "inet", "horcrux_sdn"]).await;
-    let file = std::env::temp_dir().join(format!("horcrux-sdn-{}.nft", std::process::id()));
-    std::fs::write(&file, render_nft(subnets)).map_err(|e| e.to_string())?;
-    let r = run("nft", &["-f", &file.to_string_lossy()]).await;
-    let _ = std::fs::remove_file(&file);
-    r?;
-    let _ = std::fs::write("/proc/sys/net/ipv4/ip_forward", "1");
+    // one transaction: the table is created if it is not there (so the delete cannot fail), dropped and loaded again
+    let script = format!(
+        "table inet horcrux_sdn\ndelete table inet horcrux_sdn\n{}",
+        render_nft(subnets)
+    );
+    net(Op::NftRuleset {
+        script: NftScript::new(&script).map_err(|e| e.to_string())?,
+        check_only: false,
+    })
+    .await?;
+    let _ = helper(Op::IpForwardOn {}).await;
     Ok(())
 }
 
@@ -956,7 +1040,9 @@ pub async fn delete_subnet(
         )));
     }
     if let (Some(g), Ok((_, p))) = (&s.gateway, parse_cidr(&s.cidr)) {
-        let _ = run("ip", &["addr", "del", &format!("{g}/{p}"), "dev", &s.vnet]).await;
+        if let Ok(op) = address_op(&format!("{g}/{p}"), &s.vnet, false) {
+            let _ = net(op).await;
+        }
     }
     for a in allocs {
         let _ = cfg
@@ -1196,9 +1282,10 @@ mod tests {
         assert_eq!(service_dev(&ok).as_deref(), Some("qs200"));
         assert_eq!(service_dev(&zone("vlan")), None);
         assert_eq!(
-            service_dev_args("eth0", "qs200", 200).join(" "),
-            "link add link eth0 name qs200 type vlan protocol 802.1ad id 200"
+            serde_json::to_value(service_dev_op("eth0", "qs200", 200).unwrap()).unwrap(),
+            serde_json::json!({"op": "vlan_create", "parent": "eth0", "id": 200, "name": "qs200", "protocol": "dot1ad"})
         );
+        assert!(service_dev_op("eth0;x", "qs200", 200).is_err());
     }
 
     #[test]

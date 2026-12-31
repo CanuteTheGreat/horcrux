@@ -19,6 +19,7 @@ pub mod ovs;
 pub mod own;
 pub mod san;
 pub mod scan;
+pub mod sdn;
 pub mod sec;
 pub mod services;
 pub mod tap;
@@ -183,6 +184,13 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         } => net::port_vlans(ctx, port, *first, *last, *add, *local),
         Op::ImageCompare { src, dst, format } => image::compare(ctx, src, dst, *format),
         Op::ImageFlatten { src, dst } => image::flatten(ctx, src, dst),
+        Op::ImageIngest {
+            src,
+            dst,
+            size_bytes,
+            vm_id,
+        } => image::ingest(ctx, src, dst, *size_bytes, vm_id.as_ref()),
+        Op::LxcInitPid { name, lxc_path } => sdn::lxc_init_pid(ctx, name, lxc_path.as_ref()),
         Op::Ping {} => Ok(serde_json::json!({"pong": true, "enforce": ctx.enforce})),
         Op::VmLaunch {
             vm_id,
@@ -218,13 +226,29 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::BridgeCreate {
             name,
             vlan_filtering,
-        } => net::bridge_create(ctx, name, *vlan_filtering),
+            up,
+        } => net::bridge_create(ctx, name, *vlan_filtering, *up),
         Op::LinkDelete { name } => net::link_delete(ctx, name),
         Op::LinkSetState { name, up } => net::link_set_state(ctx, name, *up),
         Op::BridgePortAdd { bridge, port } => net::bridge_port_add(ctx, bridge, port),
         Op::BridgePortRemove { port } => net::bridge_port_remove(ctx, port),
         Op::BridgeVlanFiltering { bridge, on } => net::bridge_vlan_filtering(ctx, bridge, *on),
-        Op::VlanCreate { parent, id, name } => net::vlan_create(ctx, parent, *id, name),
+        Op::VlanCreate {
+            parent,
+            id,
+            name,
+            protocol,
+        } => net::vlan_create(ctx, parent, *id, name, *protocol),
+        Op::VxlanLink {
+            name,
+            vni,
+            port,
+            local,
+            bridge,
+        } => sdn::vxlan_link(ctx, name, *vni, *port, local.as_ref(), bridge),
+        Op::FdbFlood { dev, dst, add } => sdn::fdb_flood(ctx, dev, dst, *add),
+        Op::LinkIpv6Off { dev } => sdn::ipv6_off(ctx, dev),
+        Op::IpForwardOn {} => sdn::ip_forward_on(ctx),
         Op::RouteDefaultSet { via, dev } => net::route_default_set(ctx, via, dev),
         Op::Nft { cmd } => net::nft(ctx, cmd),
         Op::NftRuleset { script, check_only } => net::nft_ruleset(ctx, script, *check_only),

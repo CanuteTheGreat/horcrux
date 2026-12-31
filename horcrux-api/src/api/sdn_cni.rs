@@ -269,22 +269,26 @@ async fn container_pid(state: &AppState, id: &str) -> Result<(u32, String), ApiE
             .await?
         }
         ContainerRuntime::Lxc => {
-            #[allow(unused_mut)]
-            let mut args: Vec<String> = Vec::new();
+            // a privileged container's monitor answers root only: one typed read of the helper
             #[cfg(feature = "lxc")]
-            {
-                args.push("-P".into());
-                args.push(
-                    state
-                        .container_manager
-                        .lxc()
-                        .lxc_path()
-                        .to_string_lossy()
-                        .to_string(),
-                );
-            }
-            args.extend(["-n".into(), name.clone(), "-p".into(), "-H".into()]);
-            run("lxc-info", args).await?
+            let lxc_path = Some(
+                horcrux_helper::proto::AbsPath::new(
+                    &state.container_manager.lxc().lxc_path().to_string_lossy(),
+                )
+                .map_err(|e| ApiError::Internal(e.to_string()))?,
+            );
+            #[cfg(not(feature = "lxc"))]
+            let lxc_path = None;
+            let op = horcrux_helper::proto::Op::LxcInitPid {
+                name: horcrux_helper::proto::ContainerName::new(&name)
+                    .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+                lxc_path,
+            };
+            let v = tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call(op))
+                .await
+                .map_err(|e| ApiError::Internal(e.to_string()))?
+                .map_err(|e| ApiError::Internal(format!("lxc-info {name}: {e}")))?;
+            v["text"].as_str().unwrap_or_default().trim().to_string()
         }
         ContainerRuntime::Lxd | ContainerRuntime::Incus => {
             let cli = if ct.runtime == ContainerRuntime::Lxd {

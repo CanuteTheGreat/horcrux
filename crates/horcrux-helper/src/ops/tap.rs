@@ -17,6 +17,8 @@ pub struct TapEnv {
     pub nft: Vec<String>,
     /// argv prefix that runs `modprobe`
     pub modprobe: Vec<String>,
+    /// `/proc/sys` (the SDN bridges' `disable_ipv6`, `net/ipv4/ip_forward`)
+    pub proc_sys: PathBuf,
 }
 
 impl TapEnv {
@@ -28,6 +30,7 @@ impl TapEnv {
             tc: vec!["tc".into()],
             nft: vec!["nft".into()],
             modprobe: vec!["modprobe".into()],
+            proc_sys: "/proc/sys".into(),
         }
     }
 

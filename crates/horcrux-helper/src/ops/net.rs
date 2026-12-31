@@ -7,7 +7,7 @@
 //! * nftables: only tables the policy lists, only the typed commands of `proto::NftCmd`, whose rule text has no statement separator.
 use super::{Ctx, OpError, OpResult};
 use crate::policy::glob_match;
-use crate::proto::{IfName, ModuleName, NftCmd, NftScript};
+use crate::proto::{IfName, ModuleName, NftCmd, NftScript, VlanProtocol};
 use std::net::IpAddr;
 use std::process::{Command, Stdio};
 
@@ -70,7 +70,7 @@ fn tolerate(ctx: &Ctx, r: Result<(), OpError>, ok_texts: &[&str]) -> Result<(), 
     }
 }
 
-pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult {
+pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool, up: bool) -> OpResult {
     if let Some(k) = kind(ctx, name.as_str()).filter(|_| ctx.enforce) {
         if k != LinkKind::Bridge {
             return Err(OpError::refused(format!(
@@ -102,7 +102,9 @@ pub fn bridge_create(ctx: &Ctx, name: &IfName, vlan_filtering: bool) -> OpResult
             ],
         )?;
     }
-    ip(ctx, &["link", "set", "dev", name.as_str(), "up"])?;
+    if up {
+        ip(ctx, &["link", "set", "dev", name.as_str(), "up"])?;
+    }
     Ok(serde_json::Value::Null)
 }
 
@@ -226,7 +228,13 @@ pub fn bridge_vlan_filtering(ctx: &Ctx, bridge: &IfName, on: bool) -> OpResult {
     Ok(serde_json::Value::Null)
 }
 
-pub fn vlan_create(ctx: &Ctx, parent: &IfName, id: u16, name: &IfName) -> OpResult {
+pub fn vlan_create(
+    ctx: &Ctx,
+    parent: &IfName,
+    id: u16,
+    name: &IfName,
+    protocol: VlanProtocol,
+) -> OpResult {
     if ctx.enforce && kind(ctx, parent.as_str()).is_none() {
         return Err(OpError::failed(format!(
             "vlan: parent {} does not exist",
@@ -241,26 +249,32 @@ pub fn vlan_create(ctx: &Ctx, parent: &IfName, id: u16, name: &IfName) -> OpResu
             )));
         }
     }
+    if ctx.enforce
+        && matches!(
+            kind(ctx, parent.as_str()),
+            Some(LinkKind::Vxlan | LinkKind::Tap)
+        )
+    {
+        return Err(OpError::refused(
+            "vlan: a VLAN link cannot ride on a VXLAN link or a tap",
+        ));
+    }
     let id = id.to_string();
-    tolerate(
-        ctx,
-        ip(
-            ctx,
-            &[
-                "link",
-                "add",
-                "link",
-                parent.as_str(),
-                "name",
-                name.as_str(),
-                "type",
-                "vlan",
-                "id",
-                &id,
-            ],
-        ),
-        &["File exists"],
-    )?;
+    let mut args = vec![
+        "link",
+        "add",
+        "link",
+        parent.as_str(),
+        "name",
+        name.as_str(),
+        "type",
+        "vlan",
+    ];
+    if protocol == VlanProtocol::Dot1ad {
+        args.extend(["protocol", "802.1ad"]);
+    }
+    args.extend(["id", &id]);
+    tolerate(ctx, ip(ctx, &args), &["File exists"])?;
     ip(ctx, &["link", "set", "dev", name.as_str(), "up"])?;
     Ok(serde_json::Value::Null)
 }
@@ -408,7 +422,10 @@ pub fn address(
     }
     let cidr = format!("{addr}/{prefix}");
     let pair = format!("{} {cidr}", dev.as_str());
-    if ctx.enforce && !ctx.policy.interface_addresses.contains(&pair) {
+    if ctx.enforce
+        && !ctx.policy.interface_addresses.contains(&pair)
+        && !super::sdn::own_bridge(ctx, dev)
+    {
         return Err(OpError::refused("interface address absent from policy"));
     }
     let mut args = vec![
@@ -540,6 +557,7 @@ mod tests {
             tc: tool("tc"),
             nft: tool("nft"),
             modprobe: tool("modprobe"),
+            proc_sys: r.join("proc_sys"),
         };
         (d, ctx)
     }
@@ -676,9 +694,9 @@ mod tests {
     fn creating_over_a_physical_nic_is_refused() {
         let (d, ctx) = lab();
         dev(&d, "eth0", "nic");
-        assert!(bridge_create(&ctx, &n("eth0"), false).is_err());
-        assert!(vlan_create(&ctx, &n("eth0"), 5, &n("eth0")).is_err());
-        assert!(bridge_create(&ctx, &n("vmbr9"), true).is_ok());
+        assert!(bridge_create(&ctx, &n("eth0"), false, true).is_err());
+        assert!(vlan_create(&ctx, &n("eth0"), 5, &n("eth0"), VlanProtocol::Dot1q).is_err());
+        assert!(bridge_create(&ctx, &n("vmbr9"), true, true).is_ok());
         let c = calls(&d);
         assert!(
             c.contains("ip link add name vmbr9 type bridge")

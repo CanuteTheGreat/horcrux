@@ -745,12 +745,14 @@ pub async fn network_command(program: &str, args: &[&str]) -> Result<String, Str
         ) => Op::BridgeCreate {
             name: iface(name)?,
             vlan_filtering: *vf == "1",
+            up: true,
         },
         ("ip", ["link", "add", "link", parent, "name", name, "type", "vlan", "id", id]) => {
             Op::VlanCreate {
                 name: iface(name)?,
                 parent: iface(parent)?,
                 id: id.parse().map_err(|_| "invalid VLAN")?,
+                protocol: horcrux_helper::proto::VlanProtocol::Dot1q,
             }
         }
         ("ip", ["link", "set", port, "master", bridge]) => Op::BridgePortAdd {

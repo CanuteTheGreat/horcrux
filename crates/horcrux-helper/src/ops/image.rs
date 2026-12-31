@@ -220,6 +220,180 @@ fn convert_argv(
     a
 }
 
+/// Open a file below an `ingest_roots` directory with no symbolic link anywhere on the way (`openat2`, `RESOLVE_NO_SYMLINKS`): the API
+/// account owns these directories and could swap a component for a link between a check and the open.
+fn open_ingest(ctx: &Ctx, src: &AbsPath) -> Result<std::fs::File, OpError> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+    let p = Path::new(src.as_str());
+    paths::plain(p).map_err(OpError::refused)?;
+    if !ctx
+        .policy
+        .ingest_roots
+        .iter()
+        .any(|r| p.starts_with(r) && p != r.as_path())
+    {
+        return Err(OpError::refused(format!(
+            "{} is not below an ingest directory of the policy (ingest_roots)",
+            src.as_str()
+        )));
+    }
+    #[repr(C)]
+    struct OpenHow {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    const SYS_OPENAT2: nix::libc::c_long = 437;
+    const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes())
+        .map_err(|_| OpError::refused("path with NUL"))?;
+    let how = OpenHow {
+        flags: (nix::libc::O_RDONLY | nix::libc::O_CLOEXEC | nix::libc::O_NOFOLLOW) as u64,
+        mode: 0,
+        resolve: RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+    };
+    // SAFETY: a plain system call with a NUL-terminated path and a struct that lives through the call
+    let fd = unsafe {
+        nix::libc::syscall(
+            SYS_OPENAT2,
+            nix::libc::AT_FDCWD,
+            c.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        return Err(OpError::refused(format!(
+            "{}: {e} (no symbolic link is followed below an ingest directory)",
+            src.as_str()
+        )));
+    }
+    // SAFETY: `fd` is a new descriptor that nothing else owns
+    let f = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+    let m = f
+        .metadata()
+        .map_err(|e| OpError::failed(format!("{}: {e}", src.as_str())))?;
+    if !m.is_file() {
+        return Err(OpError::refused(format!(
+            "{} is not a regular file",
+            src.as_str()
+        )));
+    }
+    Ok(f)
+}
+
+/// A qcow2 with a backing file or an external data file reads other files when it is converted.
+fn flat_qcow2(ctx: &Ctx, snap: &Path) -> Result<(), OpError> {
+    let t = run(
+        &qemu_img(ctx),
+        &[
+            "info",
+            "--output=json",
+            "-f",
+            "qcow2",
+            &snap.to_string_lossy(),
+        ],
+    )?;
+    let v: serde_json::Value = serde_json::from_str(&t)
+        .map_err(|_| OpError::failed("qemu-img info gave no JSON for the ingested image"))?;
+    let external = !v["backing-filename"].is_null()
+        || !v["full-backing-filename"].is_null()
+        || !v["format-specific"]["data"]["data-file"].is_null();
+    if v["format"].as_str() != Some("qcow2") || external {
+        return Err(OpError::refused(
+            "the image is not a plain qcow2 (a backing file or an external data file is not accepted)",
+        ));
+    }
+    Ok(())
+}
+
+pub fn ingest(
+    ctx: &Ctx,
+    src: &AbsPath,
+    dst: &AbsPath,
+    size_bytes: Option<u64>,
+    vm: Option<&VmId>,
+) -> OpResult {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    if size_bytes.is_some_and(|s| !(512..=1 << 60).contains(&s) || s % 512 != 0) {
+        return Err(OpError::refused(
+            "image size must be a multiple of 512 bytes, at most 1 EiB",
+        ));
+    }
+    let to = new_path(ctx, dst)?;
+    let to_s = to.to_string_lossy().to_string();
+    let snap = to.with_file_name(format!(
+        ".{}.ingest",
+        to.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let work = || -> Result<(), OpError> {
+        let from: PathBuf = if ctx.enforce {
+            // the API account can still write the source: work on a private copy, which nobody else can change
+            let mut i = open_ingest(ctx, src)?;
+            let mut o = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .custom_flags(nix::fcntl::OFlag::O_NOFOLLOW.bits())
+                .open(&snap)
+                .map_err(|e| OpError::failed(format!("{}: {e}", snap.display())))?;
+            let mut buf = vec![0u8; 1 << 20];
+            loop {
+                let n = i
+                    .read(&mut buf)
+                    .map_err(|e| OpError::failed(format!("{}: {e}", src.as_str())))?;
+                if n == 0 {
+                    break;
+                }
+                o.write_all(&buf[..n])
+                    .map_err(|e| OpError::failed(format!("{}: {e}", snap.display())))?;
+            }
+            o.sync_all().ok();
+            flat_qcow2(ctx, &snap)?;
+            snap.clone()
+        } else {
+            PathBuf::from(src.as_str())
+        };
+        run(
+            &qemu_img(ctx),
+            &[
+                "convert",
+                "-f",
+                "qcow2",
+                "-O",
+                "qcow2",
+                &from.to_string_lossy(),
+                &to_s,
+            ],
+        )?;
+        if let Some(size) = size_bytes {
+            if !ctx.enforce || size > virtual_size(ctx, &to)? {
+                run(
+                    &qemu_img(ctx),
+                    &["resize", "-f", "qcow2", &to_s, &size.to_string()],
+                )?;
+            }
+        }
+        if let Ok(f) = std::fs::File::open(&to) {
+            let _ = f.sync_all();
+        }
+        record(ctx, &to, vm)
+    };
+    let r = work();
+    let _ = std::fs::remove_file(&snap);
+    match r {
+        Ok(()) => Ok(serde_json::json!({"path": to_s})),
+        Err(e) => {
+            let _ = std::fs::remove_file(&to);
+            Err(e)
+        }
+    }
+}
+
 pub fn copy(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, vm: Option<&VmId>) -> OpResult {
     use std::io::{Read, Write};
     use std::os::unix::fs::OpenOptionsExt;

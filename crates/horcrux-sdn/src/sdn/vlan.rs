@@ -44,6 +44,7 @@ impl VlanManager {
             parent: ifname(&config.parent_iface)?,
             id: config.tag,
             name: ifname(&vlan_iface)?,
+            protocol: horcrux_helper::proto::VlanProtocol::Dot1q,
         })
         .map_err(|e| format!("Failed to create VLAN interface: {e}"))?;
 
@@ -67,6 +68,7 @@ impl VlanManager {
         helper(Op::BridgeCreate {
             name: ifname(bridge_name)?,
             vlan_filtering: true,
+            up: true,
         })
         .map_err(|e| format!("Failed to create bridge: {e}"))
     }

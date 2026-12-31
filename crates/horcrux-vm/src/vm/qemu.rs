@@ -1520,6 +1520,7 @@ impl HostNet {
             tc: self.tc.clone(),
             nft: vec!["nft".into()],
             modprobe: vec!["modprobe".into()],
+            proc_sys: "/proc/sys".into(),
         }
     }
 

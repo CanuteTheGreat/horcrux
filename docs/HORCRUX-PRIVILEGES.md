@@ -652,16 +652,51 @@ the API's process when it is root). A physical NIC is therefore refused in helpe
 | `system_admin/host.rs` `ip -j -d addr/route show`, `timedatectl list-timezones`, `locale -a` | `ip`, `timedatectl`, `locale` | (b) netlink dumps and the tzdata and locale lists are world-readable |
 | `security/pentest.rs` `free_gb` | `df` | **now a real syscall**: `statvfs(2)` |
 | `security/pentest.rs` download side (`qemu-img info`, `qemu-img convert` of the unpacked image, ISO tools `xorriso`/`genisoimage`/`mkisofs` for the answers disc) | `qemu-img`, `xorriso`, ... | (b) the files are the API's own, in its pentest library and staging directory |
-| `security/pentest.rs` VM disk from the template (`qemu-img convert`, `qemu-img resize` into the VM's disk directory) | `qemu-img` | (a) **left**: `image_convert` and `image_resize` exist, but the call must run up to 4 h and the client's read limit is 900 s, and the library path must be a policy read root: moving it would make big pentest images fail in helper mode |
+| `security/pentest.rs` VM disk from the template (`qemu-img convert`, `qemu-img resize` into the VM's disk directory) | `qemu-img` | (a) **converted** to `image_ingest` (below); the call may run for hours, so its client waits `4 h + 10 min` instead of the usual 900 s |
 | `system_admin/packages.rs` (`apt list`, `apt-cache search`, `dpkg-query`) | apt tools | (b) read the package database |
 | `system_admin/services.rs` (`rc-service -l`, `rc-update show`, `systemctl list-units`/`list-unit-files`, `ps`) | init tools | (b) listings, readable by any account; changes go through `service_control` |
 | `system_admin/logs/mod.rs` (`journalctl --list-boots`, `-F`) | `journalctl` | (b) needs the account to be in `systemd-journal`/`adm`, not root |
 | `system_admin/diagnostics.rs` (`ip route show default`, `PROGRAM --version`) | `ip`, tool names | (b) |
 | `security/mod.rs` `docker images` / `podman images` | container CLIs | (b) group access to the container socket, not root |
-| `sdn_zones.rs` (19 `run` sites; 15 change the host: the `ip()` wrapper that 7 more calls use, `ip link add/del`, `ip addr del`, `bridge fdb del/append`, `nft delete table`, `nft -f`) | `ip`, `bridge`, `nft` | (a) **left, unconverted**: VXLAN and QinQ carriers, `bridge fdb append` and a rendered `nft -f` of the SDN table have no typed operation yet; the reads in it (`ip -j ... show`, `bridge fdb show`) are (b) |
+| `sdn_zones.rs` (the 15 changes: carriers, `ip addr`, `bridge fdb`, `nft`) | `ip`, `bridge`, `nft` | (a) **converted** to typed operations (`bridge_create`, `vlan_create` with `protocol`, `vxlan_link`, `fdb_flood`, `link_mtu`, `bridge_port_add`, `link_set_state`, `link_delete`, `interface_address`, `nft` / `nft_ruleset`, `link_ipv6_off`, `ip_forward_on`); the status page's `ip -j ... show` and `bridge fdb show` stay (b): netlink dumps any account may read |
+| `sdn_cni.rs` `lxc-info` (through `runtime_client`) | `lxc-info` | (a) **converted** to `lxc_init_pid` |
 
 The security group's change (landed on main as `helper-rest-sec-20261230`) converted the callers `ids_api.rs` (`auditctl`, 5), `boot_environments.rs` (`horcrux-be`, 2), `security/mod.rs`
 (`sshd -T`, `nft list tables`) and `diagnostics.rs` (`nft list ruleset`); they are no longer callers of the runner.
 
-**Root-needing call sites left behind the runner after this change and the security change: 17** (`sdn_zones.rs` 15, reaching about 22 calls through the `ip()` wrapper, plus the two `qemu-img`
-calls into a VM's disk directory in `pentest.rs`). The runner therefore stays a counted site, and the ratchet number does not fall for it: it falls only when those 17 become typed operations or syscalls.
+**Root-needing call sites left behind the runner: none.** The 15 change sites of `sdn_zones.rs` and the two `qemu-img` calls into a VM's disk directory
+became typed operations in the change `helper-rest2-sdn`; what the runner still starts is a list of reads and of tools that work on the API's own files (the table
+above, class (b)): `rc-service -l`, `rc-update show`, `systemctl list-*`, `ps`, `timedatectl list-timezones`, `locale -a`, `journalctl --list-boots` and `-F`, `ip route show default`,
+`PROGRAM --version` of the diagnostics page, `docker images` / `podman images`, the SDN status reads, and the pentest download side (`qemu-img info`/`convert` of the
+API's own library file, the ISO tools for the answers disc). A new caller that needs root must be a typed operation; it is not allowed to stand behind `run`.
+
+### SDN zones: carriers, flood lists, gateway addresses and the SNAT table
+
+| Operation | What it is | Gate |
+|---|---|---|
+| `bridge_create` (`up: false`) | the zone's bridge, left down until its IPv6 and addresses are set | as before (kind checks); `up` defaults to true |
+| `vlan_create` (`protocol: dot1q\|dot1ad`) | the customer VLAN carrier, or the QinQ service device (802.1ad on the uplink) | the parent exists and is not a VXLAN link or a tap; an existing name must be a VLAN link |
+| `vxlan_link` | `ip link add vx<vni> type vxlan id VNI dstport PORT [local L]`, enslaved to the zone's bridge | the name is `vx<vni>`; the bridge is a bridge and matches `sdn_bridges`; the local address is unicast; VNI 1 to 16777215, port not 0 |
+| `fdb_flood` | one head-end replication entry `00:00:00:00:00:00 dev DEV dst D` (append or del) | `DEV` is a VXLAN link (sysfs); `D` is a unicast address; the MAC is fixed |
+| `link_ipv6_off` | `disable_ipv6 = 1` of one zone bridge | the device is a bridge matching `sdn_bridges`; the file is `/proc/sys/net/ipv6/conf/DEV/disable_ipv6` |
+| `ip_forward_on` | `net.ipv4.ip_forward = 1` for the node that masquerades SDN subnets | `sdn_bridges` is not empty |
+| `interface_address` | the gateway address of a zone's subnet | the pair is in `interface_addresses`, or the device is a bridge matching `sdn_bridges` |
+| `nft_ruleset` | `table inet horcrux_sdn` created, dropped and loaded in one transaction (the file `nft -f` of old, now on stdin, and atomic) | `horcrux_sdn` matches the default `nft_tables` (`horcrux_*`) |
+
+MTU, link state, enslaving and deleting links use the operations of the node's network page (`link_mtu`, `link_set_state`, `bridge_port_add`, `link_delete`: bridges, VLAN and
+VXLAN links only). Whether a link exists is read from `/sys/class/net`. **Policy**: `sdn_bridges = ["vn*"]` (default empty: a zone then gets its plain bridge and VLAN links, but no
+VXLAN carrier, gateway address, IPv6 switch-off or IP forwarding, and the API says so). **Switch off** (a root API): the same code in the API's process, no policy, the tools' own
+answers; the head-end list and the addresses are tolerated when they exist already, as before. The SNAT table is now replaced in one transaction instead of delete-then-load.
+
+**What is not proven**: the lab runs real iproute2 on a dummy uplink in a container (VXLAN, 802.1ad and bridge links are the kernel's); the SNAT table is checked as text by the helper's
+`nft_ruleset` validator and by fake `nft` in the unit tests, not loaded into a real nftables of a router.
+
+### Template images into a VM disk (`image_ingest`)
+
+The pentest template library is written by the API account, so it cannot be a read root (those must be closed to the API). `image_ingest` reads one file from a directory the policy
+names in `ingest_roots` (default `/var/lib/horcrux/pentest-images`): `openat2` with `RESOLVE_NO_SYMLINKS` (no component may be a link, so the API cannot swap one for a link to a root
+file), a regular file, copied by the helper into a private file `.NAME.ingest` next to the new disk (the copy cannot change under the helper), `qemu-img info -f qcow2` must show no backing file
+and no external data file, then `qemu-img convert -f qcow2 -O qcow2` into the new disk below a write root and, only when the requested size is bigger, `qemu-img resize`. A failure removes the
+copy and the new disk. The call has no helper-side time limit; the API's client waits `4 h + 10 min` for it (`call_within`). With the switch off the API converts into a temporary file and renames it, as before.
+
+`lxc_init_pid` answers `lxc-info [-P PATH] -n NAME -p -H` (a read; the path must be in `lxc_paths`, default `/var/lib/lxc`).

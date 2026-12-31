@@ -110,6 +110,17 @@ pub struct PolicyFile {
     /// Physical devices a VXLAN link may be bound to (`*` matches within a name).
     #[serde(default = "d_vxlan_devices")]
     pub vxlan_devices: Vec<String>,
+    /// Bridges of the SDN zones (`*` matches within a name). Empty by default. A VXLAN carrier is made only for one of them, an address
+    /// may be put on one without a line in `interface_addresses`, and `disable_ipv6` / `ip_forward` are switched only for a node that lists some.
+    #[serde(default)]
+    pub sdn_bridges: Vec<String>,
+    /// Directories the API account fills itself and the helper may read one verified qcow2 from (`image_ingest`, the pentest template
+    /// library). Not closed to the API, so the file is copied to a private one and checked before anything uses it.
+    #[serde(default = "d_ingest_roots")]
+    pub ingest_roots: Vec<PathBuf>,
+    /// `-P` directories of `lxc_init_pid` (the LXC container store).
+    #[serde(default = "d_lxc_paths")]
+    pub lxc_paths: Vec<PathBuf>,
     /// Directories backup archives live in (closed to the API: root-owned, not writable by others). The helper writes new archives
     /// and removes old ones only there, and makes its scratch directories (`.stage-*`, `.unpack-*`) directly below them.
     #[serde(default = "d_backup_roots")]
@@ -240,6 +251,12 @@ fn d_devices() -> Vec<String> {
     .map(|s| s.to_string())
     .collect()
 }
+fn d_ingest_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/pentest-images".into()]
+}
+fn d_lxc_paths() -> Vec<PathBuf> {
+    vec!["/var/lib/lxc".into()]
+}
 fn d_vxlan_devices() -> Vec<String> {
     vec!["*".into()]
 }
@@ -305,6 +322,9 @@ pub struct Policy {
     pub san_devices: Vec<String>,
     pub ovs_bridges: Vec<String>,
     pub vxlan_devices: Vec<String>,
+    pub sdn_bridges: Vec<String>,
+    pub ingest_roots: Vec<PathBuf>,
+    pub lxc_paths: Vec<PathBuf>,
     pub backup_roots: Vec<PathBuf>,
     pub dhcp_roots: Vec<PathBuf>,
     pub mgmt_tool: PathBuf,
@@ -464,6 +484,9 @@ impl Policy {
             directory_domains: f.directory_domains,
             ovs_bridges: f.ovs_bridges,
             vxlan_devices: f.vxlan_devices,
+            sdn_bridges: f.sdn_bridges,
+            ingest_roots: f.ingest_roots,
+            lxc_paths: f.lxc_paths,
             backup_roots: f.backup_roots,
             dhcp_roots: f.dhcp_roots,
             mgmt_tool: f.mgmt_tool,
