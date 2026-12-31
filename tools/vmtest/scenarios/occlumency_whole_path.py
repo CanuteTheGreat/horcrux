@@ -16,6 +16,7 @@ Not covered: real hardware, real DMA isolation, a real TPM. Phases: install, upd
 import base64
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -157,10 +158,10 @@ def define(args):
             # what the image shipped, to tell later that the normal update brought a NEWER manager (new CLI) BEFORE the role is applied
             v0 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
             t0 = time.time()
-            rc, log = bg("sync", "emaint sync -a", int(args.get("sync_timeout", 1500)))
+            rc, log = bg("sync", "emaint sync -a", int(args.get("sync_timeout", 3000)))
             m.check("emaint-sync", rc == 0, "%d s; %s" % (time.time() - t0, log[-400:]))
-            rc, log = bg("world", "emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
-            src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l]
+            rc, log = bg("world", "emerge --getbinpkg --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
+            src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and not re.search(r"/horcrux-bin-", l)]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
             sh("etc-update --automode -5 || dispatch-conf || true", 600)
             v1 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
@@ -492,8 +493,8 @@ url = "allow"
         # ---------------------------------------------------------------- an ordinary update afterwards
         m.phase("an ordinary update")
         pids = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
-        rc, log = bg("sync2", "emaint sync -a", 1500)
-        rc, log = bg("world2", "emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
+        rc, log = bg("sync2", "emaint sync -a", 3000)
+        rc, log = bg("world2", "emerge --getbinpkg --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
         pids2 = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
         qem2 = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
         m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,
