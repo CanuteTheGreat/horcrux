@@ -197,6 +197,11 @@ def define(args):
         m.check("init-system", init == args.get("init", init), init)
         for f, dst, mode in [("horcrux", "/usr/bin/horcrux", "755"), ("guest.bzImage", f"{NETVM_DIR}/vmlinuz", "644"), ("initrd-netvm.gz", f"{NETVM_DIR}/initrd.img", "644")]:
             H.succeed(f"mkdir -p $(dirname {dst}) && curl -sf --retry 3 {url}/{f} -o {dst}.new && chmod {mode} {dst}.new && mv {dst}.new {dst}", timeout=600)
+        # `horcrux netvm setup` (run by horcrux-handover) now writes image_source = "package": the lab has no signed image package, it stages the kernel and the
+        # initramfs it built (files). /usr/bin/horcrux is a thin wrapper that puts that one line right after a setup and passes everything else through.
+        H.succeed("mv /usr/bin/horcrux /usr/bin/horcrux.real && printf '%s\\n' '#!/bin/sh' '/usr/bin/horcrux.real \"$@\"; rc=$?' "
+                  "'if [ \"$1 $2\" = \"netvm setup\" ] && [ -f /etc/horcrux/occlumency/netvm.toml ]; then sed -i \"s/^image_source = .*/image_source = \\\"files\\\"/\" /etc/horcrux/occlumency/netvm.toml; fi' "
+                  "'exit $rc' > /usr/bin/horcrux && chmod 755 /usr/bin/horcrux && horcrux --version")
         # the installed image has no setpriv (util-linux without USE=caps; the ebuild now asks for it): the net VM's unprivileged start needs it
         H.succeed(f"command -v setpriv >/dev/null || {{ curl -sf {url}/setpriv -o /usr/bin/setpriv && chmod 755 /usr/bin/setpriv; [ -e /usr/lib64/libcap-ng.so.0 ] || curl -sf {url}/libcap-ng.so.0 -o /usr/lib64/libcap-ng.so.0; }}; setpriv --version")
         # the net VM's start checks the pinned release key; the published horcrux-netvm package does not ship it yet (horcrux-netvm-1-r1 does): stand-in
