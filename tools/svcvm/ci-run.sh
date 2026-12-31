@@ -14,7 +14,7 @@ for d in "$UI" "$AI"; do for f in initrd.img vmlinuz manifest.json manifest.json
 for r in usbvm-hostile domain; do bash "$HERE/build-initramfs.sh" "$r" "$W/art/initrd-$r.gz"; done
 # a second, unrelated key: the "image signed by someone else" case. It is only ever the trust key of one lab case.
 G=$(mktemp -d); trap 'rm -rf "$G"' EXIT; chmod 700 "$G"
-GNUPGHOME=$G gpg --batch --quiet --pass '' --quick-generate-key "lab other key <other@lab.invalid>" ed25519 sign never >/dev/null 2>&1
+GNUPGHOME=$G gpg --batch --quiet --pinentry-mode loopback --passphrase '' --quick-generate-key "lab other key <other@lab.invalid>" ed25519 sign never >/dev/null 2>&1
 GNUPGHOME=$G gpg --batch --armor --export > "$W/art/other-key.asc"
 # what is inside: the inventory of each package (no login, no disk, no network, nothing of the other VM), checked before the VMs start
 python3 -I "$REPO/ci/image-inventory.py" usbvm "$UI" --json "$W/inventory-usbvm.json"
