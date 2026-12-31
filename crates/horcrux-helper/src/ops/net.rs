@@ -347,8 +347,17 @@ pub(super) fn nft_feed(ctx: &Ctx, script: &str, check_only: bool) -> OpResult {
         .spawn()
         .map_err(|e| OpError::failed(format!("{}: {e}", ctx.net.nft[0])))?;
     if let Some(mut si) = child.stdin.take() {
-        si.write_all(script.as_bytes())
-            .map_err(|e| OpError::failed(e.to_string()))?;
+        // A tool that ends before it has read the script (it refused its arguments, or is not nft at all) closes the pipe: the write
+        // then fails with EPIPE, a race with its exit. Its own exit status and message say what happened, not "Broken pipe".
+        match si.write_all(script.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(OpError::failed(format!("writing the ruleset to nft: {e}")));
+            }
+        }
     }
     let out = child
         .wait_with_output()
@@ -554,13 +563,44 @@ mod tests {
         IfName::new(s).unwrap()
     }
 
+    /// A stand-in `nft` that never reads its stdin. The helper writes the ruleset to the pipe while the stand-in exits: sometimes
+    /// the write wins, sometimes the pipe is already closed (EPIPE). The result must not depend on that (run 71084).
+    #[test]
+    fn a_tool_that_ends_without_reading_the_ruleset_gives_its_own_answer() {
+        let (d, mut ctx) = lab();
+        ctx.enforce = true;
+        let ok = NftScript::new("table bridge hx_policy\ndelete table bridge hx_policy\n").unwrap();
+        let nft = d.path().join("nft");
+        for (script, want) in [
+            ("exit 0\n", None),
+            (
+                "echo 'Error: syntax error, unexpected end' >&2\nexit 1\n",
+                Some("syntax error, unexpected end"),
+            ),
+        ] {
+            std::fs::write(&nft, script).unwrap();
+            for i in 0..300 {
+                let r = nft_ruleset(&ctx, &ok, i % 2 == 0);
+                match want {
+                    None => assert!(r.is_ok(), "run {i}: {:?}", r.err()),
+                    Some(w) => {
+                        let e = r.err().expect("nft failed").msg;
+                        assert!(e.contains(w), "run {i}: {e}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rulesets_only_for_listed_tables_and_modules_only_from_the_list() {
         let (d, mut ctx) = lab();
         ctx.enforce = true;
         let ok = NftScript::new("table bridge hx_policy\ndelete table bridge hx_policy\ntable bridge hx_policy {\n chain a { type filter hook forward priority 0; policy drop; }\n}\n").unwrap();
-        assert!(nft_ruleset(&ctx, &ok, true).is_ok());
-        assert!(nft_ruleset(&ctx, &ok, false).is_ok());
+        let r = nft_ruleset(&ctx, &ok, true);
+        assert!(r.is_ok(), "{:?}", r.err());
+        let r = nft_ruleset(&ctx, &ok, false);
+        assert!(r.is_ok(), "{:?}", r.err());
         let c = calls(&d);
         assert!(c.contains("nft -c -f -") && c.contains("nft -f -"), "{c}");
         let foreign = NftScript::new("table inet fw4 {\n}\n").unwrap();
