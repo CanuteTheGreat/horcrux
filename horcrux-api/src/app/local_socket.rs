@@ -55,8 +55,21 @@ pub(crate) fn router(
             0,
         )))));
     // The API description is public on HTTPS too (`horcrux api` reads it).
+    // What the running service is: the CLI asks it after a request an older service does not know
+    // (`GET /api/version`, and the uptime in `/api/health/detailed` for a service too old to say).
+    let public_status = Router::new()
+        .route(
+            "/api/version",
+            axum::routing::get(api::system_admin::versions::public_version),
+        )
+        .route(
+            "/api/health/detailed",
+            axum::routing::get(super::health_detailed),
+        )
+        .with_state(state.clone());
     Router::new()
         .merge(layered)
+        .merge(public_status)
         .merge(crate::openapi::openapi_routes())
         .fallback(unknown_route)
 }
