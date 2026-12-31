@@ -731,6 +731,12 @@ impl<'a> Service<'a> {
         emit(&d, EventKind::Stopped);
         if d.disposable {
             self.remove_all(&d).await?;
+        } else if let Ok((st, backend)) = self.store_for(&d).await {
+            // QEMU closing the zvol makes udev rewrite its /dev/zvol link; "stopped" means the home volume can be opened again
+            // (a backup or conversion right after the stop used to find no device). The stop itself has worked either way.
+            if let Err(e) = st.wait_home_link(&d.id, backend).await {
+                tracing::warn!("domain {}: {e}", d.name);
+            }
         }
         Ok(())
     }

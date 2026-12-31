@@ -286,6 +286,26 @@ impl Store {
         }
     }
 
+    /// Wait (bounded, 30 s) until the device link of the domain's home volume is there and is that volume. After QEMU has closed
+    /// a zvol, udev looks at it again and rewrites `/dev/zvol/<dataset>`: for a moment (run 71011: 0.2 s after the stop) the link
+    /// is missing, and whatever opens the path then (a conversion, a backup, a `qemu-img`) fails with "No such file or directory".
+    /// Nothing to wait for on qcow2 or when the home volume does not exist. The error names the volume and says what to do.
+    pub async fn wait_home_link(&self, id: &str, backend: Backend) -> Result<()> {
+        if backend != Backend::Zfs {
+            return Ok(());
+        }
+        let ds = self.home_zvol(id, "home")?;
+        if !Self::zfs_exists(&ds).await {
+            return Ok(());
+        }
+        wait_zvol(&Self::zvol_path(&ds), &ds).await.map_err(|e| {
+            Error::System(format!(
+                "the home volume of domain {id} is not available as a device yet: {e}. Nothing was changed; wait a few seconds and try again, \
+                 or run `udevadm trigger --subsystem-match=block --action=change` on this host"
+            ))
+        })
+    }
+
     /// A thin zvol for a volume of `gb` GiB of payload (LUKS gets room for its header).
     async fn new_zvol(&self, ds: &str, gb: u64, fmt: Fmt) -> Result<String> {
         let bytes = (gb << 30)
@@ -393,6 +413,8 @@ impl Store {
             Backend::Zfs => {
                 let src_ds = self.home_zvol(id, "home")?;
                 let dst_ds = self.home_zvol(id, "home-new")?;
+                // the source link may be missing for a moment after the domain was stopped (udev rewrites it)
+                self.wait_home_link(id, backend).await?;
                 let dev = self.new_zvol(&dst_ds, gb, to).await?;
                 if to == Fmt::Luks {
                     luks_create(&dev, &format!("{gb}G"), key_file).await?;
@@ -601,6 +623,13 @@ async fn luks_create(path: &str, size: &str, key_file: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn no_device_link_is_waited_for_on_qcow2() {
+        let t = tempfile::tempdir().unwrap();
+        let st = Store::new(t.path().to_path_buf(), Default::default());
+        st.wait_home_link("dom1", Backend::Qcow2).await.unwrap();
+    }
 
     #[test]
     fn keys_and_passphrases() {
