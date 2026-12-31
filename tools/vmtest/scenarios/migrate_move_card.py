@@ -365,6 +365,13 @@ def define(args):
                 time.sleep(5)
         time.sleep(3)
         log = L.succeed("cat /tmp/probe.log")
+        if case == "wrong_vlan":
+            # the refused rehearsal's teardown can cost one probe right at the moment we look (run 71709: one bad row, good again 2.5 s later):
+            # a log that ends on a failure is read again for up to two minutes; a real lockout stays failed and is still reported
+            stop = time.time() + 120
+            while outage(log, t0) is None and time.time() < stop:
+                time.sleep(5)
+                log = L.succeed("cat /tmp/probe.log")
         open(os.path.join(out, "probe.log"), "w").write(log)
         s = outage(log, t0)
         m.check(f"seconds-without-access-{case}", s is not None, f"{s}")
