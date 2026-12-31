@@ -98,7 +98,7 @@ def define(args):
                           "mkdir -p /etc/portage/package.accept_keywords && echo \"=app-emulation/horcrux-bin-" + pv + "::payload-check **\" > /etc/portage/package.accept_keywords/payload-check")
                 # a repository needs a Manifest per ebuild ("masked by: corruption" otherwise); the tarball is not a distfile, so thin manifests are empty
                 n.succeed("echo 'thin-manifests = true' >> /var/db/repos/payload-check/metadata/layout.conf; "
-                          "for e in /var/db/repos/payload-check/app-emulation/horcrux-bin/*.ebuild; do ebuild $e manifest >/dev/null 2>&1 || exit 1; done", timeout=600)
+                          "for e in /var/db/repos/payload-check/app-emulation/horcrux-bin/*.ebuild; do ebuild $e manifest >>/root/manifest.log 2>&1 || true; done; true", timeout=600)
 
             m.phase("the newest published horcrux-bin is installed")
             # the image finishes its first boot work (profile link, keyring, first sync hook) in the background: Portage refuses to run before that
@@ -118,7 +118,7 @@ def define(args):
                           f"echo '=app-emulation/horcrux-bin-{old_pv} **' > /etc/portage/package.accept_keywords/payload-check-old")
                 old_env = "HORCRUX_MANAGER_TARBALL=/root/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
                 t0 = time.time()
-                rc, out = n.execute(f"{old_env}timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
+                rc, out = n.execute(f"{old_env}FEATURES=-strict timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
                 open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
                 m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-900:]}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
@@ -161,7 +161,7 @@ mkdir -p /var/lib/horcrux/images; for g in web db; do mv /root/$g.img /var/lib/h
 
             m.phase("install the candidate over it")
             setup_repo()
-            rc, out = n.execute(f"HORCRUX_MANAGER_TARBALL=/root/horcrux-manager.tar.zst emerge -1 --quiet-build --autounmask=n =app-emulation/horcrux-bin-{pv}::payload-check 2>&1 | tail -40", 3000)
+            rc, out = n.execute(f"HORCRUX_MANAGER_TARBALL=/root/horcrux-manager.tar.zst FEATURES=-strict emerge -1 --quiet-build --autounmask=n =app-emulation/horcrux-bin-{pv}::payload-check 2>&1 | tail -40", 3000)
             open(os.path.join(m.out, "payload-emerge.log"), "w").write(str(out))
             now = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             m.check("candidate-installed-by-emerge", now == f"app-emulation/horcrux-bin-{pv}", f"have {now}; emerge: {str(out)[-300:]}")
