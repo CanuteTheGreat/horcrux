@@ -194,6 +194,11 @@ fetch)
   # commit the gate chose (the commit id is in the file name), so an old run can never publish another commit's bytes
   arch=${2:?arch}; dir=${3:?dir}; run=${4:?run}; sha=${PAYLOAD_SHA:?PAYLOAD_SHA}
   mkdir -p "$dir"
+  if [ "${PAYLOAD_REQUIRE_MAIN:-no}" = yes ]; then   # a payload that is published must come from a run of this workflow on main
+    curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs/$run" | python3 -I -c 'import json,sys
+r=json.load(sys.stdin); sys.exit(0 if r.get("prettyref")=="main" and r.get("workflow_id")=="payload-daily.yml" else 1)' \
+      || { echo "run $run is not a run of payload-daily.yml on main: its payload is not published"; exit 1; }
+  fi
   id=$(curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs/$run/artifacts" | python3 -I -c 'import json,sys
 for a in json.load(sys.stdin):
     if a["name"]=="payload-'"$arch"'" and not a.get("expired"): print(a["id"]); break') || id=""
@@ -221,24 +226,45 @@ build)
   [ -s "$t" ] || { echo "no manager tarball in the build output"; ls -R "$stage" | head; exit 1; }
   list=$(zstd -dc "$t" | tar -t)
   for need in usr/bin/horcrux usr/bin/horcrux-api usr/bin/horcrux-relay usr/bin/horcrux-helperd usr/share/horcrux/ui/index.html usr/share/horcrux/build-info; do
-    printf '%s\n' "$list" | grep -qx "$need" || { echo "the tarball lacks $need"; exit 1; }
+    grep -qx "$need" <<<"$list" || { echo "the tarball lacks $need"; exit 1; }
   done
   bi=$(zstd -dc "$t" | tar -xO usr/share/horcrux/build-info)
-  printf '%s\n' "$bi" | grep -qx "COMMIT=$sha" || { echo "build-info does not name commit $sha"; exit 1; }
+  grep -qx "COMMIT=$sha" <<<"$bi" || { echo "build-info does not name commit $sha"; exit 1; }
   n=horcrux-payload-src-$(git rev-parse --short=12 HEAD)-$arch.tar.zst
   cp "$t" "$outdir/$n"; rm -rf "$stage"
   ls -l "$outdir/$n"
   ;;
 
 publish)
+  # PAYLOAD_REHEARSE=yes: everything up to and including the checks and the planning runs for real against the real artifacts and the public GitHub API
+  # (anonymous reads); nothing is signed, uploaded, deleted or dispatched, the operations are printed as "DRY:".
+  rehearse=${PAYLOAD_REHEARSE:-no}
   [ "${PAYLOAD_DRY:-no}" != yes ] || { echo "dry run: refusing to publish"; exit 1; }
   dir=${2:?workdir}; sha=${PAYLOAD_SHA:?PAYLOAD_SHA}; pv=${PAYLOAD_PV:?PAYLOAD_PV}; stamp=${PAYLOAD_STAMP:?PAYLOAD_STAMP}
-  : "${GH_RELEASE_TOKEN:?}" "${RELEASE_SIGNING_KEY:?no RELEASE_SIGNING_KEY: unsigned artifacts are never published}"
-  [ "$(git rev-parse HEAD)" = "$(git rev-parse "$sha^{commit}")" ] || { echo "the checkout is not the gate's commit $sha"; exit 1; }
-  s12=$(git rev-parse --short=12 HEAD)
-  gh_init
+  # the signing key and the release token are only ever used by a run of main (a branch's run, a rehearsal and a dry run never publish)
+  if [ "$rehearse" != yes ]; then
+    [ "${GITHUB_REF:-}" = refs/heads/main ] || { echo "refusing: publishing is only done by a run of refs/heads/main (this is ${GITHUB_REF:-unknown})"; exit 1; }
+    : "${GH_RELEASE_TOKEN:?}" "${RELEASE_SIGNING_KEY:?no RELEASE_SIGNING_KEY: unsigned artifacts are never published}"
+  fi
+  # The checkout is the script's own ref (main now), NOT necessarily the packaged commit: every name comes from $sha. The packaged commit is proven
+  # by (1) build-info inside each tarball (COMMIT=$sha, below), (2) $sha is an ancestor of origin/main, (3) a green ci.yml push run of main for it,
+  # (4) the artifact comes from a run of this workflow on main (fetch, PAYLOAD_REQUIRE_MAIN).
+  case $sha in [0-9a-f]*) [ ${#sha} -eq 40 ] || { echo "PAYLOAD_SHA must be the full commit id"; exit 1; };; *) echo "bad PAYLOAD_SHA"; exit 1;; esac
+  git cat-file -e "$sha^{commit}" 2>/dev/null || git fetch -q --no-tags origin "$sha" 2>/dev/null || { echo "commit $sha is not available in this checkout (fetch-depth 0?)"; exit 1; }
+  git fetch -q --no-tags origin main 2>/dev/null || true
+  git merge-base --is-ancestor "$sha" origin/main 2>/dev/null || { echo "$sha is not an ancestor of origin/main: not publishing"; exit 1; }
+  curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=ci.yml&branch=main&status=success&limit=50" \
+    | FULL=$sha python3 -I -c 'import json,os,sys
+sys.exit(0 if any(r.get("prettyref")=="main" and r.get("event")=="push" and r["commit_sha"]==os.environ["FULL"] for r in json.load(sys.stdin)["workflow_runs"]) else 1)' \
+    || { echo "no green ci.yml push run of main for $sha: not publishing"; exit 1; }
+  s12=${sha:0:12}
+  if [ "$rehearse" = yes ]; then
+    rid=$(curl -fsS --retry 3 "$api/releases/tags/$RELTAG" | python3 -I -c 'import json,sys;print(json.load(sys.stdin)["id"])'); H=()
+  else
+    gh_init
+  fi
   # never older than what is out, checked again right before the first upload (the gate ran hours ago)
-  set -- $(gh_assets | newest_asset_pv); laststamp=${2:-000000000000}
+  set -- $(anon_assets | newest_asset_pv); laststamp=${2:-000000000000}
   ovstamp=$(newest_overlay_stamp) || { echo "the overlay did not answer: not publishing"; exit 1; }
   for s in "$laststamp" "${ovstamp:-0}"; do
     [ "$stamp" \> "$s" ] || { echo "$pv is not newer than what is out (stamp $s): not publishing"; exit 1; }
@@ -249,7 +275,12 @@ publish)
     staged=horcrux-payload-src-$s12-$arch.tar.zst; f=$dir/$staged
     [ -s "$f" ] || { echo "no built payload $f (did the $arch build job's artifact arrive?)"; exit 1; }
     lst=$(zstd -dc "$f" | tar -t)   # (a list in a variable: `| grep -q` ends the pipe early and pipefail then calls it a failure)
-    printf '%s\n' "$lst" | grep -qx usr/bin/horcrux-helperd || { echo "$staged is not a manager tarball"; exit 1; }
+    grep -qx usr/bin/horcrux-helperd <<<"$lst" || { echo "$staged is not a manager tarball"; exit 1; }
+    for need in usr/bin/horcrux usr/bin/horcrux-api usr/bin/horcrux-relay usr/share/horcrux/ui/index.html usr/share/horcrux/build-info; do
+      grep -qx "$need" <<<"$lst" || { echo "$staged lacks $need"; exit 1; }
+    done
+    bi=$(zstd -dc "$f" | tar -xO usr/share/horcrux/build-info)
+    grep -qx "COMMIT=$sha" <<<"$bi" || { echo "$staged: build-info does not name commit $sha"; exit 1; }
     final=$dir/horcrux-manager-$pv-$arch.tar.zst
     cp "$f" "$final"
     echo "$(sha256sum "$final" | cut -d' ' -f1) $arch" >> "$tmpd/sums"
@@ -257,35 +288,50 @@ publish)
   published=$(date -u +%s)
   { echo "version=$pv"; echo "commit=$sha"; echo "stamp=$stamp"; echo "published=$published"
     while read -r h a; do echo "sha256_$a=$h"; done < "$tmpd/sums"; } > "$dir/horcrux-payload-$pv.meta"
+  # every operation that changes something goes through act(): a rehearsal prints it instead
+  act() { if [ "$rehearse" = yes ]; then echo "DRY: $*"; else "$@"; fi; }
   # sign everything BEFORE the first upload; nothing unsigned goes out (sign-artifacts.sh exits 1 and leaves no .asc otherwise)
-  bash build/live-iso/common/sign-artifacts.sh "$dir"/horcrux-manager-"$pv"-x86_64.tar.zst "$dir"/horcrux-manager-"$pv"-aarch64.tar.zst "$dir/horcrux-payload-$pv.meta" \
-    || { echo "signing failed: nothing is published"; exit 1; }
+  [ -f build/live-iso/common/sign-artifacts.sh ] || { echo "no build/live-iso/common/sign-artifacts.sh"; exit 1; }
+  if [ "$rehearse" = yes ]; then
+    bash -n build/live-iso/common/sign-artifacts.sh && echo "DRY: sign horcrux-manager-$pv-{x86_64,aarch64}.tar.zst and horcrux-payload-$pv.meta (sign-artifacts.sh parses)"
+  else
+    bash build/live-iso/common/sign-artifacts.sh "$dir"/horcrux-manager-"$pv"-x86_64.tar.zst "$dir"/horcrux-manager-"$pv"-aarch64.tar.zst "$dir/horcrux-payload-$pv.meta" \
+      || { echo "signing failed: nothing is published"; exit 1; }
+  fi
   for arch in x86_64 aarch64; do
-    for ext in tar.zst tar.zst.asc; do gh_upload "$dir/horcrux-manager-$pv-$arch.$ext" "horcrux-manager-$pv-$arch.$ext" || { echo "upload failed"; exit 1; }; done
+    for ext in tar.zst tar.zst.asc; do act gh_upload "$dir/horcrux-manager-$pv-$arch.$ext" "horcrux-manager-$pv-$arch.$ext" || { echo "upload failed"; exit 1; }; done
     # prove the published bytes are the ones that were signed and measured (what Portage and curl will fetch)
-    want=$(sha256sum "$dir/horcrux-manager-$pv-$arch.tar.zst" | cut -d' ' -f1)
-    got=$(curl -fsSL --retry 5 "https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-manager-$pv-$arch.tar.zst" | sha256sum | cut -d' ' -f1)
-    [ "$got" = "$want" ] || { echo "downloaded horcrux-manager-$pv-$arch differs from the uploaded file"; exit 1; }
+    if [ "$rehearse" != yes ]; then
+      want=$(sha256sum "$dir/horcrux-manager-$pv-$arch.tar.zst" | cut -d' ' -f1)
+      got=$(curl -fsSL --retry 5 "https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-manager-$pv-$arch.tar.zst" | sha256sum | cut -d' ' -f1)
+      [ "$got" = "$want" ] || { echo "downloaded horcrux-manager-$pv-$arch differs from the uploaded file"; exit 1; }
+    else
+      echo "DRY: download https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-manager-$pv-$arch.tar.zst and compare sha256 $(sha256sum "$dir/horcrux-manager-$pv-$arch.tar.zst" | cut -c1-16)..."
+    fi
   done
   # the meta goes LAST: bump-horcrux-bin and the gate treat a version as published only when its meta exists, so a half upload is invisible
-  for ext in meta meta.asc; do gh_upload "$dir/horcrux-payload-$pv.$ext" "horcrux-payload-$pv.$ext" || { echo "upload failed"; exit 1; }; done
+  for ext in meta meta.asc; do act gh_upload "$dir/horcrux-payload-$pv.$ext" "horcrux-payload-$pv.$ext" || { echo "upload failed"; exit 1; }; done
   # the rolling asset the older ebuilds (and the 0.1.0 template) fetch follows the newest payload; images no longer touch it
   for arch in x86_64 aarch64; do
-    for ext in tar.zst tar.zst.asc; do gh_upload "$dir/horcrux-manager-$pv-$arch.$ext" "horcrux-manager-daily-$arch.$ext" || echo "::warning::rolling alias horcrux-manager-daily-$arch.$ext not moved"; done
+    for ext in tar.zst tar.zst.asc; do act gh_upload "$dir/horcrux-manager-$pv-$arch.$ext" "horcrux-manager-daily-$arch.$ext" || echo "::warning::rolling alias horcrux-manager-daily-$arch.$ext not moved"; done
   done
-  echo "published $pv from $sha"
-  # payload assets of versions older than the newest KEEP
-  gh_assets | python3 -I -c 'import json,re,sys
-keep = int(sys.argv[1]); a = json.load(sys.stdin)
-stamps = sorted({re.search(r"_pre(\d{12})", x["name"]).group(1) for x in a if re.fullmatch(r"horcrux-payload-\d+\.\d+\.\d+_pre\d{12}\.meta", x["name"])}, reverse=True)
-live = set(stamps[:keep])
+  if [ "$rehearse" = yes ]; then echo "rehearsal done: $pv from $sha would be published"; else echo "published $pv from $sha"; fi
+  # payload assets of versions older than the newest KEEP (the new stamp counts even when the listing does not show it yet: a rehearsal)
+  if [ "$rehearse" = yes ]; then listing=$(anon_assets); else listing=$(gh_assets); fi
+  python3 -I -c 'import json,re,sys
+keep = int(sys.argv[1]); new = sys.argv[2]; a = json.loads(sys.stdin.read())
+stamps = {re.search(r"_pre(\d{12})", x["name"]).group(1) for x in a if re.fullmatch(r"horcrux-payload-\d+\.\d+\.\d+_pre\d{12}\.meta", x["name"])} | {new}
+live = set(sorted(stamps, reverse=True)[:keep])
 for x in a:
     n = x["name"]
     m = re.match(r"horcrux-(?:manager|payload)-\d+\.\d+\.\d+_pre(\d{12})[-.]", n)
-    if m and m.group(1) not in live: print(x["id"], n)' "$KEEP" |
-  while read -r id nm; do echo "removing $nm"; curl -fsS -X DELETE "${H[@]}" "$api/releases/assets/$id" || true; done
+    if m and m.group(1) not in live: print(x["id"], n)' "$KEEP" "$stamp" <<<"$listing" > "$tmpd/prune"
+  while read -r id nm; do echo "removing $nm"; act curl -fsS -X DELETE "${H[@]}" "$api/releases/assets/$id" || true; done < "$tmpd/prune"
   # ask the bump workflow to cut the ebuild now instead of at its next hourly poll (best effort: it polls anyway)
-  if [ -n "${FORGEJO_TOKEN:-}" ]; then
+  if [ "$rehearse" = yes ]; then
+    git cat-file -e origin/main:.forgejo/workflows/bump-horcrux-bin.yml 2>/dev/null || { echo "bump-horcrux-bin.yml is not on main"; exit 1; }
+    echo "DRY: POST $FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/workflows/bump-horcrux-bin.yml/dispatches {ref: main} (workflow file is on main)"
+  elif [ -n "${FORGEJO_TOKEN:-}" ]; then
     curl -fsS -X POST -H "Authorization: token $FORGEJO_TOKEN" -H 'Content-Type: application/json' -d '{"ref":"main"}' \
       "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/workflows/bump-horcrux-bin.yml/dispatches" >/dev/null 2>&1 \
       && echo "bump-horcrux-bin dispatched" || echo "bump-horcrux-bin not dispatched (its hourly poll will cut the ebuild)"

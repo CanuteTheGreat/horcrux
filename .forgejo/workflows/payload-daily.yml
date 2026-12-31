@@ -233,14 +233,14 @@ jobs:
   publish:
     name: Sign, publish, cut the version
     needs: [gate, build-x86_64, build-aarch64, check]
-    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && needs.gate.outputs.dry != 'yes' && (needs.build-x86_64.result == 'success' || needs.build-x86_64.result == 'skipped') && (needs.build-aarch64.result == 'success' || needs.build-aarch64.result == 'skipped') && needs.check.result == 'success' }}
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.gate.outputs.go == 'yes' && needs.gate.outputs.dry != 'yes' && (needs.build-x86_64.result == 'success' || needs.build-x86_64.result == 'skipped') && (needs.build-aarch64.result == 'success' || needs.build-aarch64.result == 'skipped') && needs.check.result == 'success' }}
     runs-on: arm64-light
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170
     steps:
       - uses: actions/checkout@v4   # the workflow's own ref: the publish script is not the one of the (possibly older) commit whose payload is published
         with:
-          fetch-depth: 1
+          fetch-depth: 0   # history for "the packaged commit is an ancestor of main"
       - uses: actions/download-artifact@v3
         if: ${{ github.event.inputs.payload_run == '' }}
         with:
@@ -250,6 +250,7 @@ jobs:
         if: ${{ github.event.inputs.payload_run != '' }}
         env:
           PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+          PAYLOAD_REQUIRE_MAIN: "yes"
         run: bash ci/payload-publish.sh fetch x86_64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
       - uses: actions/download-artifact@v3
         if: ${{ github.event.inputs.payload_run == '' }}
@@ -260,6 +261,7 @@ jobs:
         if: ${{ github.event.inputs.payload_run != '' }}
         env:
           PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+          PAYLOAD_REQUIRE_MAIN: "yes"
         run: bash ci/payload-publish.sh fetch aarch64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
