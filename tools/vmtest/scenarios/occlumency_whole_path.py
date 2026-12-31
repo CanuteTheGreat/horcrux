@@ -30,6 +30,10 @@ from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noq
 LOGDIR = "/var/log/whole-path"
 HTTP_PORT = 18099
 HX_QGA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "horcrux-api", "tests", "hx_qga.py")
+# the ordinary update. Gentoo packages come as binaries only (a package the binhost does not have yet is skipped, never compiled); the Horcrux
+# packages come from the overlay (scripts and the prebuilt manager tarball, nothing is compiled), and the manager is named, because @world alone keeps the
+# installed one (an any-of dependency is satisfied by what is there).
+UPDATE_CMD = 'emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world && emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --oneshot --update app-emulation/horcrux-bin'
 PHASES = ["install", "update", "role", "netvm", "svcvm", "domains", "policy", "frames", "vault", "crypt", "reboot", "update2"]
 CARD_MAC = "52:54:00:60:00:09"
 
@@ -160,8 +164,8 @@ def define(args):
             t0 = time.time()
             rc, log = bg("sync", "emaint sync -a", int(args.get("sync_timeout", 3000)))
             m.check("emaint-sync", rc == 0, "%d s; %s" % (time.time() - t0, log[-400:]))
-            rc, log = bg("world", "emerge --getbinpkg --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
-            src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and not re.search(r"/horcrux-bin-", l)]
+            rc, log = bg("world", UPDATE_CMD, int(args.get("update_timeout", 14400)))
+            src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and "::horcrux" not in l]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
             sh("etc-update --automode -5 || dispatch-conf || true", 600)
             v1 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
@@ -494,7 +498,7 @@ url = "allow"
         m.phase("an ordinary update")
         pids = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
         rc, log = bg("sync2", "emaint sync -a", 3000)
-        rc, log = bg("world2", "emerge --getbinpkg --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
+        rc, log = bg("world2", UPDATE_CMD, int(args.get("update_timeout", 14400)))
         pids2 = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
         qem2 = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
         m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,

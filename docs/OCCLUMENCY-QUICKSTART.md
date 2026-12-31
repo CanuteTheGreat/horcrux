@@ -21,10 +21,11 @@ Follow [ISO-INSTALL.md](ISO-INSTALL.md). Pick the server image for your init sys
 
 ```sh step
 emaint sync -a
-emerge --getbinpkg --verbose --update --deep --newuse @world
+emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world
+emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --oneshot --update app-emulation/horcrux-bin
 ```
 
-Nothing is compiled on your machine: Portage takes a binary package wherever the binhost has one, and the Horcrux manager (`app-emulation/horcrux-bin`) is itself a prebuilt tarball that Portage unpacks (it is not on the binhost, so the update must not use `--usepkgonly`). If Portage says it is compiling something, that is a bug of ours: please report it with the package name.
+Nothing is compiled on your machine: Gentoo packages come as binaries (a package the binhost does not have yet is skipped and stays as it is), and the Horcrux packages come from the Horcrux overlay as scripts and a prebuilt tarball, which Portage unpacks. The second command names the manager (`app-emulation/horcrux-bin`) because `@world` alone keeps the installed one. If Portage says it is compiling something from the Gentoo tree, that is a bug of ours: please report it with the package name.
 
 **Do this update first, before step 3.** An installation older than this guide carries an older `horcrux` program that does not know `horcrux netvm` and whose `horcrux role apply --emerge` stops with a Portage error about a package set it cannot resolve. The update above brings the current program as an ordinary package; you do not need a new image. Check it with `horcrux netvm --help` (it must print the sub-commands) before you continue. If `horcrux role apply` already failed that way, run the two commands above, look at `horcrux role status` to see where it stopped, and apply again.
 
@@ -141,7 +142,8 @@ Reboot. The role, the net VM, the USB and audio VMs and the domains come back by
 
 ```sh step
 emaint sync -a
-emerge --getbinpkg --verbose --update --deep --newuse @world
+emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world
+emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --oneshot --update app-emulation/horcrux-bin
 ```
 
 An update alone never switches anything on or off and never stops a running service VM.

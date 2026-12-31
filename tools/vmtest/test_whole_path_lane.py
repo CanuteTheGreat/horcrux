@@ -52,7 +52,7 @@ class UpdateFirst(unittest.TestCase):
 
     def test_the_update_proves_a_newer_manager_before_the_role(self):
         upd = SC.index("manager-updated-by-the-normal-update")
-        self.assertLess(SC.index("emerge --getbinpkg --verbose --update --deep --newuse @world"), upd)
+        self.assertLess(SC.index("UPDATE_CMD"), upd)
         self.assertLess(upd, SC.index('m.phase("the role'))
 
     def test_a_step_that_times_out_leaves_its_evidence(self):
