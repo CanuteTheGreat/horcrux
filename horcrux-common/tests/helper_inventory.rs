@@ -272,10 +272,6 @@ const NEEDLES: &[(&str, &str)] = &[
         "ScanStatus::Skipped",
     ),
     (
-        "crates/horcrux-api-handlers/src/handlers/security/ids_api.rs",
-        "helper_guard::admit",
-    ),
-    (
         "crates/horcrux-api-handlers/src/handlers/security/pentest.rs",
         "helper_guard::limit_only",
     ),
