@@ -56,7 +56,7 @@ mkdir -p "$t/bin"
 printf '#!/bin/sh\necho "Security violation: Requested utility \`date\` does not match executable name" >&2\nexit 1\n' > "$t/bin/date"; chmod +x "$t/bin/date"
 echo 103 > "$t/cg/pids.current"
 # the sampler `report` killed may still be dying (a slow runner): wait for it, so `start` begins a fresh one and truncates the files of the cases above
-for _ in $(seq 50); do kill -0 "$(cat "$t/probe/pid")" 2>/dev/null || break; sleep 0.2; done
+for _ in $(seq 50); do [ "$(awk '{print $3}' "/proc/$(cat "$t/probe/pid")/stat" 2>/dev/null || echo Z)" = Z ] && break; sleep 0.2; done
 PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" start
 : > "$t/probe/forkfail"; : > "$t/probe/loop.err"
 # a loaded runner needs more than a second for one sample: wait (up to 30 s) until two samples are there

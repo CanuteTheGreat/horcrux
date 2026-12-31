@@ -16,6 +16,12 @@ set -u
 # `date` call ("Security violation: Requested utility `date` does not match executable name", run 71718, pids.current 103) and the
 # probe called that a process limit. `date` is only the fallback for a bash older than 5.0.
 now_s() { now=${EPOCHSECONDS:-}; [ -n "$now" ] || now=$(date +%s); }
+# A killed sampler stays a zombie when the container's PID 1 does not reap (act: `tail -f`), and kill -0 succeeds on a zombie: look at the state.
+sampler_alive() {
+    kill -0 "$1" 2>/dev/null || return 1
+    local st; st=$(awk '{print $3}' "/proc/$1/stat" 2>/dev/null)
+    [ "$st" != Z ] && [ "$st" != X ]
+}
 dir=${MEM_PROBE_DIR:-/tmp/mem-probe}
 cg=${MEM_PROBE_CGROUP:-/sys/fs/cgroup}   # the override is for ci/test-mem-probe.sh
 
@@ -38,7 +44,7 @@ start)
     : > "$dir/samples"
     : > "$dir/crates"
     now_s; echo "$now setup" > "$dir/marks"
-    if [ -f "$dir/pid" ] && kill -0 "$(cat "$dir/pid")" 2>/dev/null; then
+    if [ -f "$dir/pid" ] && sampler_alive "$(cat "$dir/pid")"; then
         exit 0
     fi
     : > "$dir/forkfail"
