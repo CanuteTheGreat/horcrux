@@ -416,6 +416,13 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             # the binhost has not published a horcrux package with `role migrate` yet: until strict_after this leg only reports it (never silently green after that date)
             m.note("migrate-cli-not-published-yet", True, f"the updated system's `horcrux` has no `role migrate`; becomes a hard failure after {args.get('strict_after', '2026-12-30')}\n{o[:200]}")
             return
+        if not (rc == 0 and "check" in o) and not binpath:
+            # A new horcrux-bin that has no binary on the binhost yet is HELD for WAIT_BINARY_DAYS (3) by horcrux-wait-binary: the machine keeps the installed
+            # version and takes the new one later. That is the product working (run 72583: the package was hours old), not a missing command.
+            wrc, wtxt = n.execute("horcrux-wait-binary status 2>&1; cat /var/lib/horcrux-autoupdate/wait-binary.json 2>/dev/null | head -c 1500", 60)
+            if "horcrux-bin" in wtxt:
+                m.note("migrate-cli-held-back-by-the-wait", True, f"the update of app-emulation/horcrux-bin waits for its ready-made package (at most 3 days), so the installed `horcrux` has no `role migrate` yet\n{wtxt[:600]}")
+                return
         m.check("migrate-cli-present", rc == 0 and "check" in o, o[:300])
 
         # ---------------------------------------------------------------- 5. check: read-only, plain words
