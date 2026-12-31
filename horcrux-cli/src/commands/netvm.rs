@@ -249,14 +249,7 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
                 zones.retain(|z| z != "admin");
                 zones.insert(0, "admin".into()); // first: the host's address on it is always 10.99.1.2
             }
-            let text = format!(
-                "# written by `horcrux netvm setup`; docs/NETVM.md\n[netvm]\nenabled = true\nnics = [{}]\nzones = [{}]\n{}{}\n[update_proxy]\nenabled = {}\n",
-                nics.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
-                zones.iter().map(|z| format!("\"{z}\"")).collect::<Vec<_>>().join(", "),
-                if *admin { "admin_zone = \"admin\"\n" } else { "" },
-                vlan.map(|v| format!("append = \"hx_vlan={v}\"\n")).unwrap_or_default(),
-                update_proxy
-            );
+            let text = setup_text(nics, &zones, *admin, *vlan, *update_proxy);
             Config::parse(&text).map_err(|e| anyhow::anyhow!(e))?;
             if let Some(d) = config.parent() {
                 std::fs::create_dir_all(d)?;
@@ -358,5 +351,31 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
                 }
             }
         }
+    }
+}
+
+/// What `horcrux netvm setup` writes. The image comes from the package (`sys-apps/horcrux-netvm-image`, verified by the host with the pinned key): without
+/// `image_source = "package"` the supervisor looks for a hand-made kernel in the default path and the service can never start (whole-path lab 2026-12-31).
+fn setup_text(nics: &[String], zones: &[String], admin: bool, vlan: Option<u16>, update_proxy: bool) -> String {
+    format!(
+        "# written by `horcrux netvm setup`; docs/NETVM.md\n[netvm]\nenabled = true\nimage_source = \"package\"\nnics = [{}]\nzones = [{}]\n{}{}\n[update_proxy]\nenabled = {}\n",
+        nics.iter().map(|n| format!("\"{n}\"")).collect::<Vec<_>>().join(", "),
+        zones.iter().map(|z| format!("\"{z}\"")).collect::<Vec<_>>().join(", "),
+        if admin { "admin_zone = \"admin\"\n" } else { "" },
+        vlan.map(|v| format!("append = \"hx_vlan={v}\"\n")).unwrap_or_default(),
+        update_proxy
+    )
+}
+
+#[cfg(test)]
+mod setup_tests {
+    use super::*;
+    use horcrux_netvm::config::{Config, ImageSource};
+
+    #[test]
+    fn setup_boots_the_packaged_image() {
+        let t = setup_text(&["0000:00:03.0".to_string()], &["work".to_string()], false, None, true);
+        let c = Config::parse(&t).unwrap();
+        assert_eq!(c.netvm.image_source, ImageSource::Package, "{t}");
     }
 }
