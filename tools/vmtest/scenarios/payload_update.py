@@ -118,7 +118,11 @@ def define(args):
                           f"echo '=app-emulation/horcrux-bin-{old_pv} **' > /etc/portage/package.accept_keywords/payload-check-old")
                 old_env = "HORCRUX_MANAGER_TARBALL=/root/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
                 t0 = time.time()
-                rc, out = n.execute(f"{old_env}FEATURES=-strict timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
+                # Portage can refuse for a while ("profile is invalid") while the image's first-boot work still rewrites /etc/portage: try again until it takes
+                loop = (f"for i in $(seq 25); do {old_env}FEATURES=-strict timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; r=$?; "
+                        "grep -q 'profile is invalid' /root/old-emerge.log || break; echo \"try $i: profile not usable yet\" >>/root/old-profile.log; "
+                        "ls -ld /etc/portage/make.profile >>/root/old-profile.log 2>&1; sleep 30; done; echo rc=$r; cat /root/old-profile.log 2>/dev/null | tail -6; tail -25 /root/old-emerge.log")
+                rc, out = n.execute(loop, 3000)
                 open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
                 m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-900:]}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
