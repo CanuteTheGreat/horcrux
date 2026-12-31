@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 const FAKE_NET: &str = r#"#!/bin/sh
-D=$(dirname "$0")
+D=${0%/*}
 echo "$*" >> "$D/log"
 env >> "$D/envlog"
 case "$1 $2" in
