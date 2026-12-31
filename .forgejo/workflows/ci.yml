@@ -336,6 +336,9 @@ jobs:
           set -e
           apt-get update -qq
           apt-get install -y -qq python3-markdown gnupg jq rsync
+          # no GitHub on every push (anonymous API: 60 calls an hour per shared address; HTTP 403 turned the systemd rows into "coming soon", run 72561): the
+          # committed asset list site/release-snapshot.json is used; the deploy job reads the live release (download links) and publishes the fresh list
+          export SITE_ASSETS_SOURCE=cache SITE_SNAPSHOT_URL=
           python3 site/build.py
           python3 site/check.py
           python3 ci/ux-qa/check_site_claims.py site/dist

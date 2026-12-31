@@ -220,12 +220,21 @@ def main():
                  for p, a in CFG["shots"])
     DLD = rel("", "download/")
     SIGNING_FPR_SPACED = signing_fpr()
-    assets = gating.release_assets(CFG["repo"])
+    # every name the page can link, for the download-link probe when the API refuses (site/gating.py)
+    _cand = []
+    for _a, _f in CFG["isos"]:
+        for _i in (_f, gating.systemd_name(_f)):
+            _cand += [_i, _i + ".sha256", _i + ".asc", _i[:-4] + ".cdx.json", gating.evidence_name(_i)]
+    assets = gating.release_assets(CFG["repo"], candidates=_cand)
     infos = gating.image_info(CFG["repo"])
+    _REL = f"https://github.com/CanuteTheGreat/{CFG['repo']}/releases/tag/daily"
     import datetime as _dt
     NOW = _dt.datetime.now(_dt.timezone.utc)
     ASOF = NOW.strftime("%Y-%m-%d %H:%M UTC")
     def cell(iso, label, listed):
+        if not listed and assets is None:
+            # the release could not be read at all (no API answer, no download-link answer, no last known list): never "coming soon", the page says so
+            return f'<td class="v"><span class="muted">availability not checked at this build; see <a href="{_REL}">the release page</a></span></td>'
         if not listed:
             msg = "no tested build published" if label == "OpenRC" else "systemd build: coming soon"
             return f'<td class="v"><span class="muted">{msg}</span></td>'
@@ -251,12 +260,17 @@ def main():
         shown = gating.systemd_listed(f, assets)
         dl_rows += (f'<tr><td>{html.escape(a.replace(" \u00b7 OpenRC", ""))}</td>' + cell(f, "OpenRC", gating.openrc_listed(f, assets))
                     + cell(tw, "systemd", shown) + '</tr>')
-        print(f"download {tw}: {'listed' if shown else 'hidden (not published)'}")
+        print(f"download {tw}: {'listed' if shown else 'not checked (release unreadable)' if assets is None else 'hidden (not published)'}")
     # Horcrux Console desktop app: its own rolling release (console-daily, ci/publish-console.sh); a package is
     # listed only once it is published with its checksum and signature
-    cassets = gating.release_assets(CFG["repo"], tag="console-daily")
+    _ccand = ["SHA256SUMS-console-daily", "SHA256SUMS-console-daily.asc"] + [f"horcrux-console-daily-{p_}{x}" for p_ in
+              ("windows-x64.msi", "macos.pkg", "macos.dmg", "amd64.deb", "arm64.deb", "x86_64.rpm", "aarch64.rpm", "linux-x86_64.tar.gz", "linux-aarch64.tar.gz")
+              for x in ("", ".sha256", ".asc")]
+    cassets = gating.release_assets(CFG["repo"], tag="console-daily", candidates=_ccand)
     def cdl(pkg, label):
         n = f"horcrux-console-daily-{pkg}"
+        if cassets is None:
+            return '<span class="muted">availability not checked at this build</span>'
         if not cassets or not {n, n + ".sha256", n + ".asc"} <= cassets:
             return '<span class="muted">not published yet</span>'
         return (f'<a class="btn sm" href="{DLD}{n}" title="{n}">{label}</a> <span class="aux"><a href="{DLD}{n}.sha256">sha256</a> '
@@ -339,6 +353,9 @@ Check that the video decoder works with <code>horcrux-console --self-test</code>
     write("robots.txt", f"User-agent: *\nAllow: /\n\nSitemap: https://{host}/sitemap.xml\n")
     # IndexNow (Bing, Yandex, Seznam, Naver) proof-of-ownership key file; .forgejo/scripts/indexnow.sh submits after each deploy
     write("5bd2340b776c5d0b43933a1f02f4281e.txt", "5bd2340b776c5d0b43933a1f02f4281e")
+    # the list of release assets this build used, published with the site: the next build keeps it when GitHub cannot be read (site/gating.py)
+    write(gating.SNAPSHOT_FILE, gating.snapshot_text(CFG["repo"]))
+    print("asset list source:", gating.SOURCE or "none")
     print("built", DIST)
 
 main()
