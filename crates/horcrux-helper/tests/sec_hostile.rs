@@ -889,7 +889,7 @@ fn integrity_runs_one_tool_with_a_configuration_the_helper_writes() {
     // a root API that calls the operation itself: the same code, its own directory
     lab.ctx.enforce = false;
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o755)).unwrap();
-    lab.fake("aide", "case \"$*\" in *--init*|*--update*) : > \"$(dirname \"${1#--config=}\")/aide.db.new\";; *--check*) echo '{\"number_of_entries\":{\"total\":1}}';; esac; exit 0");
+    lab.fake("aide", "case \"$*\" in *--init*|*--update*) f=\"${1#--config=}\"; : > \"${f%/*}/aide.db.new\";; *--check*) echo '{\"number_of_entries\":{\"total\":1}}';; esac; exit 0");
     let r = lab.run(run("init", params(&db)));
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     let conf = std::fs::read_to_string(db.join("aide.conf")).unwrap();
@@ -928,7 +928,7 @@ fn audit_search_uses_its_own_checkpoint_and_starts_over_when_it_is_stale() {
     assert!(parse_fails(json!({"op":"audit_search"})));
     lab.fake(
         "ausearch",
-        "c=$(cat \"$0.count\" 2>/dev/null || echo 0); echo $((c+1)) > \"$0.count\"; if [ \"$c\" = 0 ]; then echo stale >&2; exit 10; fi; echo 'type=SYSCALL msg=audit(1.0:1): x=y'",
+        "c=0; read -r c < \"$0.count\" 2>/dev/null; echo $((c+1)) > \"$0.count\"; if [ \"$c\" = 0 ]; then echo stale >&2; exit 10; fi; echo 'type=SYSCALL msg=audit(1.0:1): x=y'",
     );
     let r = lab.run(json!({"op":"audit_search","reset":false}));
     assert_eq!(r.code, Code::Ok, "{}", r.message);
