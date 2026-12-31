@@ -690,9 +690,7 @@ impl ClusterNode {
             (v, l) => parts.push(format!("{v}-v{l}")),
         }
         if self.uplink_mbps > 0 {
-            parts.push(crate::pages::ha::cluster_management::nic_speed_label(Some(
-                self.uplink_mbps,
-            )));
+            parts.push(crate::utils::nic_speed_label(Some(self.uplink_mbps)));
         }
         if self.nvme_disks > 0 {
             parts.push(format!("{} NVMe", self.nvme_disks));
@@ -6105,7 +6103,7 @@ pub async fn get_container_exec_ticket(
     let cmd: Vec<String> = if command.trim().is_empty() {
         vec!["/bin/sh".to_string()]
     } else {
-        crate::pages::container_create::split_command(command)
+        crate::utils::split_command(command)
             .unwrap_or_else(|_| command.split_whitespace().map(str::to_string).collect())
     };
     post_json(

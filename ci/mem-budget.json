@@ -1,1 +1,2 @@
-{"budgets":{"horcrux_api:dev-test":4.0}}
+{"budgets":{"horcrux_api:dev-test":4.0},
+ "rustc_peak_gb":{"horcrux_ui":4.5,"horcrux_ui_base":4.5,"horcrux_ui_pages":4.5,"horcrux_ui_v2":4.5}}

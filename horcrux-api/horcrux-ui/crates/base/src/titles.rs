@@ -269,7 +269,7 @@ mod tests {
     fn every_route_has_its_own_title() {
         // Every static <Route path="/..."> in lib.rs resolves to a title that is not the generic fallback,
         // and no two routes share one.
-        let lib = include_str!("lib.rs");
+        let lib = include_str!("../../../src/lib.rs");
         let mut seen = std::collections::HashMap::new();
         for part in lib.split("<Route path=\"").skip(1) {
             let path = part.split('"').next().unwrap();

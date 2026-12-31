@@ -17,7 +17,8 @@ metadata, ~0.7 GB), "anon" is the anonymous memory of the compile's process tree
 kernel's OOM killer counts: run 67031 died with anon-rss 5.85 GB). The warning uses the larger of the two anon figures; rss is reported
 for comparison with older measurements. The limit is the cgroup's (v2 memory.max, v1 memory.limit_in_bytes) or $RW_PEAK_LIMIT_BYTES
 (the job cgroup is then not sampled); no limit = no warning. A compile the kernel killed is reported the same way, with exit 137.
-Above RW_PEAK_FAIL_GB (6.0 GB) of the rustc tree the check `rustc-peak-budget` FAILS the job (exit 1) after the compile.
+Above RW_PEAK_FAIL_GB (6.0 GB) of the rustc tree the check `rustc-peak-budget` FAILS the job (exit 1) after the compile; from 80 % of it
+(RW_PEAK_WARN_FRAC) it warns.
 The line is also appended to $RW_PEAK_LOG (default /tmp/rw-rustc-peak.log). Never changes the exit status of the command, except for that budget failure.
 """
 import os, resource, subprocess, sys, threading, time
@@ -37,6 +38,14 @@ def limit_bytes():
         if v.isdigit() and int(v) < 2**50:  # "max" or a huge number = unlimited
             return int(v)
     return 0
+
+
+def crate_budget(name):
+    try:
+        import json
+        return float(json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "mem-budget.json"))).get("rustc_peak_gb", {}).get(name, 6.0))
+    except (OSError, ValueError, AttributeError):
+        return 6.0
 
 
 def tree_anon(pid):
@@ -133,10 +142,23 @@ def main(argv):
     # anonymous memory fails the job that built it, so the branch that grows the crate is the red one and not a random later job at the kernel's limit
     # (Build-1 of main run 69561: the release build of horcrux-api needed 6.5 GiB and was killed in a 7 GiB container). The rustc process tree only,
     # not the job cgroup (other crates compile next to it). RW_PEAK_FAIL_GB=0 turns it off.
+    # the budget of a crate: $RW_PEAK_FAIL_GB (the self-test, 0 = off) over "rustc_peak_gb" of ci/mem-budget.json (per crate, e.g. the web UI
+    # crates 4.5) over 6.0
     try:
-        budget = float(os.environ.get("RW_PEAK_FAIL_GB", "6.0")) * 1e9
+        budget = float(os.environ.get("RW_PEAK_FAIL_GB") or crate_budget(name)) * 1e9
     except ValueError:
         budget = 6.0e9
+    # early warning (2026-12-31, horcrux-ui went from 5.5 to 6.16 GB in a week and only the failure told us): from 80 % of the budget on every
+    # compile says so in a ::warning::, weeks before the check blocks a landing. RW_PEAK_WARN_FRAC changes the fraction (0 = off).
+    try:
+        frac = float(os.environ.get("RW_PEAK_WARN_FRAC", "0.8"))
+    except ValueError:
+        frac = 0.8
+    if rc == 0 and budget > 0 and frac > 0 and frac * budget < peaks["tree"] <= budget:
+        print("::warning title=rustc-peak-budget::rustc-peak-budget: %s (%s) needs %.2f GB of memory to compile (rustc process tree), %d %% of the "
+              "%.1f GB budget (warning from %d %%). Split the crate or move heavy code out before it blocks a landing (docs/design/ui-crate-split.md, "
+              "ci/rustc-peak.py)." % (name, kind, peaks["tree"] / 1e9, round(100 * peaks["tree"] / budget), budget / 1e9, round(100 * frac)),
+              file=sys.stderr)
     if rc == 0 and budget > 0 and peaks["tree"] > budget:
         print("::error title=rustc-peak-budget::rustc-peak-budget: %s (%s) needed %.2f GB of memory to compile (rustc process tree), budget %.1f GB. "
               "Do not raise the job memory: split the crate or move the heavy code out (see ci/rustc-peak.py, ci/mem-budget.json)." % (

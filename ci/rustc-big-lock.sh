@@ -8,7 +8,7 @@
 # (separate cargo calls would resolve features differently and rebuild shared dependencies).
 #
 # cargo runs `$RUSTC_WRAPPER [$RUSTC_WORKSPACE_WRAPPER] rustc <args>`; this script takes the lock when <args> compile one of
-# RW_BIG_CRATES (default: horcrux_api horcrux_api_handlers horcrux_ui; lib, bin and test targets all carry --crate-name) and then just execs.
+# RW_BIG_CRATES (default: horcrux_api horcrux_api_handlers horcrux_ui horcrux_ui_base horcrux_ui_pages horcrux_ui_v2; lib, bin and test targets all carry --crate-name) and then just execs.
 # Installed for every job by ci/install-rust.sh (GITHUB_ENV). Set RW_BIG_LOCK=0 to turn it off.
 # The compile runs through ci/rustc-peak.py, which prints the peak memory of the big crate and warns within 0.5 GiB of the job's memory limit (RW_PEAK=0 = off).
 #
@@ -31,7 +31,7 @@ if [ "${1:-}" = "--install" ]; then
     fi
     exit 0
 fi
-big="${RW_BIG_CRATES:-horcrux_api horcrux_api_handlers horcrux_ui}"
+big="${RW_BIG_CRATES:-horcrux_api horcrux_api_handlers horcrux_ui horcrux_ui_base horcrux_ui_pages horcrux_ui_v2}"
 if [ "${RW_BIG_LOCK:-1}" != 0 ] && command -v flock >/dev/null 2>&1; then
     prev=""
     for a in "$@"; do

@@ -16,7 +16,15 @@ import core  # noqa: E402
 API = Path("horcrux-api/src")
 # the handler modules live in their own crate since the compile-peak split (docs/design/api-crate-split.md)
 API_DIRS = [API, Path("crates/horcrux-api-handlers/src")]
-UI = Path("horcrux-api/horcrux-ui/src")
+# the web UI is four crates since the compile-peak split (docs/design/ui-crate-split.md); a file keeps its old path under `src/`
+# (pages/x.rs, ui2/..., api.rs), so the generated docs name the same pages as before
+UI_ROOT = Path("horcrux-api/horcrux-ui")
+UI_SRCS = [UI_ROOT / "src", UI_ROOT / "crates/base/src", UI_ROOT / "crates/pages/src", UI_ROOT / "crates/v2/src"]
+
+
+def ui_files():
+    """(file, path relative to its crate's src) of every web UI source file, in the old tree's order."""
+    return sorted(((f, f.relative_to(r)) for r in UI_SRCS for f in r.rglob("*.rs")), key=lambda x: str(x[1]))
 CLI = Path("horcrux-cli/src/commands")
 OUT = Path("docs/features")
 METHOD = r"get|put|post|delete|patch|head|options|any|trace"
@@ -125,11 +133,11 @@ def kebab(name):
 def page_index():
     calls = collections.defaultdict(set)
     controls = {}
-    for file in UI.rglob("*.rs"):
-        if "pages" not in file.parts and "components" not in file.parts:
+    for file, rel in ui_files():
+        if "pages" not in rel.parts and "components" not in rel.parts:
             continue
         code = source(file)
-        page = str(file.relative_to(UI))
+        page = str(rel)
         for name in re.findall(r"\b((?:\w+::)?\w+)\s*(?:::<[^;]*?>)?\(", code):
             calls[name].add(page)
         # Include the defaults and option values rendered by Leptos, even
@@ -165,8 +173,8 @@ def inventory(tree, registered, privileges):
         records[key] = dict(route=key, privilege=privilege, commands={}, web={})
     leaves = {k: v for k, v in tree.items() if v["leaf"]}
     referenced = set()
-    for web, root in [(True, UI), (False, CLI)]:
-        for file in sorted(root.rglob("*.rs")):
+    for web, files in [(True, ui_files()), (False, [(f, f.relative_to(CLI)) for f in sorted(CLI.rglob("*.rs"))])]:
+        for file, rel in files:
             code = source(file)
             if not web:
                 code = expand_paths(code)
@@ -202,8 +210,8 @@ def inventory(tree, registered, privileges):
                     if not verb or ";" in prefix.split("(")[-1]:
                         continue
                     pages = (
-                        {str(file.relative_to(UI))}
-                        if "pages" in file.parts
+                        {str(rel)}
+                        if "pages" in rel.parts
                         else (calls[file.stem + "::" + func[1]] or calls[func[1]])
                     )
                     if len(pages) > 12 and file.stem != "api":

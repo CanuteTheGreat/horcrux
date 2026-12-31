@@ -8,6 +8,9 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+horcrux-ui-base = { path = "crates/base" }
+horcrux-ui-pages = { path = "crates/pages" }
+horcrux-ui-v2 = { path = "crates/v2" }
 leptos = { version = "0.6", features = ["csr"] }
 leptos_meta = { version = "0.6", features = ["csr"] }
 leptos_router = { version = "0.6", features = ["csr"] }

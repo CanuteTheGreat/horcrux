@@ -131,6 +131,79 @@ pub fn choices_with_current(mut list: Vec<String>, current: &str) -> Vec<String>
     list
 }
 
+/// Split a command line into argv the way a POSIX shell would for quoting:
+/// whitespace separates words, single quotes keep everything literal,
+/// double quotes allow `\\"` and `\\\\` escapes, and a bare backslash escapes
+/// the next character. No expansion of any kind happens.
+pub fn split_command(input: &str) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            c if c.is_whitespace() => {
+                if in_word {
+                    out.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            '\'' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => cur.push(c),
+                        None => return Err("Command has an unclosed ' quote".to_string()),
+                    }
+                }
+            }
+            '"' => {
+                in_word = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(e @ ('"' | '\\')) => cur.push(e),
+                            Some(e) => {
+                                cur.push('\\');
+                                cur.push(e);
+                            }
+                            None => return Err("Command has an unclosed \" quote".to_string()),
+                        },
+                        Some(c) => cur.push(c),
+                        None => return Err("Command has an unclosed \" quote".to_string()),
+                    }
+                }
+            }
+            '\\' => {
+                in_word = true;
+                if let Some(e) = chars.next() {
+                    cur.push(e);
+                }
+            }
+            c => {
+                in_word = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_word {
+        out.push(cur);
+    }
+    Ok(out)
+}
+
+/// "25 GbE", "2.5 GbE", "100 Mb/s"; "link down / unknown" without a speed.
+pub fn nic_speed_label(speed_mbps: Option<u64>) -> String {
+    match speed_mbps {
+        None => "link down / unknown".to_string(),
+        Some(m) if m >= 1000 && m.is_multiple_of(1000) => format!("{} GbE", m / 1000),
+        Some(m) if m >= 1000 => format!("{:.1} GbE", m as f64 / 1000.0),
+        Some(m) => format!("{} Mb/s", m),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

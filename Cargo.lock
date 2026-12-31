@@ -3839,6 +3839,9 @@ dependencies = [
  "hex",
  "hmac 0.12.1",
  "horcrux-common",
+ "horcrux-ui-base",
+ "horcrux-ui-pages",
+ "horcrux-ui-v2",
  "js-sys",
  "leptos",
  "leptos_meta",
@@ -3850,6 +3853,70 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tokio",
+ "urlencoding",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "horcrux-ui-base"
+version = "0.2.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "gloo-timers 0.3.0",
+ "horcrux-common",
+ "js-sys",
+ "leptos",
+ "leptos_meta",
+ "leptos_router",
+ "reqwasm",
+ "serde",
+ "serde_json",
+ "urlencoding",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "horcrux-ui-pages"
+version = "0.2.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "chrono",
+ "gloo-timers 0.3.0",
+ "horcrux-common",
+ "horcrux-ui-base",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "qrcode",
+ "reqwasm",
+ "serde",
+ "serde_json",
+ "urlencoding",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+]
+
+[[package]]
+name = "horcrux-ui-v2"
+version = "0.2.0-dev"
+dependencies = [
+ "gloo-timers 0.3.0",
+ "horcrux-common",
+ "horcrux-ui-base",
+ "horcrux-ui-pages",
+ "js-sys",
+ "leptos",
+ "leptos_router",
+ "serde",
+ "serde_json",
  "urlencoding",
  "uuid",
  "wasm-bindgen",

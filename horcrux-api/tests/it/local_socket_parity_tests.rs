@@ -428,11 +428,20 @@ async fn web_ui_and_terraform_provider_call_only_routes_that_exist() {
         .build()
         .unwrap();
     let mut found = Vec::new();
-    for (door, dir) in [
-        ("terraform", "../terraform-provider-horcrux/src"),
-        ("web-ui", "horcrux-ui/src"),
+    // the web UI is four crates (docs/design/ui-crate-split.md): the requests are in base (api.rs), pages and v2
+    for (door, dirs) in [
+        ("terraform", &["../terraform-provider-horcrux/src"][..]),
+        (
+            "web-ui",
+            &[
+                "horcrux-ui/src",
+                "horcrux-ui/crates/base/src",
+                "horcrux-ui/crates/pages/src",
+                "horcrux-ui/crates/v2/src",
+            ][..],
+        ),
     ] {
-        let reqs = requests_in(dir);
+        let reqs: Vec<_> = dirs.iter().flat_map(|d| requests_in(d)).collect();
         assert!(
             reqs.len() >= 20,
             "{door}: only {} requests found",

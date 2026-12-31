@@ -148,7 +148,7 @@ def outputs():
         out[m] = sub_once(rd(m), r"(<longdescription lang=\"en\">).*?(</longdescription>)",
                           f'<longdescription lang="en">\n\t\t{P["description"]}\n\t</longdescription>', re.S)
     out["install.sh"] = sub_once(rd("install.sh"), r"(?m)^(Proxmox VE Alternative for Gentoo Linux|Security-first hypervisor and HCI OS for Gentoo Linux)$", P["install_banner"])
-    for f in ("horcrux-api/horcrux-ui/src/lib.rs", "horcrux-api/horcrux-ui/src/pages/login.rs"):
+    for f in ("horcrux-api/horcrux-ui/src/lib.rs", "horcrux-api/horcrux-ui/crates/pages/src/pages/login.rs"):
         out[f] = sub_once(rd(f), r'"(Gentoo Virtualization Platform|' + re.escape(P["ui_tagline"]) + r')"', f'"{P["ui_tagline"]}"')
     for s in STUBS:
         out[s] = stub_html()

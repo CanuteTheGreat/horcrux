@@ -73,4 +73,13 @@ rm -f "$t/seen"; rc=0; RW_PEAK_FAIL_GB=0 RW_PEAK_LIMIT_BYTES=4294967296 bash "$h
 [ "$rc" = 0 ] || { echo "FAIL: budget check off but exit status $rc"; exit 1; }
 rm -f "$t/seen"; rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 0 >/dev/null 2>&1 || rc=$?
 [ "$rc" = 0 ] || { echo "FAIL: default budget (6 GB) failed a 300 MB compile: $rc"; exit 1; }
+# early warning at 80 % of the budget: the 300 MB compile (about 0.33 GB with the interpreter) warns at a 0.36 GB budget and still passes;
+# well under 80 % (6 GB budget) there is no warning; at 0.2 GB it is the error and not the warning
+rm -f "$t/seen"; rc=0; out="$(RW_PEAK_FAIL_GB=0.36 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)" || rc=$?
+[ "$rc" = 0 ] || { echo "FAIL: at 90 % of the budget the compile must still pass, exit $rc: $out"; exit 1; }
+echo "$out" | grep -q '^::warning title=rustc-peak-budget::' || { echo "FAIL: no warning at 80 % of the budget: $out"; exit 1; }
+rm -f "$t/seen"; out="$(RW_PEAK_FAIL_GB=6 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)"
+echo "$out" | grep -q 'title=rustc-peak-budget' && { echo "FAIL: budget warning at 5 % of the budget: $out"; exit 1; }
+rm -f "$t/seen"; out="$(RW_PEAK_FAIL_GB=0.2 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)" || true
+echo "$out" | grep -q '^::warning title=rustc-peak-budget::' && { echo "FAIL: the warning came with the error: $out"; exit 1; }
 echo "rustc-big-lock self-test ok"

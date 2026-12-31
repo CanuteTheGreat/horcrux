@@ -11,16 +11,10 @@ use pages::nas::{
     S3Page as NasS3Page, ServicesPage as NasServicesPage, SharesPage as NasSharesPage,
 };
 
-pub mod api;
-mod components;
-pub mod features;
-pub mod pages;
-pub(crate) mod poll;
-pub mod titles;
-pub mod ui2;
-pub mod utils;
-mod webauthn;
-mod websocket;
+// The bottom layer lives in horcrux-ui-base; the old paths keep working (docs/design/ui-crate-split.md).
+pub use horcrux_ui_base::{api, components, features, poll, titles, utils, webauthn, websocket};
+pub use horcrux_ui_pages::pages;
+pub use horcrux_ui_v2::ui2;
 
 use pages::{
     AlertCenterPage, Alerts, ApiKeysPage, BackupDashboard, BackupJobsPage, BackupVerifyPage,

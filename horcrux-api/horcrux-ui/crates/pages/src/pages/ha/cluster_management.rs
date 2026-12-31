@@ -126,17 +126,7 @@ pub(crate) fn cpu_baseline_note(g: &CpuGroupsView) -> String {
     }
 }
 
-/// `VmArchitecture` -> the architecture string the find-node API expects
-/// ("x86_64", "aarch64", ...). Uses the type's own serde names.
-/// "25 GbE", "2.5 GbE", "100 Mb/s"; "link down / unknown" without a speed.
-pub(crate) fn nic_speed_label(speed_mbps: Option<u64>) -> String {
-    match speed_mbps {
-        None => "link down / unknown".to_string(),
-        Some(m) if m >= 1000 && m.is_multiple_of(1000) => format!("{} GbE", m / 1000),
-        Some(m) if m >= 1000 => format!("{:.1} GbE", m as f64 / 1000.0),
-        Some(m) => format!("{} Mb/s", m),
-    }
-}
+pub(crate) use horcrux_ui_base::utils::nic_speed_label;
 
 /// One-line detail for a NIC row: bond mode + members, MTU, driver, SR-IOV.
 pub(crate) fn nic_detail(n: &NicView) -> String {

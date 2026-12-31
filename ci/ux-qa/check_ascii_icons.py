@@ -17,6 +17,8 @@ def scan(root):
 
 
 if __name__ == "__main__":
-    hits = scan(sys.argv[1] if len(sys.argv) > 1 else "horcrux-api/horcrux-ui/src")
+    # the web UI is four crates (docs/design/ui-crate-split.md): scan them all
+    roots = sys.argv[1:] or ["horcrux-api/horcrux-ui/src", "horcrux-api/horcrux-ui/crates"]
+    hits = [h for r in roots for h in scan(r)]
     print("\n".join(hits) or "ok: no ASCII status markers")
     sys.exit(1 if hits else 0)

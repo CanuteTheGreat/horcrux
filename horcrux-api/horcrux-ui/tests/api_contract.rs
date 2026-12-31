@@ -1,6 +1,6 @@
 //! UI <-> API contract test.
 //!
-//! The web UI (`horcrux-ui/src/api.rs`) has its own copies of every response
+//! The web UI (`horcrux-ui/crates/base/src/api.rs`) has its own copies of every response
 //! type. Those copies drifted from the API more than once and the UI then
 //! showed raw serde errors instead of data (daily QA: containers page
 //! "missing field `image`", dashboard "missing field `cpu_usage`"; the

@@ -220,7 +220,8 @@ class UnstyledControls(unittest.TestCase):
         self.assertEqual(f["bareTables"], [], f)
 
 
-    UI_SRC = os.path.join(HERE, "..", "..", "horcrux-api", "horcrux-ui", "src")
+    # the whole UI dir: src (App) and crates/ (base, pages, v2: docs/design/ui-crate-split.md); only .rs files are read
+    UI_SRC = os.path.join(HERE, "..", "..", "horcrux-api", "horcrux-ui")
 
     def table_classes(self):
         """every class attribute a <table> carries anywhere in the UI source, plus a table without one"""
@@ -240,14 +241,14 @@ class UnstyledControls(unittest.TestCase):
         import re, glob
         css = open(self.CSS).read()
         self.assertRegex(css, r"\.form-row > :where\(input, select\)\s*\{[^}]*min-width:\s*0")
-        pages = os.path.join(os.path.dirname(self.CSS), "..", "src", "pages")
+        pages = os.path.join(os.path.dirname(self.CSS), "..", "crates", "pages", "src", "pages")
         for f in glob.glob(pages + "/**/*.rs", recursive=True):
             for m in re.finditer(r'style="[^"]*min-width:\s*(\d+(?:\.\d+)?(?:em|rem|px))', open(f).read()):
                 self.fail(f"{f}: fixed min-width {m.group(1)} overflows phones; use min-width:min(<size>,100%)")
 
     def test_disk_page_text_has_separators(self):
         """2026-11-26 (UX lane): the Disks page rendered `sda1511.00 GB/etc/resolv.conf` and `GBused` (unstyled spans, whitespace dropped by view!)."""
-        src = open(os.path.join(os.path.dirname(self.CSS), "..", "src", "pages", "storage", "disk_management.rs")).read()
+        src = open(os.path.join(os.path.dirname(self.CSS), "..", "crates", "pages", "src", "pages", "storage", "disk_management.rs")).read()
         self.assertNotIn('<span class="label">Model:</span>', src)
         self.assertNotIn('<span class="partition-name">', src)
         self.assertNotIn("{format_bytes(disk.used_bytes)} / {format_bytes(disk.size_bytes)} used", src)

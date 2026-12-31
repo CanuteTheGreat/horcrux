@@ -1,0 +1,28 @@
+[package]
+name = "horcrux-ui-base"
+version.workspace = true
+license.workspace = true
+edition = "2021"
+description = "Web UI: API client and its types, shared components, helpers"
+
+# Part of the web UI (horcrux-ui). The UI is split in crates so that no rustc needs more than 4.5 GB
+# (ci/rustc-peak.py, ci/mem-budget.json): see docs/design/ui-crate-split.md.
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+leptos = { version = "0.6", features = ["csr"] }
+leptos_router = { version = "0.6", features = ["csr"] }
+leptos_meta = { version = "0.6", features = ["csr"] }
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+reqwasm = "0.5"
+chrono = { version = "0.4", features = ["wasmbind"] }
+horcrux-common = { path = "../../../../horcrux-common" }
+web-sys = { version = "0.3", features = ["MediaQueryList", "Document", "Element", "HtmlElement", "KeyboardEvent", "DomRect", "HtmlHeadElement", "Event", "EventTarget", "DomTokenList", "Node", "WebSocket", "MessageEvent", "ErrorEvent", "CloseEvent", "BinaryType", "Navigator", "Clipboard", "Window", "Storage", "Location", "History", "Blob", "BlobPropertyBag", "File", "FileList", "HtmlInputElement", "HtmlAnchorElement", "Url"] }
+js-sys = "0.3"
+base64 = "0.22"
+gloo-timers = { version = "0.3", features = ["futures"] }
+urlencoding = "2.1"

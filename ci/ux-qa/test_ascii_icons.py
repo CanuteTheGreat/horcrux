@@ -16,8 +16,10 @@ class AsciiIcons(unittest.TestCase):
             self.assertEqual(c.scan(d), [])
 
     def test_ui_tree_is_clean(self):
-        root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "horcrux-api", "horcrux-ui", "src")
-        self.assertEqual(c.scan(root), [])
+        here = os.path.dirname(os.path.abspath(__file__))
+        for sub in ("src", "crates"):  # the web UI is four crates (docs/design/ui-crate-split.md)
+            root = os.path.join(here, "..", "..", "horcrux-api", "horcrux-ui", sub)
+            self.assertEqual(c.scan(root), [])
 
 
 if __name__ == "__main__":

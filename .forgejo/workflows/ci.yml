@@ -2641,7 +2641,7 @@ jobs:
         # Same UI bundle, server built with only the lxc feature (what
         # USE="lxc -docker -podman -qemu -backup -cluster -nas -kubernetes"
         # compiles): menus, pages and form options of everything else must
-        # be hidden / marked "not compiled in" (horcrux-ui/src/features.rs).
+        # be hidden / marked "not compiled in" (horcrux-ui/crates/base/src/features.rs).
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "UI hides features a reduced USE set did not compile in"
           cargo build -p horcrux-api --bin horcrux-api --no-default-features --features lxc

@@ -23,7 +23,7 @@ on:
       - 'crates/horcrux-guest-proto/**'
       - 'crates/horcrux-guest-tools/**'
       - 'horcrux-api/src/api/hx_console.rs'
-      - 'horcrux-api/horcrux-ui/src/pages/console.rs'
+      - 'horcrux-api/horcrux-ui/crates/pages/src/pages/console.rs'
       - 'horcrux-api/tests/hx_console_guest_e2e.*'
       - 'horcrux-api/tests/sandbox_e2e.*'
       - 'horcrux-api/src/api/sandbox.rs'

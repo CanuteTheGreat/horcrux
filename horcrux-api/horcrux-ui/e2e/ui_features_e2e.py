@@ -3,7 +3,7 @@
 
 The UI is one WASM bundle for every Gentoo USE set; it reads the server's
 compiled-in features from GET /api/features and hides the menu entries,
-pages and form options of the others (horcrux-ui/src/features.rs).
+pages and form options of the others (horcrux-ui/crates/base/src/features.rs).
 
 Runs in CI's "UI E2E" job twice:
   MODE=full    against the --all-features server: everything is offered.
