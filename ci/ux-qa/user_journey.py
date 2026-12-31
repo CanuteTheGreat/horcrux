@@ -704,7 +704,17 @@ def main():
                     # time zone / locale come from the node and show its current values (Etc/UTC was blank)
                     code, cfg = api("GET", "/api/system/config")
                     if code == 200 and isinstance(cfg, dict) and page.locator("#cfg-timezone").count():
-                        page.wait_for_timeout(1000)
+                        # The zone list arrives from a second request (the node's options); a fixed 1 s sleep lost that race on a
+                        # loaded runner (timezone-list-from-node saw 1 entry in 4 of the last 7 days' failed runs). Wait for the
+                        # condition itself: a populated list (or, on a node without zoneinfo, the settled one-entry list).
+                        node_has_zoneinfo = bool(run_on_server("ls /usr/share/zoneinfo/America 2>/dev/null | head -1").stdout.strip())
+                        if node_has_zoneinfo:
+                            try:
+                                page.wait_for_function("() => { const e = document.querySelector('#cfg-timezone'); return e && e.options.length > 50; }", timeout=60000)
+                            except Exception:
+                                pass   # the check below reports the real count
+                        else:
+                            page.wait_for_timeout(1000)
                         tz_n = page.eval_on_selector("#cfg-timezone", "e => e.options.length")
                         tz_v = page.eval_on_selector("#cfg-timezone", "e => e.value")
                         lc_v = page.eval_on_selector("#cfg-locale", "e => e.value") if page.locator("#cfg-locale").count() else ""
