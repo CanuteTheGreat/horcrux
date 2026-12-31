@@ -204,7 +204,8 @@ say hang-domain-untouched "$(domains_same && echo yes || echo no)"
 
 # boot-looping USB VM: ends FAILED, stays down; no device for anybody; the audio VM and the domains are not touched
 stop_all; reset_state; cfg crash; start_sup
-wait_for 150 bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$RUN/usbvm-status.json')).get('state',''))\" 2>/dev/null)\" = failed ]"
+# 4 crashes (max_per_hour=3) = 4 nested boots + backoff: 150 s is too short when L0 is loaded (run 21484 saw state=starting)
+wait_for 420 bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$RUN/usbvm-status.json')).get('state',''))\" 2>/dev/null)\" = failed ]"
 sleep 3
 say loop-state "$(jq_ $RUN/usbvm-status.json "d.get('state')")"
 say loop-up-marker "$([ -f $RUN/usbvm.up ] && echo present || echo absent)"
