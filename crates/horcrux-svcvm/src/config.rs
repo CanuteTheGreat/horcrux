@@ -1,6 +1,6 @@
 //! `/etc/horcrux/occlumency/svcvm.toml`. Absent file or both VMs `enabled = false`: the crate does nothing.
 
-use horcrux_netvm::config::{is_pci_addr, Restart};
+use horcrux_netvm::config::{is_pci_addr, ImageSource, Restart};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -33,7 +33,18 @@ pub struct Vm {
     pub mem_mb: u32,
     #[serde(default = "d_cpus")]
     pub cpus: u32,
-    /// immutable kernel + initramfs: no disk, nothing persists, a restart is a fresh machine
+    /// where the image comes from: `package` (the default) = the image `sys-apps/horcrux-usbvm-image` / `horcrux-audiovm-image` installs in `image_dir`,
+    /// which the HOST verifies (signature with the pinned release key, hashes, age) before it boots it, at every start; `files` = the `kernel` and
+    /// `initrd` below as they are (a lab or hand-made image: nothing checks them)
+    #[serde(default = "d_source")]
+    pub image_source: ImageSource,
+    /// where the package installs the image (empty = `/usr/share/horcrux/usbvm` or `/usr/share/horcrux/audiovm`)
+    #[serde(default)]
+    pub image_dir: PathBuf,
+    /// the host's own copy of the verified images, active + previous (empty = `/var/lib/horcrux/occlumency/usbvm/images` or `.../audiovm/images`)
+    #[serde(default)]
+    pub image_store: PathBuf,
+    /// immutable kernel + initramfs: no disk, nothing persists, a restart is a fresh machine (used with `image_source = "files"` only)
     #[serde(default)]
     pub kernel: PathBuf,
     #[serde(default)]
@@ -56,6 +67,12 @@ pub struct Vm {
     /// USB VM only: a report with more devices than this is dropped whole (a lying VM)
     #[serde(default = "d_maxdev")]
     pub max_devices: usize,
+}
+fn d_key() -> PathBuf {
+    "/usr/share/horcrux/keys/release-signing.asc".into()
+}
+fn d_source() -> ImageSource {
+    ImageSource::Package
 }
 fn d_prompt() -> u64 {
     120
@@ -81,6 +98,9 @@ fn usb_default() -> Vm {
         devices: vec![],
         mem_mb: d_mem(),
         cpus: d_cpus(),
+        image_source: d_source(),
+        image_dir: "/usr/share/horcrux/usbvm".into(),
+        image_store: "/var/lib/horcrux/occlumency/usbvm/images".into(),
         kernel: "/var/lib/horcrux/occlumency/usbvm/vmlinuz".into(),
         initrd: "/var/lib/horcrux/occlumency/usbvm/initrd.img".into(),
         append: String::new(),
@@ -94,6 +114,8 @@ fn usb_default() -> Vm {
 }
 fn audio_default() -> Vm {
     Vm {
+        image_dir: "/usr/share/horcrux/audiovm".into(),
+        image_store: "/var/lib/horcrux/occlumency/audiovm/images".into(),
         kernel: "/var/lib/horcrux/occlumency/audiovm/vmlinuz".into(),
         initrd: "/var/lib/horcrux/occlumency/audiovm/initrd.img".into(),
         ..usb_default()
@@ -103,6 +125,9 @@ fn audio_default() -> Vm {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// the OpenPGP public key(s) a packaged image's manifest must be signed with (the release key; several during a key change). Same file as the net VM's.
+    #[serde(default = "d_key")]
+    pub trust_key: PathBuf,
     #[serde(default = "usb_default")]
     pub usb: Vm,
     #[serde(default = "audio_default")]
@@ -111,6 +136,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
+            trust_key: d_key(),
             usb: usb_default(),
             audio: audio_default(),
         }
@@ -127,6 +153,12 @@ impl Config {
             }
             if v.initrd.as_os_str().is_empty() {
                 v.initrd = d.initrd;
+            }
+            if v.image_dir.as_os_str().is_empty() {
+                v.image_dir = d.image_dir;
+            }
+            if v.image_store.as_os_str().is_empty() {
+                v.image_store = d.image_store;
             }
         }
         c.validate()?;
@@ -211,6 +243,27 @@ mod tests {
         let c = Config::parse("").unwrap();
         assert!(!c.any_enabled());
         assert_eq!(c.usb.max_devices, 32);
+    }
+    #[test]
+    fn the_packaged_image_is_the_default_and_its_places_are_per_vm() {
+        let c = Config::parse(
+            "[usb]\nenabled = true\ndevices = [\"0000:00:04.0\"]\n[audio]\nimage_dir = \"/x\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.usb.image_source, ImageSource::Package);
+        assert_eq!(c.audio.image_source, ImageSource::Package);
+        assert_eq!(c.usb.image_dir, PathBuf::from("/usr/share/horcrux/usbvm"));
+        assert_eq!(c.audio.image_dir, PathBuf::from("/x"));
+        assert_eq!(
+            c.audio.image_store,
+            PathBuf::from("/var/lib/horcrux/occlumency/audiovm/images")
+        );
+        assert_eq!(
+            c.trust_key,
+            PathBuf::from("/usr/share/horcrux/keys/release-signing.asc")
+        );
+        let f = Config::parse("[usb]\nimage_source = \"files\"\n").unwrap();
+        assert_eq!(f.usb.image_source, ImageSource::Files);
     }
     #[test]
     fn a_vm_needs_a_device_and_a_real_address() {

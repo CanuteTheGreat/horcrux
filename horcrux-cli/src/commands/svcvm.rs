@@ -94,6 +94,39 @@ pub enum SvcvmCommands {
         #[arg(short, default_value_t = 20)]
         n: usize,
     },
+    /// The USB VM's and the audio VM's images (packages `sys-apps/horcrux-usbvm-image`, `horcrux-audiovm-image`): what is active, adopt a newly installed one, go back
+    Image {
+        #[command(subcommand)]
+        command: ImageCommands,
+    },
+}
+
+#[derive(clap::ValueEnum, Clone, Copy)]
+pub enum Which {
+    Usb,
+    Audio,
+}
+
+#[derive(Subcommand)]
+pub enum ImageCommands {
+    /// The active and the previous image of this host's own store, verified now
+    Status { which: Which },
+    /// Verify the installed package's image (signature with the pinned key, hashes, age) and make it active when it is newer. Takes effect at the next start of that VM.
+    Adopt { which: Which },
+    /// Check an image directory against a key file without touching any state (what the build workflow runs on the image it just signed).
+    /// Prints the refusal's real reason and exits 1, or `ok <created> <fingerprint>`.
+    Verify {
+        which: Which,
+        dir: PathBuf,
+        /// the OpenPGP public key file(s) to trust
+        #[arg(long)]
+        key: PathBuf,
+        /// refuse an image created before this unix time (the host's `newest accepted`)
+        #[arg(long, default_value_t = 0)]
+        newest: u64,
+    },
+    /// Go back to the previous image (an operator's decision; the image rolled back from is not adopted again until a newer one is installed)
+    Rollback { which: Which },
 }
 
 #[derive(Subcommand)]
@@ -142,6 +175,7 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             | SvcvmCommands::CheckConfig { .. }
             | SvcvmCommands::Setup { .. }
             | SvcvmCommands::Run { .. }
+            | SvcvmCommands::Image { .. }
     ) && !Path::new(CONFIG_PATH).exists()
     {
         bail!("USB and audio VMs are not configured on this host (no {CONFIG_PATH}); nothing to do, nothing was changed");
@@ -174,6 +208,11 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                         format!("state={}", st["state"].as_str().unwrap_or("?"))
                     }
                 );
+            }
+            for k in ["usb", "audio"] {
+                if let Some(m) = v[k]["message"].as_str() {
+                    println!("  ! {m}");
+                }
             }
             let p = v["pending"].as_array().cloned().unwrap_or_default();
             println!(
@@ -212,6 +251,31 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                 );
             }
             Ok(())
+        }
+        SvcvmCommands::Image { command } => {
+            use horcrux_netvm::image::{cli, AUDIOVM, USBVM};
+            let c = Config::load(CONFIG_PATH).map_err(err)?.unwrap_or_default();
+            let pick = |w: &Which| match w {
+                Which::Usb => (USBVM, &c.usb),
+                Which::Audio => (AUDIOVM, &c.audio),
+            };
+            let out = match command {
+                ImageCommands::Verify { which, dir, key, newest } => cli::verify(&pick(which).0, dir, key, *newest),
+                ImageCommands::Status { which } => {
+                    let (ik, v) = pick(which);
+                    cli::status(ik, &v.image_store, &v.image_dir, &c.trust_key)
+                        .map(|t| format!("source:   {:?}\n{t}", v.image_source))
+                }
+                ImageCommands::Adopt { which } => {
+                    let (ik, v) = pick(which);
+                    cli::adopt(ik, &v.image_store, &v.image_dir, &c.trust_key)
+                }
+                ImageCommands::Rollback { which } => {
+                    let (ik, v) = pick(which);
+                    cli::rollback(ik, &v.image_store, &c.trust_key)
+                }
+            };
+            out.map(|t| print!("{}", if t.ends_with('\n') { t } else { format!("{t}\n") })).map_err(err)
         }
         SvcvmCommands::CheckConfig { file } => {
             let p = file.clone().unwrap_or_else(|| PathBuf::from(CONFIG_PATH));

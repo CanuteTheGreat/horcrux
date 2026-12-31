@@ -1,0 +1,210 @@
+name: Occlumency VM images (net VM, USB VM and audio VM, built from published packages, signed, checked, published)
+
+# The images of the three Occlumency VMs are built the same way, by the same scripts (tools/image/lib.sh, ci/*image*): from the PUBLISHED packages of the ctg binhost
+# (binary packages, nothing compiled but our own agent, one C file), each with its OWN kernel (tools/kernel: guest / usbvm / audiovm profile) in the signed manifest. The
+# manifest is signed with the RELEASE KEY'S PROCESS (build/live-iso/common/sign-artifacts.sh; the key is a Forgejo secret that only a main run can read, it never enters a
+# script, a file of the repo or a branch run), checked with the same code the host uses, refused when older / changed / signed by another key / unsigned (with the real reason),
+# and (main, once the repo variable NETVM_IMAGE_CUT is "publish") published; the binhost lane cuts the sys-apps/horcrux-{netvm,usbvm,audiovm}-image ebuilds from the archives
+# (scripts/cut-image-package.sh there) and builds them like every other package. A branch run (workflow_dispatch) does everything EXCEPT the real key and the publish: it signs
+# with a throw-away key made in the job.
+# WHEN it runs (the machines are few: never on every push): when an input changes (a main push touching the paths below), every 6 hours as a cheap CHECK that rebuilds an image only
+# when a package inside it has a newer published version (ci/image-stale.py), and at least weekly (the check calls an image stale when the published one is 7 days old).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'tools/image/**'
+      - 'tools/netvm/patronus-image/**'
+      - 'tools/netvm/agent.c'
+      - 'tools/svcvm/package-image/**'
+      - 'tools/svcvm/usb-agent.c'
+      - 'tools/svcvm/audio-agent.c'
+      - 'tools/svcvm/init-usbvm.sh'
+      - 'tools/svcvm/init-audiovm.sh'
+      - 'tools/kernel/guest.config'
+      - 'tools/kernel/svcvm-base.config'
+      - 'tools/kernel/usbvm.config'
+      - 'tools/kernel/audiovm.config'
+      - 'tools/kernel/build-kernel.sh'
+      - 'tools/kernel/kernel.pin'
+      - 'crates/horcrux-netvm/src/image.rs'
+      - 'ci/image-refusals.sh'
+      - 'ci/image-inventory.py'
+      - 'ci/image-stale.py'
+      - 'ci/publish-image.sh'
+      - 'ci/bump-image.sh'
+      - 'ci/image.ebuild.in'
+      - '.forgejo/workflows/occlumency-images.yml'
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      images:
+        description: 'which images to build (space separated: netvm usbvm audiovm)'
+        default: 'netvm usbvm audiovm'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Which images need a build
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    outputs:
+      todo: ${{ steps.todo.outputs.todo }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The pipeline scripts name the kernel everywhere and the workflow parses (self-test)
+        run: python3 -I ci/test_image_pipeline.py
+      - name: Which images are stale (a scheduled run asks per image, anything else builds the chosen ones)
+        id: todo
+        run: |
+          set -eu
+          todo=""
+          for i in netvm usbvm audiovm; do
+            if [ "$GITHUB_EVENT_NAME" = schedule ]; then
+              rc=0; python3 -I ci/image-stale.py "$i" --max-age-days 7 || rc=$?
+              case "$rc" in 0) todo="$todo $i";; 1) echo "$i: nothing to rebuild";; *) exit "$rc";; esac
+            elif [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              case " ${{ inputs.images }} " in *" $i "*) todo="$todo $i";; esac
+            else
+              todo="$todo $i"
+            fi
+          done
+          todo=$(echo $todo)
+          echo "todo=$todo"
+          echo "todo=$todo" >> "$GITHUB_OUTPUT"
+
+  cli:
+    name: Build the host CLI (its image check is what the refusals run)
+    needs: check
+    if: needs.check.outputs.todo != ''
+    runs-on: linux-cross-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        run: bash ci/install-rust.sh
+      - name: Build tools
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends clang libvirt-dev libpam0g-dev gnupg python3 curl >/dev/null
+          cargo build -p horcrux-cli
+      - uses: actions/upload-artifact@v3
+        with:
+          name: image-check-cli
+          retention-days: 1
+          path: target/debug/horcrux
+
+  image:
+    name: Build, sign, check, refuse (and publish on main)
+    needs: [check, cli]
+    if: needs.check.outputs.todo != ''
+    strategy:
+      fail-fast: false
+      max-parallel: 1   # the machines are few: one image at a time
+      matrix:
+        image: [netvm, usbvm, audiovm]
+    runs-on: [linux-cross-x86_64, image-build-x86_64]   # an image build: only the cross runners that offer image-build-x86_64 (not the home guests, not the small-job pool)
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 240
+    env:
+      IMAGE: ${{ matrix.image }}
+      TODO: ${{ needs.check.outputs.todo }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "45"
+      - name: Is this image in the list
+        run: |
+          case " $TODO " in *" $IMAGE "*) echo "SKIP=0" >> "$GITHUB_ENV";; *) echo "SKIP=1" >> "$GITHUB_ENV"; echo "$IMAGE: not in the list, nothing to do";; esac
+      - uses: actions/download-artifact@v3
+        if: env.SKIP != '1'
+        with:
+          name: image-check-cli
+          path: /tmp/cli
+      - name: Build tools
+        if: env.SKIP != '1'
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gnupg python3 curl build-essential flex bison bc libssl-dev libelf-dev xz-utils >/dev/null
+          chmod +x /tmp/cli/horcrux
+      - name: Build the own kernel of this VM (its profile in tools/kernel)
+        if: env.SKIP != '1'
+        run: |
+          set -eu
+          case "$IMAGE" in netvm) profile=guest;; *) profile=$IMAGE;; esac
+          PROFILE=$profile JOBS=4 bash tools/kernel/build-kernel.sh /tmp/gk
+          ls -l /tmp/gk/bzImage
+      - name: Build the image from the published packages (stage3 container, binary packages only)
+        if: env.SKIP != '1'
+        run: |
+          set -eu
+          ver="$(python3 -I ci/relkit.py format image-pv "$(python3 -I ci/relkit.py cargo-version)" "$(date -u +%Y%m%d%H%M)")"
+          echo "$ver" > /tmp/image-version
+          name=hx-$IMAGE-image-$$
+          docker rm -f "$name" >/dev/null 2>&1 || true
+          case "$IMAGE" in
+            netvm) build="bash /hx/tools/netvm/patronus-image/build.sh /out/img $ver";;
+            *) build="bash /hx/tools/svcvm/package-image/build.sh $IMAGE /out/img $ver";;
+          esac
+          docker create --name "$name" --memory 6g --cpus 4 -e HX_SRC=/hx -e HX_KERNEL=/hx-bzImage gentoo/stage3:amd64-openrc bash -c "$build" >/dev/null
+          docker cp "$GITHUB_WORKSPACE" "$name:/hx"
+          docker cp /tmp/gk/bzImage "$name:/hx-bzImage"
+          docker start -a "$name" 2>&1 | tail -40
+          mkdir -p /tmp/img; docker cp "$name:/out/img/." /tmp/img/; docker rm -f "$name" >/dev/null
+          ls -l /tmp/img; test -s /tmp/img/initrd.img -a -s /tmp/img/vmlinuz -a -s /tmp/img/manifest.json
+          # what is inside: the packages as signed in the manifest, and the sizes
+          python3 -I - <<'PY'
+          import json
+          m = json.load(open("/tmp/img/manifest.json"))
+          print("kind", m["kind"], "created", m["created"])
+          for f in m["files"]: print("file", f["name"], f["size"], "bytes")
+          print("packages:"); print("\n".join("  " + p for p in m["packages"]))
+          PY
+      - name: What is inside, and nothing it does not need (no login, no module, no network or disk tool in the USB VM and audio VM)
+        if: env.SKIP != '1'
+        run: python3 -I ci/image-inventory.py "$IMAGE" /tmp/img --json /tmp/inventory.json
+      - name: Sign the manifest, release key process on main, throw-away key on a branch
+        if: env.SKIP != '1'
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          if { [ "${GITHUB_EVENT_NAME}" = push ] || [ "${GITHUB_EVENT_NAME}" = schedule ]; } && [ "${GITHUB_REF}" = refs/heads/main ]; then
+            bash build/live-iso/common/sign-artifacts.sh /tmp/img/manifest.json
+            cp keys/release-signing.asc /tmp/trust.asc; echo "signed with the release key" > /tmp/signed-how
+          else
+            unset RELEASE_SIGNING_KEY
+            export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
+            gpg --batch --passphrase '' --quick-gen-key 'image dry run <dry@invalid>' ed25519 sign never 2>/dev/null
+            gpg --batch --detach-sign --armor -o /tmp/img/manifest.json.asc /tmp/img/manifest.json
+            gpg --batch --export > /tmp/trust.asc; echo "signed with a throw-away key (branch run, nothing published)" > /tmp/signed-how
+          fi
+          cat /tmp/signed-how; ls -l /tmp/img
+      - name: The host's check on the real signed image, and the refusals with their real reasons
+        if: env.SKIP != '1'
+        run: |
+          set -eu
+          export GNUPGHOME=$(mktemp -d); chmod 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key 'other key <other@invalid>' ed25519 sign never 2>/dev/null
+          gpg --batch --export > /tmp/other.asc
+          bash ci/image-refusals.sh "$IMAGE" /tmp/img /tmp/trust.asc /tmp/other.asc /tmp/cli/horcrux | tee /tmp/refusals.log
+      - name: The package installs it like any other (real Portage, digest enforced, upgrade in place)
+        if: env.SKIP != '1'
+        run: bash ci/test-image-ebuild.sh "$IMAGE" /tmp/img
+      - name: Publish the signed image (main only, after every check above passed; repo variable NETVM_IMAGE_CUT = publish)
+        if: env.SKIP != '1' && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main' && vars.NETVM_IMAGE_CUT == 'publish'
+        env:
+          GH_RELEASE_TOKEN: ${{ secrets.GH_RELEASE_TOKEN }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -eu
+          ver=$(cat /tmp/image-version)
+          IMAGE_VERSION=$ver bash ci/publish-image.sh "$IMAGE" /tmp/img | tee /tmp/publish.log
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report

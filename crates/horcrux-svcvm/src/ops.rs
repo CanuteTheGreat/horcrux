@@ -81,6 +81,40 @@ fn read_json(p: &Path) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// What the owner reads when a helper VM is not doing its job: plain words, the real reason, and what that means for USB / sound. `None` = nothing to say.
+/// `status` is `<vm>-status.json`, `image` is `<vm>-image.json` (what the last image check found).
+pub fn vm_message(usb: bool, enabled: bool, status: &Value, image: &Value) -> Option<String> {
+    if !enabled {
+        return None;
+    }
+    let (vm, effect) = if usb {
+        ("USB VM", "USB is locked: no USB device works until it runs")
+    } else {
+        ("audio VM", "sound is off until it runs")
+    };
+    let refused = image["refused"].as_str().filter(|r| !r.is_empty());
+    let state = status["state"].as_str();
+    match state {
+        Some("up") | Some("starting") => refused.map(|r| {
+            format!("A newer packaged {vm} image was refused ({r}); the previous verified image keeps running.")
+        }),
+        None => Some(format!(
+            "The {vm} has no status: the supervisor (horcrux-svcvm) is not running, so {effect}."
+        )),
+        Some(st) => {
+            let why = if image["verified"] == false {
+                refused.map(|r| format!("its image was not accepted: {r}"))
+            } else {
+                None
+            }
+            .or_else(|| status["reason"].as_str().map(str::to_string))
+            .or_else(|| status["last_crash"]["reason"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("state {st}"));
+            Some(format!("The {vm} is not running ({why}); {effect}."))
+        }
+    }
+}
+
 /// Everything the UI, the API and `status --json` show.
 pub fn overview(store: &Store, run: &Path, cfg: Option<&Config>) -> Result<Value, String> {
     let st = store.load()?;
@@ -102,11 +136,31 @@ pub fn overview(store: &Store, run: &Path, cfg: Option<&Config>) -> Result<Value
                    "denied": v.verdict == Verdict::Denied})
         })
         .collect();
+    let (usb_status, usb_image) = (
+        read_json(&run.join("usbvm-status.json")),
+        read_json(&run.join("usbvm-image.json")),
+    );
+    let (audio_status, audio_image) = (
+        read_json(&run.join("audiovm-status.json")),
+        read_json(&run.join("audiovm-image.json")),
+    );
+    let usb_msg = vm_message(
+        true,
+        cfg.is_some_and(|c| c.usb.enabled),
+        &usb_status,
+        &usb_image,
+    );
+    let audio_msg = vm_message(
+        false,
+        cfg.is_some_and(|c| c.audio.enabled),
+        &audio_status,
+        &audio_image,
+    );
     Ok(json!({
         "schema_version": st.schema_version,
         "configured": cfg.is_some(),
-        "usb": {"enabled": cfg.map(|c| c.usb.enabled), "status": read_json(&run.join("usbvm-status.json")), "devices": read_json(&run.join("usb-devices.json")), "known": known},
-        "audio": {"enabled": cfg.map(|c| c.audio.enabled), "status": read_json(&run.join("audiovm-status.json")), "streams": read_json(&run.join("audio-streams.json")), "domains": audio_rows},
+        "usb": {"enabled": cfg.map(|c| c.usb.enabled), "status": usb_status, "image": usb_image, "message": usb_msg, "devices": read_json(&run.join("usb-devices.json")), "known": known},
+        "audio": {"enabled": cfg.map(|c| c.audio.enabled), "status": audio_status, "image": audio_image, "message": audio_msg, "streams": read_json(&run.join("audio-streams.json")), "domains": audio_rows},
         "domains": doms.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
         "pending": st.pending.values().map(|p| json!({"id": p.id, "key": p.key, "kind": p.kind, "flags": p.flags, "since": p.since, "expires": p.expires,
             "product": p.device.product, "classes": crate::store::class_names(&p.device.classes())})).collect::<Vec<_>>(),
@@ -164,6 +218,51 @@ mod tests {
             .contains("\"approve\""));
         forget(&s, "test", &key).unwrap();
         assert!(forget(&s, "test", &key).is_err());
+    }
+    #[test]
+    fn a_refused_image_is_said_in_plain_words_with_its_real_reason() {
+        let down = json!({"state": "backoff", "until": 5, "reason": "start failed: image check failed: the packaged USB VM image was refused: changed: file initrd.img: sha256 aa is not the signed bb"});
+        let img = json!({"verified": false, "refused": "the packaged USB VM image was refused: changed: file initrd.img: sha256 aa is not the signed bb"});
+        let m = vm_message(true, true, &down, &img).unwrap();
+        assert!(m.starts_with("The USB VM is not running (its image was not accepted: the packaged USB VM image was refused: changed: file initrd.img"), "{m}");
+        assert!(
+            m.ends_with("USB is locked: no USB device works until it runs."),
+            "{m}"
+        );
+        let a = vm_message(
+            false,
+            true,
+            &json!({"state": "failed", "reason": "too many crashes"}),
+            &json!({"verified": true}),
+        )
+        .unwrap();
+        assert_eq!(
+            a,
+            "The audio VM is not running (too many crashes); sound is off until it runs."
+        );
+        assert!(vm_message(
+            true,
+            true,
+            &json!({"state": "up"}),
+            &json!({"verified": true})
+        )
+        .is_none());
+        // up on the previous image while the new one was refused: not silent
+        let m = vm_message(
+            true,
+            true,
+            &json!({"state": "up"}),
+            &json!({"verified": true, "refused": "older: created 5"}),
+        )
+        .unwrap();
+        assert!(
+            m.contains("older: created 5") && m.contains("keeps running"),
+            "{m}"
+        );
+        assert!(vm_message(true, true, &Value::Null, &Value::Null)
+            .unwrap()
+            .contains("supervisor"));
+        assert!(vm_message(true, false, &Value::Null, &Value::Null).is_none());
     }
     #[test]
     fn the_overview_shows_the_effective_audio_rule_and_never_a_capture() {

@@ -285,74 +285,23 @@ pub fn run(cmd: &NetvmCommands) -> Result<()> {
         }),
         NetvmCommands::Image {
             command: ImageCommands::Verify { dir, key, newest },
-        } => {
-            let kb = std::fs::read(key).with_context(|| format!("key {}", key.display()))?;
-            let keys = horcrux_netvm::pgp::parse_keys(&kb).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            match horcrux_netvm::image::verify_dir(dir, &keys, *newest, None, now) {
-                Ok(v) => {
-                    println!("ok {} {}", v.created, v.fingerprint);
-                    Ok(())
-                }
-                Err(e) => bail!("{e}"),
-            }
-        }
+        } => horcrux_netvm::image::cli::verify(&horcrux_netvm::image::NETVM, dir, key, *newest)
+            .map(|t| println!("{t}"))
+            .map_err(|e| anyhow::anyhow!(e)),
         NetvmCommands::Image { command } => {
+            use horcrux_netvm::image::{cli, NETVM};
             let c = load(Path::new(CONFIG_PATH))?;
-            let key = std::fs::read(&c.update_proxy.trust_key)
-                .with_context(|| format!("trust key {}", c.update_proxy.trust_key.display()))?;
-            let keys = horcrux_netvm::pgp::parse_keys(&key).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0);
-            let store = horcrux_netvm::image::Store::new(&c.netvm.image_store);
-            match command {
-                ImageCommands::Status => {
-                    let st = store.state();
-                    println!(
-                        "source:   {:?} (image_dir {})",
-                        c.netvm.image_source,
-                        c.netvm.image_dir.display()
-                    );
-                    println!(
-                        "active:   {:?}\nprevious: {:?}\nnewest accepted: {}",
-                        st.active, st.previous, st.newest
-                    );
-                    match store.active(&keys, now) {
-                        Ok((d, v)) => println!(
-                            "verified now: {} (key {}) packages: {}",
-                            d.display(),
-                            v.fingerprint,
-                            v.packages.join(" ")
-                        ),
-                        Err(e) => println!("active image: NOT usable: {e}"),
-                    }
-                    Ok(())
-                }
-                ImageCommands::Adopt => {
-                    match store.adopt(&c.netvm.image_dir, &keys, now) {
-                        Ok(v) => {
-                            println!("image {} is active (signed by {}); it boots at the next net VM start", v.created, v.fingerprint);
-                            Ok(())
-                        }
-                        Err(e) => bail!("the packaged image was refused: {e}"),
-                    }
-                }
+            let (store, dir, key) = (&c.netvm.image_store, &c.netvm.image_dir, &c.update_proxy.trust_key);
+            let out = match command {
+                ImageCommands::Status => cli::status(NETVM, store, dir, key).map(|t| {
+                    format!("source:   {:?}\n{t}", c.netvm.image_source)
+                }),
+                ImageCommands::Adopt => cli::adopt(NETVM, store, dir, key),
+                ImageCommands::Rollback => cli::rollback(NETVM, store, key),
                 ImageCommands::Verify { .. } => unreachable!("handled above"),
-                ImageCommands::Rollback => {
-                    match store.rollback(&keys, now) {
-                        Ok(v) => {
-                            println!("rolled back: image {} is active; it boots at the next net VM start", v.created);
-                            Ok(())
-                        }
-                        Err(e) => bail!("cannot roll back: {e}"),
-                    }
-                }
-            }
+            };
+            out.map(|t| print!("{}", if t.ends_with('\n') { t } else { format!("{t}\n") }))
+                .map_err(|e| anyhow::anyhow!(e))
         }
         NetvmCommands::Update { command } => {
             let c = load(Path::new(CONFIG_PATH))?;

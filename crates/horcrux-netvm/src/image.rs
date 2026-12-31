@@ -1,14 +1,16 @@
-//! The net VM image as a package: what the host accepts as "the image the net VM boots".
+//! An Occlumency VM image as a package: what the host accepts as "the image the net VM / USB VM / audio VM boots". One implementation for the
+//! three (`ImageKind`): the kinds differ only in the manifest kind string, the label in messages and whether the image must carry its own kernel.
 //!
-//! The image reaches a host as a normal Gentoo package (`sys-apps/horcrux-netvm-image`, from the binhost, plain `emerge`). The package installs a
-//! directory (default `/usr/share/horcrux/netvm`) with the image files and two more files made where the image was built, by the release
+//! The image reaches a host as a normal Gentoo package (`sys-apps/horcrux-netvm-image`, `horcrux-usbvm-image`, `horcrux-audiovm-image`, from the
+//! binhost, plain `emerge`). The package installs a
+//! directory (default `/usr/share/horcrux/netvm`, `.../usbvm`, `.../audiovm`) with the image files and two more files made where the image was built, by the release
 //! key's process (`build/live-iso/common/sign-artifacts.sh`): `manifest.json` and a detached OpenPGP signature `manifest.json.asc`.
 //! A package manager has no reason to be trusted with what a VM that sees all network traffic boots, so the HOST checks it again, here,
 //! with the key pinned on the host (the same `trust_key` file as the update proxy; it may hold several keys for a key change):
 //!
 //! 1. the signature file exists (`missing signature`), and verifies over the exact manifest bytes with a pinned key (`signature`) — only then
 //!    is the manifest read as JSON;
-//! 2. the manifest is of this kind (`netvm-image`), its file names are plain, and `created` is not older than the newest image this host
+//! 2. the manifest is of this kind (`netvm-image`, `usbvm-image` or `audiovm-image`: a signed USB VM image is never run as the audio VM), its file names are plain, and `created` is not older than the newest image this host
 //!    ever accepted (`older`: a replayed old signed image is a downgrade) nor an image the operator rolled back from;
 //! 3. every listed file exists, has the signed size and SHA-256 (`changed`), and nothing else is taken from the directory.
 //!
@@ -28,8 +30,36 @@ use std::path::{Path, PathBuf};
 pub const MANIFEST: &str = "manifest.json";
 pub const SIGNATURE: &str = "manifest.json.asc";
 pub const KIND: &str = "netvm-image";
-/// the file the net VM boots from; every image must carry it
+/// the file the VM boots from; every image must carry it
 pub const INITRD: &str = "initrd.img";
+/// the image's own kernel (listed in the signed manifest like every other file)
+pub const KERNEL: &str = "vmlinuz";
+
+/// What distinguishes the images of the three VMs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageKind {
+    /// the `kind` of the signed manifest
+    pub kind: &'static str,
+    /// how messages call the VM
+    pub label: &'static str,
+    /// the image must carry its own kernel (the USB VM and audio VM have no other; the net VM's first images had none)
+    pub needs_kernel: bool,
+}
+pub const NETVM: ImageKind = ImageKind {
+    kind: KIND,
+    label: "net VM",
+    needs_kernel: false,
+};
+pub const USBVM: ImageKind = ImageKind {
+    kind: "usbvm-image",
+    label: "USB VM",
+    needs_kernel: true,
+};
+pub const AUDIOVM: ImageKind = ImageKind {
+    kind: "audiovm-image",
+    label: "audio VM",
+    needs_kernel: true,
+};
 const MAX_MANIFEST: u64 = 1 << 20;
 const MAX_FILE: u64 = 1 << 30;
 
@@ -112,8 +142,20 @@ fn read_regular(p: &Path, cap: u64) -> std::io::Result<Vec<u8>> {
     Ok(v)
 }
 
-/// Verify the image in `dir`. `newest`: the highest `created` this host ever accepted; `rolled_back`: an image the operator refused.
+/// Verify a net VM image in `dir` (see `verify_dir_as`).
 pub fn verify_dir(
+    dir: &Path,
+    keys: &[PubKey],
+    newest: u64,
+    rolled_back: Option<u64>,
+    now: u64,
+) -> Result<Verified, ImageError> {
+    verify_dir_as(&NETVM, dir, keys, newest, rolled_back, now)
+}
+
+/// Verify the image of `ik` in `dir`. `newest`: the highest `created` this host ever accepted; `rolled_back`: an image the operator refused.
+pub fn verify_dir_as(
+    ik: &ImageKind,
     dir: &Path,
     keys: &[PubKey],
     newest: u64,
@@ -139,10 +181,10 @@ pub fn verify_dir(
     let m: ImageManifest = serde_json::from_slice(&man_bytes)
         .map_err(|e| ImageError::Manifest(format!("not valid: {e}")))?;
     let bad = |s: String| Err(ImageError::Manifest(s));
-    if m.version != 1 || m.kind != KIND {
+    if m.version != 1 || m.kind != ik.kind {
         return bad(format!(
-            "version {} kind {:?} is not a net VM image",
-            m.version, m.kind
+            "version {} kind {:?} is not the {} image",
+            m.version, m.kind, ik.label
         ));
     }
     if m.created > now + 86400 {
@@ -162,6 +204,12 @@ pub fn verify_dir(
     }
     if !m.files.iter().any(|f| f.name == INITRD) {
         return bad(format!("{INITRD} is not in the manifest"));
+    }
+    if ik.needs_kernel && !m.files.iter().any(|f| f.name == KERNEL) {
+        return bad(format!(
+            "{KERNEL} is not in the manifest (the {} image carries its own kernel)",
+            ik.label
+        ));
     }
     let mut seen = std::collections::BTreeSet::new();
     for f in &m.files {
@@ -229,11 +277,19 @@ pub struct StoreState {
 
 pub struct Store {
     pub root: PathBuf,
+    pub image: ImageKind,
 }
 
 impl Store {
+    /// the net VM's store
     pub fn new(root: impl Into<PathBuf>) -> Store {
-        Store { root: root.into() }
+        Store::of(NETVM, root)
+    }
+    pub fn of(image: ImageKind, root: impl Into<PathBuf>) -> Store {
+        Store {
+            root: root.into(),
+            image,
+        }
     }
     fn state_path(&self) -> PathBuf {
         self.root.join("state.json")
@@ -271,7 +327,7 @@ impl Store {
             .create(&self.root)
             .map_err(|e| ImageError::Store(e.to_string()))?;
         let mut st = self.state();
-        let v = verify_dir(src, keys, st.newest, st.rolled_back, now)?;
+        let v = verify_dir_as(&self.image, src, keys, st.newest, st.rolled_back, now)?;
         if st.active == Some(v.created) {
             return Ok(v);
         }
@@ -315,7 +371,7 @@ impl Store {
             return Err(ImageError::Store(format!("copy: {e}")));
         }
         // the copy is what will boot: verify THAT (the source may change between the check and the copy)
-        let again = verify_dir(&tmp, keys, st.newest, st.rolled_back, now);
+        let again = verify_dir_as(&self.image, &tmp, keys, st.newest, st.rolled_back, now);
         match again {
             Ok(v2) if v2 == v => {}
             other => {
@@ -348,12 +404,12 @@ impl Store {
     /// The active image, verified again now (a changed file after adoption is refused here).
     pub fn active(&self, keys: &[PubKey], now: u64) -> Result<(PathBuf, Verified), ImageError> {
         let st = self.state();
-        let c = st
-            .active
-            .ok_or_else(|| ImageError::Store("no net VM image has been adopted".into()))?;
+        let c = st.active.ok_or_else(|| {
+            ImageError::Store(format!("no {} image has been adopted", self.image.label))
+        })?;
         let dir = self.dir_of(c);
         // the active image may be older than `newest` after a rollback: check it against its own age
-        let v = verify_dir(&dir, keys, 0, None, now)?;
+        let v = verify_dir_as(&self.image, &dir, keys, 0, None, now)?;
         Ok((dir, v))
     }
 
@@ -363,7 +419,7 @@ impl Store {
         let prev = st
             .previous
             .ok_or_else(|| ImageError::Store("there is no previous image to go back to".into()))?;
-        let v = verify_dir(&self.dir_of(prev), keys, 0, None, now)?;
+        let v = verify_dir_as(&self.image, &self.dir_of(prev), keys, 0, None, now)?;
         st.rolled_back = st.active;
         st.previous = None;
         st.active = Some(prev);
@@ -372,6 +428,127 @@ impl Store {
             let _ = fs::remove_dir_all(self.dir_of(r));
         }
         Ok(v)
+    }
+}
+
+/// What the supervisor of any of the three VMs gets from `activate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Active {
+    pub dir: PathBuf,
+    pub verified: Verified,
+    /// the installed package's image was refused (the real reason) and the previous verified image of the store is used instead
+    pub refused: Option<String>,
+}
+
+/// The one start-time check of every VM that boots a packaged image: read the pinned key, adopt the installed package's image when it is newer and valid,
+/// then verify the ACTIVE image of the host's own store again now. A candidate that fails keeps the previous verified image running (and says so in
+/// `refused`); with no verified image at all the error carries the real reason, so the VM stays down and the page and the command line can show it.
+pub fn activate(
+    ik: ImageKind,
+    store_root: &Path,
+    image_dir: &Path,
+    trust_key: &Path,
+    now: u64,
+) -> Result<Active, String> {
+    let key = fs::read(trust_key)
+        .map_err(|e| format!("the pinned release key {}: {e}", trust_key.display()))?;
+    let keys = pgp::parse_keys(&key).map_err(|e| format!("the pinned release key: {e}"))?;
+    let store = Store::of(ik, store_root);
+    let refused = match store.adopt(image_dir, &keys, now) {
+        Ok(_) => None,
+        Err(e) => Some(e.to_string()),
+    };
+    match store.active(&keys, now) {
+        Ok((dir, verified)) => Ok(Active {
+            dir,
+            verified,
+            refused,
+        }),
+        Err(e) => Err(match refused {
+            Some(r) => format!("the packaged {} image was refused: {r}", ik.label),
+            None => format!("no verified {} image: {e}", ik.label),
+        }),
+    }
+}
+
+/// The command-line side, shared by `horcrux netvm image` and `horcrux svcvm image`: each returns the text to print or the real reason.
+pub mod cli {
+    use super::*;
+
+    fn keys_of(trust_key: &Path) -> Result<Vec<PubKey>, String> {
+        let kb = fs::read(trust_key)
+            .map_err(|e| format!("the pinned release key {}: {e}", trust_key.display()))?;
+        pgp::parse_keys(&kb).map_err(|e| e.to_string())
+    }
+    pub fn now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
+    /// `verify DIR --key FILE [--newest N]`: no state touched. `ok <created> <fingerprint>` or the refusal's reason.
+    pub fn verify(ik: &ImageKind, dir: &Path, key: &Path, newest: u64) -> Result<String, String> {
+        let keys = keys_of(key)?;
+        verify_dir_as(ik, dir, &keys, newest, None, now())
+            .map(|v| format!("ok {} {}", v.created, v.fingerprint))
+            .map_err(|e| e.to_string())
+    }
+    pub fn status(
+        ik: ImageKind,
+        store_root: &Path,
+        image_dir: &Path,
+        trust_key: &Path,
+    ) -> Result<String, String> {
+        let keys = keys_of(trust_key)?;
+        let store = Store::of(ik, store_root);
+        let st = store.state();
+        let mut t = format!(
+            "{} image, package directory {}\nactive:   {:?}\nprevious: {:?}\nnewest accepted: {}\n",
+            ik.label,
+            image_dir.display(),
+            st.active,
+            st.previous,
+            st.newest
+        );
+        match store.active(&keys, now()) {
+            Ok((d, v)) => t.push_str(&format!(
+                "verified now: {} (key {}) packages: {}\n",
+                d.display(),
+                v.fingerprint,
+                v.packages.join(" ")
+            )),
+            Err(e) => t.push_str(&format!("active image: NOT usable: {e}\n")),
+        }
+        Ok(t)
+    }
+    pub fn adopt(
+        ik: ImageKind,
+        store_root: &Path,
+        image_dir: &Path,
+        trust_key: &Path,
+    ) -> Result<String, String> {
+        let keys = keys_of(trust_key)?;
+        Store::of(ik, store_root)
+            .adopt(image_dir, &keys, now())
+            .map(|v| {
+                format!(
+                    "image {} is active (signed by {}); it boots at the next {} start",
+                    v.created, v.fingerprint, ik.label
+                )
+            })
+            .map_err(|e| format!("the packaged image was refused: {e}"))
+    }
+    pub fn rollback(ik: ImageKind, store_root: &Path, trust_key: &Path) -> Result<String, String> {
+        let keys = keys_of(trust_key)?;
+        Store::of(ik, store_root)
+            .rollback(&keys, now())
+            .map(|v| {
+                format!(
+                    "rolled back: image {} is active; it boots at the next {} start",
+                    v.created, ik.label
+                )
+            })
+            .map_err(|e| format!("cannot roll back: {e}"))
     }
 }
 
@@ -440,27 +617,32 @@ mod tests {
         }
         /// write an image directory: initrd + one more file, signed manifest
         fn image(&self, dir: &Path, created: u64, initrd: &[u8]) {
+            self.image_of(KIND, dir, created, initrd, true)
+        }
+        fn image_of(&self, kind: &str, dir: &Path, created: u64, initrd: &[u8], kernel: bool) {
             fs::create_dir_all(dir).unwrap();
             fs::write(dir.join(INITRD), initrd).unwrap();
-            fs::write(dir.join("vmlinuz"), b"kernel").unwrap();
+            if kernel {
+                fs::write(dir.join("vmlinuz"), b"kernel").unwrap();
+            }
             let sha = |b: &[u8]| hex::encode(digest::digest(&digest::SHA256, b).as_ref());
             let m = ImageManifest {
                 version: 1,
-                kind: KIND.into(),
+                kind: kind.into(),
                 created,
                 packages: vec!["net-firewall/patronus-0.2.0_p1".into()],
-                files: vec![
-                    FileEntry {
-                        name: INITRD.into(),
-                        size: initrd.len() as u64,
-                        sha256: sha(initrd),
-                    },
-                    FileEntry {
-                        name: "vmlinuz".into(),
-                        size: 6,
-                        sha256: sha(b"kernel"),
-                    },
-                ],
+                files: vec![FileEntry {
+                    name: INITRD.into(),
+                    size: initrd.len() as u64,
+                    sha256: sha(initrd),
+                }]
+                .into_iter()
+                .chain(kernel.then(|| FileEntry {
+                    name: "vmlinuz".into(),
+                    size: 6,
+                    sha256: sha(b"kernel"),
+                }))
+                .collect(),
             };
             let b = serde_json::to_vec(&m).unwrap();
             fs::write(dir.join(MANIFEST), &b).unwrap();
@@ -582,6 +764,87 @@ mod tests {
         let e = st.adopt(pkg.path(), &s.keys(), 20000).unwrap_err();
         assert!(matches!(e, ImageError::Signature(_)), "{e}");
         assert!(st.state().active.is_none());
+    }
+
+    #[test]
+    fn each_vm_accepts_only_its_own_signed_image() {
+        let Some(s) = Signer::new() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        s.image_of(USBVM.kind, dir.path(), 1000, b"usb", true);
+        assert!(verify_dir_as(&USBVM, dir.path(), &s.keys(), 0, None, 2000).is_ok());
+        // a correctly signed USB VM image is not an audio VM image (and not a net VM image)
+        for other in [&AUDIOVM, &NETVM] {
+            let e = verify_dir_as(other, dir.path(), &s.keys(), 0, None, 2000).unwrap_err();
+            assert!(
+                matches!(&e, ImageError::Manifest(m) if m.contains("usbvm-image") && m.contains(other.label)),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_usb_and_audio_images_must_carry_their_own_kernel() {
+        let Some(s) = Signer::new() else { return };
+        let dir = tempfile::tempdir().unwrap();
+        s.image_of(AUDIOVM.kind, dir.path(), 1000, b"snd", false);
+        let e = verify_dir_as(&AUDIOVM, dir.path(), &s.keys(), 0, None, 2000).unwrap_err();
+        assert!(
+            matches!(&e, ImageError::Manifest(m) if m.contains("vmlinuz")),
+            "{e}"
+        );
+        // the net VM's first images had none
+        s.image_of(KIND, dir.path(), 1000, b"net", false);
+        assert!(verify_dir_as(&NETVM, dir.path(), &s.keys(), 0, None, 2000).is_ok());
+    }
+
+    #[test]
+    fn activate_runs_the_good_image_and_names_the_reason_when_there_is_none() {
+        let Some(s) = Signer::new() else { return };
+        let (pkg, store, keys) = (
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+            tempfile::tempdir().unwrap(),
+        );
+        let key = keys.path().join("release.asc");
+        fs::write(&key, s.gpg(&["--armor", "--export"], None).unwrap()).unwrap();
+        // nothing installed: not a verified image, and it says why
+        let e = activate(USBVM, store.path(), pkg.path(), &key, 2000).unwrap_err();
+        assert!(e.contains("USB VM") && e.contains("no manifest"), "{e}");
+        s.image_of(USBVM.kind, pkg.path(), 1000, b"one", true);
+        let a = activate(USBVM, store.path(), pkg.path(), &key, 2000).unwrap();
+        assert_eq!((a.verified.created, a.refused), (1000, None));
+        // a changed file in the package: refused with the real reason, the verified copy in the store keeps being used
+        fs::write(pkg.path().join(INITRD), b"tampered").unwrap();
+        s.image_of(USBVM.kind, pkg.path(), 1100, b"two", true);
+        fs::write(pkg.path().join(INITRD), b"tampered").unwrap();
+        let a = activate(USBVM, store.path(), pkg.path(), &key, 2000).unwrap();
+        assert_eq!(a.verified.created, 1000);
+        assert!(a.refused.unwrap().starts_with("changed: file initrd.img"));
+        // a changed file in the host's own copy is refused too, and then nothing runs
+        let own = store.path().join("1000").join(INITRD);
+        fs::write(&own, b"changed after adoption").unwrap();
+        let e = activate(USBVM, store.path(), pkg.path(), &key, 2000).unwrap_err();
+        assert!(e.contains("changed: file initrd.img"), "{e}");
+        // a fresh host whose first package is tampered: refused, nothing is active
+        let fresh = tempfile::tempdir().unwrap();
+        let e = activate(USBVM, fresh.path(), pkg.path(), &key, 2000).unwrap_err();
+        assert!(
+            e.starts_with("the packaged USB VM image was refused: changed: file initrd.img"),
+            "{e}"
+        );
+        // the wrong key
+        let other = Signer::new().unwrap();
+        fs::write(&key, other.gpg(&["--armor", "--export"], None).unwrap()).unwrap();
+        s.image_of(USBVM.kind, pkg.path(), 1200, b"three", true);
+        let e = activate(
+            USBVM,
+            tempfile::tempdir().unwrap().path(),
+            pkg.path(),
+            &key,
+            2000,
+        )
+        .unwrap_err();
+        assert!(e.contains("signature"), "{e}");
     }
 
     #[test]

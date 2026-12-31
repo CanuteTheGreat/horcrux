@@ -81,15 +81,15 @@ The image the net VM boots is built from Patronus' published packages (`net-fire
 firewall and NAT in the VM (`patronus-cli apply --phase firewall`, one WAN, one LAN per zone); the glue that starts it is
 `tools/netvm/patronus-image/init.sh`, plus a zone guard table of the VM's own (zones never talk to each other).
 
-It reaches a host like everything else: workflow `occlumency-netvm-image.yml` builds it, signs its manifest where it is built with the release
+It reaches a host like everything else: workflow `occlumency-images.yml` (one workflow for the net VM, the USB VM and the audio VM: the same scripts, `tools/image/lib.sh` and `ci/*image*`) builds it, signs its manifest where it is built with the release
 key's process (`build/live-iso/common/sign-artifacts.sh`; the key is a Forgejo secret read only by a main push), publishes the archive
 `horcrux-netvm-image-<ver>.tar` to the `daily` release (repo variable `NETVM_IMAGE_CUT=publish`). The binhost lane cuts the ebuild of
-`sys-apps/horcrux-netvm-image` from the newest published archive (`scripts/cut-netvm-image.sh` in the binhost repo, with this repo's
-`ci/bump-netvm-image.sh`: digests computed from the archive, unsigned archives refused) and builds the package; a host installs it with a plain `emerge`.
+`sys-apps/horcrux-netvm-image` from the newest published archive (`scripts/cut-image-package.sh` in the binhost repo, with this repo's
+`ci/bump-image.sh`: digests computed from the archive, unsigned archives refused) and builds the package; a host installs it with a plain `emerge`.
 No ebuild is pushed to this repo, so nothing needs a bot with write access to main.
 **A fix in a package of the image reaches it by itself:** the image is built from the NEWEST published version of Patronus, nftables, dnsmasq, iproute2, curl and
-busybox, and nothing in this repo changes when Patronus publishes, so the workflow also runs every 6 hours and rebuilds and republishes when
-`ci/netvm-image-stale.py` finds a package in the published image with a newer published version. A host then gets it with its next `emerge --update`; the
+busybox, and nothing in this repo changes when Patronus publishes, so the workflow also runs every 6 hours as a cheap check and rebuilds and republishes when
+`ci/image-stale.py` finds a package in the published image with a newer published version. A host then gets it with its next `emerge --update`; the
 net VM boots the new image at its next start (`horcrux netvm restart`), after the host verified it. The package installs `initrd.img`, `vmlinuz` (the net VM's own kernel, built by the image workflow from `tools/kernel/guest.config`, the configuration that carries what Patronus' ruleset needs), `manifest.json` and `manifest.json.asc` in `/usr/share/horcrux/netvm`. The manifest signs the kernel like the initramfs: a changed kernel is refused with `changed: file vmlinuz: sha256 ...`, and a host needs no kernel of its own for the net VM.
 
 **The host checks it again** (`crates/horcrux-netvm/src/image.rs`), with the key pinned on the host (`update_proxy.trust_key`, which may hold two keys
@@ -100,7 +100,7 @@ again at every start. With `image_source = "package"` in `netvm.toml` that is wh
 adopts a newly installed one, and goes back to the previous one (kept; the image rolled back from is not taken again until a newer one exists).
 
 A refusal says why: `missing signature`, `signature: ...`, `older: ... replay or downgrade`, `changed: file initrd.img: sha256 ... is not the signed ...`.
-`ci/netvm-image-refusals.sh` runs these on the real signed image of every build, and then accepts the good image again.
+`ci/image-refusals.sh` runs these on the real signed image of every build, and then accepts the good image again.
 
 **Key change.** The trust file holds the old and the new public key for a while (the package that carries it is replaced by an update signed with
 the old key), images are signed with the new key, then the old key is removed. Tested in `image.rs` (`a_key_change_is_a_pinned_set`).

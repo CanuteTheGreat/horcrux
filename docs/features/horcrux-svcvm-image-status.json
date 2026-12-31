@@ -1,0 +1,22 @@
+{
+  "commands": {
+    "horcrux svcvm image status": {
+      "args": {
+        "which": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": [
+            "usb",
+            "audio"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "The active and the previous image of this host's own store, verified now"
+    }
+  },
+  "feature": "horcrux svcvm image status",
+  "open": "P2",
+  "web": {}
+}

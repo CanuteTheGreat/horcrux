@@ -1,0 +1,22 @@
+{
+  "commands": {
+    "horcrux svcvm image adopt": {
+      "args": {
+        "which": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": [
+            "usb",
+            "audio"
+          ]
+        }
+      },
+      "leaf": true,
+      "text": "Verify the installed package's image (signature with the pinned key, hashes, age) and make it active when it is newer. Takes effect at the next start of that VM"
+    }
+  },
+  "feature": "horcrux svcvm image adopt",
+  "open": "P2",
+  "web": {}
+}

@@ -56,6 +56,7 @@ cfg() { # cfg USB_HOSTILE_MODE [AUDIO_HOSTILE_MODE]
 enabled = true
 devices = ["$XHCI"]
 mem_mb = 256
+image_source = "files"
 kernel = "/opt/l2/svc.bzImage"
 initrd = "/opt/l2/initrd-usbvm.gz"
 append = "$ua"
@@ -67,6 +68,7 @@ restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
 enabled = true
 devices = ["$HDA"]
 mem_mb = 256
+image_source = "files"
 kernel = "/opt/l2/svc.bzImage"
 initrd = "/opt/l2/initrd-audiovm.gz"
 append = "$aa"

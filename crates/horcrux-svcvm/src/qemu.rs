@@ -23,6 +23,20 @@ impl Kind {
             Kind::Audio => "hx-audiovm",
         }
     }
+    /// the image this VM boots (horcrux_netvm::image: one check for all three VMs)
+    pub fn image(self) -> horcrux_netvm::image::ImageKind {
+        match self {
+            Kind::Usb => horcrux_netvm::image::USBVM,
+            Kind::Audio => horcrux_netvm::image::AUDIOVM,
+        }
+    }
+    /// file in the run directory with what the last image check found
+    pub fn image_note(self) -> &'static str {
+        match self {
+            Kind::Usb => "usbvm-image.json",
+            Kind::Audio => "audiovm-image.json",
+        }
+    }
     pub fn cid(self) -> u32 {
         match self {
             Kind::Usb => USBVM_CID,

@@ -136,6 +136,11 @@ pub fn DevicesPage() -> impl IntoView {
                 let doms2 = o.domains.clone();
                 let usb_state = state_of(&o.usb["status"]);
                 let audio_state = state_of(&o.audio["status"]);
+                // why a helper VM is not doing its job (an image that failed its check, a crash loop): plain words with the real reason, never hidden behind a state name
+                let problems: Vec<String> = [&o.usb["message"], &o.audio["message"]]
+                    .into_iter()
+                    .filter_map(|m| m.as_str().map(str::to_string))
+                    .collect();
                 let known: Vec<Known> = serde_json::from_value(o.usb["known"].clone()).unwrap_or_default();
                 let audio_rows: Vec<AudioRow> = serde_json::from_value(o.audio["domains"].clone()).unwrap_or_default();
                 let devs: Vec<Value> = o.usb["devices"]["devices"].as_array().cloned().unwrap_or_default();
@@ -143,6 +148,7 @@ pub fn DevicesPage() -> impl IntoView {
                     <section class="card" id="devices-state">
                         <h2>"Helper VMs"</h2>
                         <p>"USB VM: "<strong>{usb_state}</strong>", audio VM: "<strong>{audio_state}</strong>"."</p>
+                        {problems.into_iter().map(|m| view! { <div class="alert alert-error" id="devices-vm-problem"><pre style="white-space:pre-wrap;margin:0">{m}</pre></div> }).collect_view()}
                         <p class="help">{o.note.clone()}</p>
                     </section>
                     <section class="card" id="devices-pending">

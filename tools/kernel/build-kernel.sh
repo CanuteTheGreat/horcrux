@@ -9,7 +9,7 @@ OUT=$(mkdir -p "${1:?outdir}" && cd "$1" && pwd)
 VER=${2:-$(awk '$1=="version"{print $2}' "$HERE/kernel.pin")}
 SHA=$(awk -v v="$VER" '$1=="sha256"&&$2==v{print $3}' "$HERE/kernel.pin")
 [ -n "$SHA" ] || { echo "no pinned sha256 for $VER in kernel.pin" >&2; exit 2; }
-PROFILE=${PROFILE:-host}   # host: base + hardened fragment (+ netless); guest: the tiny test-guest kernel (no fragment, no line count); svc: guest + USB host stack + ALSA/HDA (USB VM, audio VM)
+PROFILE=${PROFILE:-host}   # host: base + hardened fragment (+ netless); guest: the tiny test-guest kernel (no fragment, no line count); svc: guest + USB host stack + ALSA/HDA (the nested lab's own, until the lab uses the packages); usbvm / audiovm: the kernels of the USB VM and the audio VM (svcvm-base.config + the role's file: no network device)
 FRAG=$REPO/gentoo/sys-kernel/horcrux-occlumency-kconfig/files/occlumency.config
 NETLESS=$HERE/netless.config
 J=${JOBS:-$(nproc)}
@@ -26,8 +26,10 @@ make -s allnoconfig
 if [ "$PROFILE" = guest ]; then
   cp "$HERE/guest.config" "$W/merged.config"
 elif [ "$PROFILE" = svc ]; then
-  # the USB VM / audio VM guests of tools/svcvm: the tiny test guest plus a USB host stack and ALSA/HDA
   cat "$HERE/guest.config" "$HERE/svc.config" > "$W/merged.config"
+elif [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; then
+  # the product kernels of the USB VM and the audio VM (packages sys-apps/horcrux-usbvm-image, horcrux-audiovm-image): what each needs and nothing else
+  cat "$HERE/svcvm-base.config" "$HERE/$PROFILE.config" > "$W/merged.config"
 else
   cat "$HERE/base.config" "$FRAG" > "$W/merged.config"
   [ "${NETLESS_OVERLAY:-1}" = 1 ] && cat "$NETLESS" >> "$W/merged.config"
@@ -35,9 +37,10 @@ fi
 scripts/kconfig/merge_config.sh -m -O . .config "$W/merged.config" >/dev/null
 # the kernel build key must not be generated per build into a shared tree: a throwaway key signs modules (lockdown refuses unsigned ones)
 make -s olddefconfig
-if [ "$PROFILE" = guest ] || [ "$PROFILE" = svc ]; then
-  FR_G="$HERE/guest.config"; [ "$PROFILE" = svc ] && FR_G="$FR_G $HERE/svc.config"
+if [ "$PROFILE" = guest ] || [ "$PROFILE" = svc ] || [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; then
+  FR_G="$HERE/guest.config"; [ "$PROFILE" = svc ] && FR_G="$FR_G $HERE/svc.config"; { [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; } && FR_G="$HERE/svcvm-base.config $HERE/$PROFILE.config"
   python3 "$HERE/check-fragment.py" .config $FR_G | tee "$OUT/fragment-check.txt" || { cp .config "$OUT/config.failed"; exit 3; }
+  [ -z "${CONFIG_ONLY:-}" ] || { cp .config "$OUT/config"; echo "$PROFILE config checked (CONFIG_ONLY: not compiled)"; exit 0; }
   make -s -j"$J" bzImage 2>&1 | tail -n 40
   cp arch/x86/boot/bzImage "$OUT/bzImage"; cp .config "$OUT/config"
   echo "$PROFILE kernel $VER built"; exit 0

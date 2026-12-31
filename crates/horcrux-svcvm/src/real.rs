@@ -10,7 +10,7 @@ use crate::proto;
 use crate::qemu::{args, Kind, Paths};
 use crate::store::{PendingKind, Store};
 use crate::usb::{self, Action, Runtime};
-use horcrux_netvm::config::Netvm;
+use horcrux_netvm::config::{ImageSource, Netvm};
 use horcrux_netvm::status::{self, Status};
 use horcrux_netvm::supervisor::{Backend, Cmd, Loop};
 use horcrux_netvm::vsock::{
@@ -62,16 +62,19 @@ pub struct Real {
     pub kind: Kind,
     pub vm: Vm,
     pub paths: Paths,
+    /// the pinned release key(s) a packaged image is verified with (svcvm.toml `trust_key`)
+    pub trust_key: std::path::PathBuf,
     isolated: Option<bool>,
     logged_state: String,
 }
 
 impl Real {
-    pub fn new(kind: Kind, vm: Vm, paths: Paths) -> Real {
+    pub fn new(kind: Kind, vm: Vm, paths: Paths, trust_key: std::path::PathBuf) -> Real {
         Real {
             kind,
             vm,
             paths,
+            trust_key,
             isolated: None,
             logged_state: String::new(),
         }
@@ -94,6 +97,22 @@ impl Real {
             .map(|c| String::from_utf8_lossy(&c).contains(self.kind.process()))
             .unwrap_or(false)
     }
+    /// What the owner is told about the image: `<run>/<vm>-image.json`, read by `status`, the API and the page.
+    fn publish_image(&self, ok: Option<&horcrux_netvm::image::Active>, failed: Option<&str>) {
+        let j = match (ok, failed) {
+            (Some(a), _) => serde_json::json!({
+                "checked_at": now(), "verified": true, "created": a.verified.created, "fingerprint": a.verified.fingerprint,
+                "packages": a.verified.packages, "refused": a.refused,
+            }),
+            (None, why) => {
+                serde_json::json!({"checked_at": now(), "verified": false, "refused": why})
+            }
+        };
+        if let Ok(b) = serde_json::to_vec(&j) {
+            let _ = std::fs::create_dir_all(&self.paths.run);
+            let _ = status::write_atomic(&self.paths.run.join(self.kind.image_note()), &b);
+        }
+    }
     fn up_marker(&self) -> std::path::PathBuf {
         self.paths.run.join(format!("{}.up", self.kind.name()))
     }
@@ -115,7 +134,42 @@ impl Backend for Real {
     }
     fn start(&mut self) -> Result<u32, String> {
         use horcrux_vm::vm::{isolation, scope};
-        let vm = self.vm.clone();
+        let mut vm = self.vm.clone();
+        if vm.image_source == ImageSource::Package {
+            // the package's image is only a candidate: the HOST verifies it (signature with the pinned key, hashes, age) at every start and boots ITS OWN
+            // copy. A refusal leaves the VM down, which keeps the USB controller / the sound chip with a VM that is not running: USB locked, sound off.
+            let ik = self.kind.image();
+            match horcrux_netvm::image::activate(
+                ik,
+                &vm.image_store,
+                &vm.image_dir,
+                &self.trust_key,
+                now(),
+            ) {
+                Ok(a) => {
+                    if let Some(r) = &a.refused {
+                        eprintln!("horcrux-svcvmd: {} packaged image refused: {r} (the previous verified image {} keeps running)", self.kind.name(), a.verified.created);
+                    }
+                    eprintln!(
+                        "horcrux-svcvmd: {} image {} verified ({})",
+                        self.kind.name(),
+                        a.verified.created,
+                        a.verified.fingerprint
+                    );
+                    self.publish_image(Some(&a), None);
+                    vm.kernel = a.dir.join(horcrux_netvm::image::KERNEL);
+                    vm.initrd = a.dir.join(horcrux_netvm::image::INITRD);
+                }
+                Err(e) => {
+                    eprintln!("horcrux-svcvmd: {} not started: {e}", self.kind.name());
+                    self.publish_image(None, Some(&e));
+                    return Err(format!("image check failed: {e}"));
+                }
+            }
+        }
+        if vm.image_source == ImageSource::Files {
+            let _ = std::fs::remove_file(self.paths.run.join(self.kind.image_note()));
+        }
         for f in [&vm.kernel, &vm.initrd] {
             if !f.is_file() {
                 return Err(format!(
@@ -651,7 +705,12 @@ pub fn run(cfg_path: &str) -> Result<(), String> {
     let mut loops: Vec<Loop<Real>> = Vec::new();
     if cfg.usb.enabled {
         loops.push(Loop::new(
-            Real::new(Kind::Usb, cfg.usb.clone(), Paths::system()),
+            Real::new(
+                Kind::Usb,
+                cfg.usb.clone(),
+                Paths::system(),
+                cfg.trust_key.clone(),
+            ),
             loop_cfg(&cfg.usb),
         ));
         let (u2, s2) = (
@@ -665,7 +724,12 @@ pub fn run(cfg_path: &str) -> Result<(), String> {
     }
     if cfg.audio.enabled {
         loops.push(Loop::new(
-            Real::new(Kind::Audio, cfg.audio.clone(), Paths::system()),
+            Real::new(
+                Kind::Audio,
+                cfg.audio.clone(),
+                Paths::system(),
+                cfg.trust_key.clone(),
+            ),
             loop_cfg(&cfg.audio),
         ));
         let s2 = store.clone();

@@ -45,34 +45,38 @@ impl Real {
     /// Adopt the packaged image when it is newer and valid, then return the kernel and initrd of the ACTIVE verified image (verified again now).
     /// A packaged image that fails verification is logged with the real reason and the active one keeps being used.
     fn package_image(&self) -> Result<(PathBuf, PathBuf), String> {
-        let key = std::fs::read(&self.cfg.update_proxy.trust_key).map_err(|e| {
-            format!(
-                "trust key {}: {e}",
-                self.cfg.update_proxy.trust_key.display()
-            )
-        })?;
-        let keys = crate::pgp::parse_keys(&key).map_err(|e| e.to_string())?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let store = crate::image::Store::new(&self.cfg.netvm.image_store);
-        match store.adopt(&self.cfg.netvm.image_dir, &keys, now) {
-            Ok(v) => eprintln!(
-                "horcrux-netvm: image {} verified ({})",
-                v.created, v.fingerprint
-            ),
-            Err(e) => eprintln!("horcrux-netvm: packaged image refused: {e}"),
+        let a = crate::image::activate(
+            crate::image::NETVM,
+            &self.cfg.netvm.image_store,
+            &self.cfg.netvm.image_dir,
+            &self.cfg.update_proxy.trust_key,
+            now,
+        )?;
+        if let Some(r) = &a.refused {
+            eprintln!(
+                "horcrux-netvm: packaged image refused: {r} (the previous verified image {} keeps running)",
+                a.verified.created
+            );
         }
-        let (dir, v) = store
-            .active(&keys, now)
-            .map_err(|e| format!("no verified net VM image: {e}"))?;
-        let kernel = if v.files.iter().any(|f| f.name == "vmlinuz") {
-            dir.join("vmlinuz")
+        eprintln!(
+            "horcrux-netvm: image {} verified ({})",
+            a.verified.created, a.verified.fingerprint
+        );
+        let kernel = if a
+            .verified
+            .files
+            .iter()
+            .any(|f| f.name == crate::image::KERNEL)
+        {
+            a.dir.join(crate::image::KERNEL)
         } else {
             self.cfg.netvm.kernel.clone()
         };
-        Ok((kernel, dir.join(crate::image::INITRD)))
+        Ok((kernel, a.dir.join(crate::image::INITRD)))
     }
 }
 
