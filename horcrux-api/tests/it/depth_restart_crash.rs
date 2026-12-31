@@ -95,7 +95,9 @@ fn leftovers(dir: &Path) -> Vec<String> {
         .map(|rd| {
             rd.filter_map(|e| e.ok())
                 .map(|e| e.file_name().to_string_lossy().to_string())
-                .filter(|n| n.starts_with(".tmp-") || n.ends_with(".partial"))
+                .filter(|n| {
+                    n.starts_with(".tmp-") || n.starts_with(".stage-") || n.ends_with(".partial")
+                })
                 .collect()
         })
         .unwrap_or_default()
