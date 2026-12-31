@@ -875,6 +875,24 @@ pub struct AdoptRecord {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stream_records_ignore_import_metadata_and_count_data() {
+        use horcrux_helper::ops::zfs::stream_data_records;
+        // `zstream dump` summary of a stream across a pool import only
+        let import_only = "BEGIN record\n\tTotal DRR_BEGIN records = 1 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n\tTotal DRR_FREEOBJECTS records = 0 (0 bytes)\n\tTotal DRR_WRITE records = 0 (0 bytes)\n\tTotal DRR_WRITE_BYREF records = 0 (0 bytes)\n\tTotal DRR_WRITE_EMBEDDED records = 0 (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_END records = 1 (0 bytes)\n\tTotal DRR_SPILL records = 0 (0 bytes)\n";
+        assert_eq!(stream_data_records(import_only), Some(0));
+        // one 512-byte file append
+        let data = "\tTotal DRR_OBJECT records = 2 (176 bytes)\n\tTotal DRR_FREEOBJECTS records = 1 (0 bytes)\n\tTotal DRR_WRITE records = 1 (512 bytes)\n\tTotal DRR_FREE records = 3 (0 bytes)\n";
+        assert_eq!(stream_data_records(data), Some(7));
+        assert_eq!(stream_data_records("BEGIN record\n"), None);
+        assert_eq!(
+            stream_data_records(
+                "\tTotal DRR_WRITE records = x (0 bytes)\n\tTotal DRR_FREE records = 0 (0 bytes)\n\tTotal DRR_OBJECT records = 0 (0 bytes)\n"
+            ),
+            None
+        );
+    }
+
     use super::*;
 
     fn src() -> AdoptSource {
