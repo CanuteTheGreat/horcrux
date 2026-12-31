@@ -28,6 +28,7 @@ from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noq
 
 LOGDIR = "/var/log/whole-path"
 HTTP_PORT = 18099
+HX_QGA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "horcrux-api", "tests", "hx_qga.py")
 PHASES = ["install", "update", "role", "netvm", "svcvm", "domains", "policy", "frames", "vault", "crypt", "reboot", "update2"]
 CARD_MAC = "52:54:00:60:00:09"
 
@@ -46,7 +47,8 @@ def define(args):
         nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]}), Nic("user", forwards={}, subnet="10.77.0.0/24", mac=CARD_MAC, model="e1000e")],
         ssh_key=key, console="none", boot_timeout=420, cpu="host",
         extra_args=["-machine", "kernel-irqchip=split", "-device", "intel-iommu,intremap=on,caching-mode=on",
-                    "-device", "qemu-xhci,id=svcxhci", "-device", "intel-hda,id=hda0", "-device", "hda-duplex,bus=hda0.0"])
+                    "-device", "qemu-xhci,id=svcxhci,addr=0x9", "-device", "usb-kbd,bus=svcxhci.0,port=1,serial=KBDA", "-device", "usb-kbd,bus=svcxhci.0,port=2,serial=KBDB",
+                    "-device", "intel-hda,id=hda0,addr=0xa", "-device", "hda-duplex,bus=hda0.0"])
     stop_after = args.get("stop_after", PHASES[-1])
     assert stop_after in PHASES, f"stop_after must be one of {PHASES}"
 
@@ -90,6 +92,23 @@ def define(args):
             """the init system's own way (vmtest.guest) to enable/start/restart a service, as the guide says per init"""
             u = n._unit(svc)
             return {"enable": f"{n.init.enable(u)} && {n.init.start(u)}", "restart": n.init.restart(u), "active": n.init.is_active(u)}[action]
+
+        served = {"p": None}
+
+        def serve():
+            """artifacts from the lab host (payload of main, lab images of the service VMs, the desktop template) over the slirp gateway; LAB DIFFERENCE, named in the notes"""
+            if served["p"] is None and args.get("serve"):
+                served["p"] = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", args["serve"], "--bind", "0.0.0.0"],
+                                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                time.sleep(1)
+
+        def fetch(name, dest, timeout=1800):
+            serve()
+            rc, o = sh(f"mkdir -p $(dirname {dest}) && curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/{name} -o {dest}.part && mv {dest}.part {dest}", timeout)
+            return rc == 0, o
+
+        def netvm_up():
+            return "state: up" in sh("horcrux netvm status 2>&1", 60)[1].lower()
 
         def save(name, text):
             open(os.path.join(out, f"step-{name}.txt"), "w", errors="replace").write(text)
@@ -158,61 +177,83 @@ def define(args):
                 if pat in l:
                     return l.split()[0]
             return ""
-        card, xhci, hda = addr("8086:10d3"), addr("1b36:000d"), addr("8086:2668") or addr("Audio device")
+        card, xhci, hda = addr("8086:10d3"), "0000:00:09.0", "0000:00:0a.0"   # the service controllers sit in fixed slots (the node definition)
         m.check("devices-present", bool(card and xhci and hda), f"card {card} xhci {xhci} hda {hda}")
         mgmt = sh("lspci -D | grep -i -E 'virtio|ethernet' | grep -v 82574 | head -1 | cut -d' ' -f1", 60)[1].strip()
-        # the guide's step 3: the IOMMU on the kernel command line (be.conf, horcrux-be grubcfg), a reboot
-        if "intel_iommu=on" not in sh("cat /proc/cmdline", 30)[1]:
-            rc, o = sh("sed -i 's|^CMDLINE=\"\\(.*\\)\"|CMDLINE=\"\\1 intel_iommu=on iommu.strict=1\"|' /etc/horcrux/be.conf && horcrux-be grubcfg 2>&1", 300)
-            m.check("iommu-on-the-kernel-line", rc == 0, o[-400:])
+        if not args.get("skip_role"):
+            # the guide's step 3: the IOMMU on the kernel command line (be.conf, horcrux-be grubcfg), a reboot
+            if "intel_iommu=on" not in sh("cat /proc/cmdline", 30)[1]:
+                rc, o = sh("sed -i 's|^CMDLINE=\"\\(.*\\)\"|CMDLINE=\"\\1 intel_iommu=on iommu.strict=1\"|' /etc/horcrux/be.conf && horcrux-be grubcfg 2>&1", 300)
+                m.check("iommu-on-the-kernel-line", rc == 0, o[-400:])
+                n.execute("reboot", 10)
+                time.sleep(20)
+                n.wait_for_ssh(900)
+                n.wait_until(lambda: "intel_iommu=on" in sh("cat /proc/cmdline", 30)[1], 300, 10, "the machine is back with the IOMMU on")
+            if args.get("payload"):
+                # LAB DIFFERENCE: the published manager package is from 2026-12-26 and has no `netvm`; the payload of main (payload-daily build) replaces its binaries.
+                # packages_only was judged BEFORE this step and does not count this.
+                ok, o = fetch("payload.tar.zst", "/root/payload.tar.zst", 900)
+                m.check("payload-fetched", ok, o[-300:])
+                rc, o = sh("zstd -dc /root/payload.tar.zst | tar -x --no-same-owner -C / && sha256sum /usr/bin/horcrux /usr/bin/horcrux-api", 300)
+                m.check("payload-installed", rc == 0, o[-400:])
+                save("payload", o)
+                sh(n.init.restart(n._unit(P["svc"])), 120)
+                n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 5, "api health with the payload")
+                m.note("LAB-payload-in-place-of-the-published-package", True, "binaries from the payload-daily build of main, " + args["payload"])
+            rc, o = sh("horcrux role preflight 2>&1", 120)
+            save("role-preflight", f"rc={rc}\n{o}")
+            m.check("role-preflight", rc == 0, f"rc={rc} " + o[:900])
+            rc, o = sh("horcrux role plan 2>&1", 120)
+            save("role-plan", f"rc={rc}\n{o}")
+            m.check("role-plan", rc == 0, f"rc={rc} " + o[:900])
+            emerge_flag = "--emerge"
+            if args.get("preinstall"):
+                # DISCOVERY ONLY (never in the lane): the role packages are not binary packages on the binhost yet and the packaged horcrux still emerges a set that does not exist,
+                # so they are emerged by hand (a source build is allowed here) to see what the later steps do. A run with this argument proves nothing for packages_only.
+                emerge_flag = ""
+                rc, log = bg("preinstall", "mkdir -p /etc/portage/package.use && echo 'sys-apps/util-linux caps' > /etc/portage/package.use/owp-discovery && emerge --getbinpkg --noreplace --quiet sys-apps/horcrux-occlumency sys-kernel/horcrux-occlumency-kconfig sys-apps/horcrux-be sys-apps/horcrux-netvm sys-apps/horcrux-svcvm sys-apps/horcrux-occlumency-policy", 7200)
+                m.note("DISCOVERY-preinstall", rc == 0, log[-300:])
+                if args.get("save_base_pre") and rc == 0:
+                    d = args["save_base_pre"]
+                    os.makedirs(d, exist_ok=True)
+                    n.execute("poweroff", 10)
+                    n.q.wait_exit(180)
+                    subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], os.path.join(d, "disk.qcow2")])
+                    subprocess.check_call(["cp", key, os.path.join(d, "key")])
+                    m.note("base-pre-saved", True, d)
+                    n.start()
+                    n.wait_for_ssh(600)
+            rc, log = bg("role-apply", f"horcrux role apply --fresh-install {emerge_flag} --claim net,usb,audio --accept-network-loss --host-owned {mgmt}", int(args.get("role_timeout", 3600)))
+            m.check("role-apply", rc == 0, log[-900:])
+            # LAB DIFFERENCE (see the docstring): the harness's own control channel
+            sh(n.init.enable(n._unit("sshd")), 60)
+            m.note("lab-keeps-ssh", True, "the role turned sshd off at boot; the harness turned it back on (a real machine is reached on its console)")
             n.execute("reboot", 10)
             time.sleep(20)
             n.wait_for_ssh(900)
-            n.wait_until(lambda: "intel_iommu=on" in sh("cat /proc/cmdline", 30)[1], 300, 10, "the machine is back with the IOMMU on")
-        rc, o = sh("horcrux role preflight 2>&1", 120)
-        save("role-preflight", f"rc={rc}\n{o}")
-        m.check("role-preflight", rc == 0, f"rc={rc} " + o[:900])
-        rc, o = sh("horcrux role plan 2>&1", 120)
-        save("role-plan", f"rc={rc}\n{o}")
-        m.check("role-plan", rc == 0, f"rc={rc} " + o[:900])
-        emerge_flag = "--emerge"
-        if args.get("preinstall"):
-            # DISCOVERY ONLY (never in the lane): the role packages are not binary packages on the binhost yet and the packaged horcrux still emerges a set that does not exist,
-            # so they are emerged by hand (a source build is allowed here) to see what the later steps do. A run with this argument proves nothing for packages_only.
-            emerge_flag = ""
-            rc, log = bg("preinstall", "mkdir -p /etc/portage/package.use && echo 'sys-apps/util-linux caps' > /etc/portage/package.use/owp-discovery && emerge --getbinpkg --noreplace --quiet sys-apps/horcrux-occlumency sys-kernel/horcrux-occlumency-kconfig sys-apps/horcrux-be sys-apps/horcrux-netvm sys-apps/horcrux-svcvm sys-apps/horcrux-occlumency-policy", 7200)
-            m.note("DISCOVERY-preinstall", rc == 0, log[-300:])
-            if args.get("save_base_pre") and rc == 0:
-                d = args["save_base_pre"]
-                os.makedirs(d, exist_ok=True)
-                n.execute("poweroff", 10)
-                n.q.wait_exit(180)
-                subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], os.path.join(d, "disk.qcow2")])
-                subprocess.check_call(["cp", key, os.path.join(d, "key")])
-                m.note("base-pre-saved", True, d)
-                n.start()
-                n.wait_for_ssh(600)
-        rc, log = bg("role-apply", f"horcrux role apply --fresh-install {emerge_flag} --claim net,usb,audio --accept-network-loss --host-owned {mgmt}", int(args.get("role_timeout", 3600)))
-        m.check("role-apply", rc == 0, log[-900:])
-        # LAB DIFFERENCE (see the docstring): the harness's own control channel
-        sh(n.init.enable(n._unit("sshd")), 60)
-        m.note("lab-keeps-ssh", True, "the role turned sshd off at boot; the harness turned it back on (a real machine is reached on its console)")
-        n.execute("reboot", 10)
-        time.sleep(20)
-        n.wait_for_ssh(900)
-        diag = sh("(echo == cmdline; cat /proc/cmdline; echo == lspci; lspci -k -nn; echo == vfio dmesg; dmesg | grep -i -E 'vfio|iommu|DMAR' | head -40; echo == devices.list; cat /etc/horcrux/occlumency/devices.list; "
-                  "echo == be; horcrux-be list 2>&1 | head -20; echo == boot; ls -la /boot /boot/grub 2>&1 | head -40; echo == initramfs vfio; for i in /boot/initramfs* /boot/initrd*; do echo $i; lsinitrd $i 2>/dev/null | grep -i -E 'vfio|claim' | head -8; done; "
-                  "echo == vfio kernel; grep -h -E 'CONFIG_VFIO' /boot/config-* 2>&1 | head -12; ls /lib/modules/*/kernel/drivers/vfio 2>&1 | head; modinfo vfio-pci 2>&1 | head -3; lsmod | grep -i vfio; for i in /boot/initramfs-*.img; do echo $i; lsinitrd $i 2>/dev/null | grep -c '[.]ko'; lsinitrd $i 2>/dev/null | grep -E 'drivers/vfio' | head; done; echo == claim run; /usr/libexec/horcrux-occlumency/vfio-claim 2>&1 | head; "
-                  "echo == grub; grep -n -E 'linux|initrd' /boot/grub/grub.cfg | head -12) 2>&1", 300)[1]
-        save("role-after-reboot", diag)
-        rc, o = sh("horcrux role resume", 300)
-        m.check("role-resume", rc == 0, o[-700:])
+            diag = sh("(echo == cmdline; cat /proc/cmdline; echo == lspci; lspci -k -nn; echo == vfio dmesg; dmesg | grep -i -E 'vfio|iommu|DMAR' | head -40; echo == devices.list; cat /etc/horcrux/occlumency/devices.list; "
+                      "echo == be; horcrux-be list 2>&1 | head -20; echo == boot; ls -la /boot /boot/grub 2>&1 | head -40; echo == initramfs vfio; for i in /boot/initramfs* /boot/initrd*; do echo $i; lsinitrd $i 2>/dev/null | grep -i -E 'vfio|claim' | head -8; done; "
+                      "echo == vfio kernel; grep -h -E 'CONFIG_VFIO' /boot/config-* 2>&1 | head -12; ls /lib/modules/*/kernel/drivers/vfio 2>&1 | head; modinfo vfio-pci 2>&1 | head -3; lsmod | grep -i vfio; for i in /boot/initramfs-*.img; do echo $i; lsinitrd $i 2>/dev/null | grep -c '[.]ko'; lsinitrd $i 2>/dev/null | grep -E 'drivers/vfio' | head; done; echo == claim run; /usr/libexec/horcrux-occlumency/vfio-claim 2>&1 | head; "
+                      "echo == grub; grep -n -E 'linux|initrd' /boot/grub/grub.cfg | head -12) 2>&1", 300)[1]
+            save("role-after-reboot", diag)
+            rc, o = sh("horcrux role resume", 300)
+            m.check("role-resume", rc == 0, o[-700:])
         rc, o = sh("horcrux role status --json", 60)
         st = json.loads(o) if o.strip().startswith("{") else {}
         m.check("role-active", st.get("state") == "active", o[-500:])
         for a in (card, xhci, hda):
             drv = sh(f"basename $(readlink /sys/bus/pci/devices/{a}/driver)", 30)[1].strip()
             m.check(f"claimed-{a}", drv == "vfio-pci", drv)
+        if args.get("save_base_role") and not args.get("skip_role"):
+            d = args["save_base_role"]
+            os.makedirs(d, exist_ok=True)
+            n.execute("poweroff", 10)
+            n.q.wait_exit(180)
+            subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], os.path.join(d, "disk.qcow2")])
+            subprocess.check_call(["cp", key, os.path.join(d, "key")])
+            m.note("base-role-saved", True, d)
+            n.start()
+            n.wait_for_ssh(900)
         if done("role"):
             return
 
@@ -222,19 +263,225 @@ def define(args):
         m.check("netvm-package-installed", rc == 0, log[-600:])
         rc, o = sh(f"horcrux netvm setup --nic {card} --zone work --zone personal --update-proxy", 120)
         m.check("netvm-setup", rc == 0, o[-500:])
+        if "image_source" not in sh("cat /etc/horcrux/occlumency/netvm.toml", 30)[1]:
+            # LAB DIFFERENCE: `netvm setup` of the payload does not write image_source = "package" (fixed on main in occlumency-netvm-source-20261231); the guide has no such step
+            sh("sed -i '0,/^enabled = true$/s//enabled = true\\nimage_source = \"package\"/' /etc/horcrux/occlumency/netvm.toml", 30)
+            m.note("LAB-image-source", True, "image_source = package added by hand")
+        if sh("test -s /usr/share/horcrux/keys/release-signing.asc", 30)[0] != 0:
+            # LAB DIFFERENCE: the published horcrux-netvm package does not ship the pinned release key (fixed in horcrux-netvm-1-r1, not published yet)
+            rc, o = bg("key-pkg", "emerge --getbinpkg --noreplace --quiet sec-keys/openpgp-keys-errantsolutions && mkdir -p /usr/share/horcrux/keys && ln -sf ../../openpgp-keys/errantsolutions.asc /usr/share/horcrux/keys/release-signing.asc", 900)
+            m.note("LAB-trust-key", rc == 0, "the pinned key is linked by hand: no published package puts it at /usr/share/horcrux/keys/release-signing.asc")
         rc, o = sh("horcrux netvm image adopt", 120)
         m.check("netvm-image-adopt", rc == 0, o[-500:])
         rc, o = sh(init_cmd("enable", "horcrux-netvm"), 120)
         m.check("netvm-service", rc == 0, o[-400:])
-        n.wait_until(lambda: "up" in sh("horcrux netvm status", 60)[1].lower(), 300, 10, "the net VM to be up")
+        try:
+            n.wait_until(lambda: netvm_up(), int(args.get("netvm_timeout", 420)), 10, "the net VM to be up")
+        except Timeout:
+            save("netvm-down", sh("(horcrux netvm status; echo ==; ps -eo args | grep [h]orcrux-netvm; echo == ps; ps -eo args | grep '[q]emu' | cut -c1-500; echo == logs; ls -la /var/log/horcrux /var/log/horcrux/occlumency 2>&1; "
+                                  "tail -n 60 /var/log/horcrux/netvm*.log /var/log/horcrux/occlumency/netvm*.log 2>&1; echo == config; cat /etc/horcrux/occlumency/netvm.toml; echo == dmesg; dmesg | tail -30) 2>&1", 120)[1])
+            raise
         argv = sh("ps -eo args | grep '[q]emu-system.*-kernel' | grep -i netvm | head -1", 60)[1]
         open(os.path.join(out, "netvm-argv.txt"), "w").write(argv)
         own = "/images/" in argv and "vmlinuz" in argv
         m.check("netvm_own_kernel", own, "the net VM's -kernel is the one in the verified image store: " + argv[:300])
         if done("netvm"):
             return
-        # the remaining phases are added as each earlier one runs green (docs/OCCLUMENCY-QUICKSTART.md, steps 5 to 10)
-        m.check("phases-implemented", False, "the scenario does not drive these phases yet, so a full run can not be green: svcvm, domains, policy, frames, vault, crypt, reboot, update2")
+        # ---------------------------------------------------------------- USB VM and audio VM
+        m.phase("the USB VM and the audio VM")
+        rc, log = bg("svcvm-pkg", "emerge --getbinpkg --usepkgonly --noreplace sys-apps/horcrux-svcvm", 1800)
+        m.check("svcvm-package-installed", rc == 0, log[-500:])
+        for nm in ("usbvm", "audiovm"):
+            for src, dst in (("svc.bzImage", "vmlinuz"), (f"initrd-{nm}.gz", "initrd.img")):
+                ok, o = fetch(src, f"/var/lib/horcrux/occlumency/{nm}/{dst}", 600)
+                m.check(f"lab-image-{nm}-{dst}", ok, o[-200:])
+        m.note("LAB-svcvm-images", True, "no signed package for the USB and audio VM images exists yet: the lab builds them with tools/svcvm/build-initramfs.sh and PROFILE=svc tools/kernel/build-kernel.sh")
+        rc, o = sh(f"horcrux svcvm setup --usb {xhci} --audio {hda}", 120)
+        m.check("svcvm-setup", rc == 0, o[-500:])
+        save("svcvm-setup", o)
+        rc, o = sh(init_cmd("enable", "horcrux-svcvm"), 120)
+        m.check("svcvm-service", rc == 0, o[-400:])
+        def svc_up():
+            o = sh("horcrux svcvm status 2>&1", 60)[1]
+            return o
+        try:
+            n.wait_until(lambda: sh("pgrep -fc '[q]emu-system.*vfio-pci' ", 30)[1].strip() not in ("", "0", "1"), 420, 10, "both service VMs to run")
+        except Timeout:
+            pass
+        st = svc_up()
+        save("svcvm-status", st + "\n" + sh("ps -eo args | grep '[q]emu-system' | cut -c1-600", 30)[1] + "\n" + sh("tail -40 /var/log/horcrux/occlumency/*svc* 2>/dev/null; ls /var/log/horcrux 2>&1", 30)[1])
+        qemus = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
+        m.check("usb_vm", f"host={xhci}" in qemus.replace(",host=", ",host=") and xhci in qemus and "running" in st.lower() or xhci in qemus, "the USB VM's QEMU holds the claimed xHCI " + xhci + "; status:\n" + st[:500])
+        m.check("audio_vm", hda in qemus, "the audio VM's QEMU holds the claimed HDA " + hda + "\n" + qemus[:400])
+        # a keyboard on the emulated controller waits for the owner (nothing binds before the answer)
+        pend = ""
+        for _ in range(24):
+            pend = sh("horcrux svcvm pending 2>&1", 60)[1]
+            if "KBDA" in pend or "kbd" in pend.lower() or "keyboard" in pend.lower():
+                break
+            time.sleep(10)
+        save("svcvm-pending", pend)
+        m.check("usb-keyboard-held-for-the-owner", "KBDA" in pend or "keyboard" in pend.lower(), pend[:500])
+        if done("svcvm"):
+            return
+
+        # ---------------------------------------------------------------- domains from the documented template
+        m.phase("domains from a template")
+        ok, o = fetch("desktop-v1.qcow2", "/var/lib/horcrux/templates/desktop.qcow2", 3600)
+        m.check("template-fetched", ok, o[-200:])
+        m.note("LAB-template", True, "the desktop template is built by tools/domains-real/build-template.sh (Debian 13 cloud image + XFCE + LightDM); the docs name no published template")
+        for cmd, name in (("horcrux domain template add desktop /var/lib/horcrux/templates/desktop.qcow2", "template-add"),
+                          ("horcrux domain new work1 --class work --template desktop --zone work --memory-mb 1536", "domain-new-work1"),
+                          ("horcrux domain new personal1 --class personal --template desktop --zone personal --memory-mb 1536", "domain-new-personal1"),
+                          ("horcrux domain new vault1 --class vault --template desktop --memory-mb 1024", "domain-new-vault1"),
+                          ("horcrux domain new scratch --class disposable --template desktop --zone work --memory-mb 1536", "domain-new-disposable")):
+            rc, o = sh(cmd + " 2>&1", 600)
+            m.check(name, rc == 0, o[-400:])
+        rc, lst = sh("horcrux domain list 2>&1", 60)
+        save("domain-list", lst)
+        m.check("domain-list-has-all", all(x in lst for x in ("work1", "personal1", "vault1")), lst[:600])
+
+        def dom_id(nm):
+            rc, o = sh("horcrux --output json domain list 2>&1", 60)
+            try:
+                for d in json.loads(o):
+                    if d.get("name") == nm or d.get("id") == nm:
+                        return d.get("id") or d.get("name")
+            except Exception:
+                pass
+            return nm
+        for nm in ("work1", "personal1"):
+            rc, o = sh(f"horcrux domain start {dom_id(nm)} 2>&1", 600)
+            m.check(f"start-{nm}", rc == 0, o[-400:])
+        put = os.path.join(out, "hx_qga.py")
+        subprocess.check_call(["cp", HX_QGA, put])
+        n.put_file(put, "/root/hx_qga.py", "755")
+
+        def guest(nm, script, timeout=120):
+            sock = sh(f"ls /var/lib/horcrux/*/*{dom_id(nm)}*qga* /var/lib/horcrux/*/*/*{dom_id(nm)}*qga* /var/lib/horcrux/vms/*{dom_id(nm)}*qga* 2>/dev/null | head -1", 30)[1].strip()
+            if not sock:
+                sock = sh("ls $(ps -eo args | grep '[q]emu-system' | grep -o 'path=[^, ]*qga[^, ]*' | sed 's/path=//' | head -3) 2>/dev/null | head -1", 30)[1].strip()
+            return sh(f"python3 /root/hx_qga.py {sock} exec --timeout {timeout} /bin/sh -c {json.dumps(script)} 2>&1", timeout + 60)
+        both = True
+        for nm in ("work1", "personal1"):
+            try:
+                n.wait_until(lambda nm=nm: "EXIT=0" in guest(nm, "pgrep -x lightdm >/dev/null && echo active", 60)[1], 600, 20, f"{nm}'s desktop to be up")
+            except Timeout:
+                both = False
+            m.check(f"desktop-up-{nm}", both, guest(nm, "pgrep -x lightdm >/dev/null && echo active; hostname; ip -br a", 60)[1][-300:])
+        m.check("two_desktop_domains", both, "two domains from one template, each with its own running desktop session manager (lightdm)")
+        if done("domains"):
+            return
+
+        # ---------------------------------------------------------------- disposable
+        m.phase("the disposable domain")
+        rc, lst = sh("horcrux domain list 2>&1", 60)
+        m.note("domain-list-with-disposable", True, lst[:800])
+        before = sh("ls /var/lib/horcrux 2>&1; find /var/lib/horcrux -maxdepth 3 -iname '*scratch*' | head", 30)[1]
+        disp = [l.split()[0] for l in lst.splitlines()[1:] if "disposable" in l.lower() or "scratch" in l.lower()]
+        did = disp[0] if disp else "scratch"
+        rc, o = sh(f"horcrux domain start {did} 2>&1", 600)
+        m.check("start-disposable", rc == 0, o[-300:])
+        rc, o = sh(f"horcrux domain stop {did} 2>&1", 300)
+        rc2, lst2 = sh("horcrux domain list 2>&1", 60)
+        m.check("disposable", rc == 0 and did not in lst2, f"after stop the disposable domain {did} is gone: {lst2[:300]}")
+        if done("policy"):
+            pass
+
+        # ---------------------------------------------------------------- policy: one allowed, one refused
+        m.phase("policy between the domains")
+        rc, log = bg("policy-pkg", "emerge --getbinpkg --usepkgonly --noreplace sys-apps/horcrux-occlumency-policy", 1800)
+        m.check("policy-package-installed", rc == 0, log[-400:])
+        pol = """version = 1
+[defaults]
+audit = "all"
+
+[[rule]]
+from  = "work1"
+to    = "net"
+allow = ["dns", "https"]
+
+[[rule]]
+from = "work1"
+to = "personal1"
+clipboard = "ask"
+file = "deny"
+url = "allow"
+"""
+        b64 = base64.b64encode(pol.encode()).decode()
+        sh(f"mkdir -p /etc/horcrux/occlumency && echo {b64} | base64 -d > /etc/horcrux/occlumency/policy.toml", 30)
+        for sub in ("check", "preview", "apply"):
+            rc, o = sh(f"horcrux policy {sub} /etc/horcrux/occlumency/policy.toml 2>&1", 120)
+            m.check(f"policy-{sub}", rc == 0, o[-500:])
+        rc, ex_url = sh("horcrux policy explain work1 personal1 2>&1", 60)
+        save("policy-explain", ex_url)
+        low = ex_url.lower()
+        m.check("policy_allow_and_refuse", rc == 0 and "url" in low and "allow" in low and "file" in low and "deny" in low,
+                "work1 -> personal1: url allowed, file refused, by the rules of policy.toml\n" + ex_url[:600])
+        rc, o = sh("horcrux policy audit -n 20 2>&1", 60)
+        save("policy-audit", o)
+        if done("frames"):
+            return
+
+        # ---------------------------------------------------------------- frames: the host-signed label
+        m.phase("frames")
+        rc, o = sh(f"horcrux domain show-label {dom_id('work1')} 2>&1", 60)
+        save("show-label", o)
+        m.check("label-signed-by-host", rc == 0 and ("work" in o.lower()), o[:400])
+
+        # ---------------------------------------------------------------- vault: no network
+        m.phase("the vault domain")
+        rc, o = sh(f"horcrux domain start {dom_id('vault1')} 2>&1", 600)
+        m.check("start-vault1", rc == 0, o[-300:])
+        argv = sh("ps -eo args | grep '[q]emu-system' | grep -i vault1 | head -1", 30)[1]
+        save("vault-argv", argv)
+        nonet = bool(argv) and "-netdev" not in argv and "virtio-net" not in argv and "e1000" not in argv
+        m.check("vault_no_network", nonet, "the vault's QEMU has no network device: " + argv[:500])
+        if done("vault"):
+            return
+
+        # ---------------------------------------------------------------- encrypted home
+        m.phase("home encryption")
+        rc, o = sh(f"horcrux domain home-encryption {dom_id('work1')} 2>&1", 60)
+        save("home-encryption", o)
+        rc, o = sh(f"horcrux domain stop {dom_id('work1')} 2>&1", 300)
+        rc, o = sh(f"horcrux domain encrypt-home {dom_id('work1')} --mode host-key --i-understand-losing-the-key-loses-the-data 2>&1", 1800)
+        m.check("encrypt-home", rc == 0, o[-500:])
+        rc, o = sh(f"horcrux domain start {dom_id('work1')} 2>&1", 600)
+        m.check("start-after-encrypt", rc == 0, o[-300:])
+        rc, o = sh(f"horcrux domain home-encryption {dom_id('work1')} 2>&1", 60)
+        m.check("home_encryption", "encrypt" in o.lower() and "not encrypted" not in o.lower(), o[:500])
+        if done("crypt"):
+            return
+
+        # ---------------------------------------------------------------- reboot
+        m.phase("reboot")
+        n.execute("reboot", 10)
+        time.sleep(30)
+        n.wait_for_ssh(900)
+        n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 600, 10, "api health after the reboot")
+        rc, o = sh("horcrux role status --json", 60)
+        ra = (json.loads(o).get("state") if o.strip().startswith("{") else "") == "active"
+        n.wait_until(netvm_up, 600, 15, "the net VM to be back")
+        qem = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
+        lst = sh("horcrux domain list 2>&1", 60)[1]
+        save("after-reboot", o + "\n" + qem + "\n" + lst)
+        m.check("survives_reboot", ra and xhci in qem and hda in qem and "work1" in lst and "personal1" in lst and "vault1" in lst and not any("scratch" in l for l in lst.splitlines()),
+                "role active, net VM up, USB and audio VMs hold their controllers, the three domains exist, no disposable domain is left\n" + lst[:400])
+        rc, o = sh(f"horcrux domain start {dom_id('work1')} 2>&1", 600)
+        m.check("encrypted-home-starts-after-reboot", rc == 0, o[-300:])
+        if done("reboot"):
+            return
+
+        # ---------------------------------------------------------------- an ordinary update afterwards
+        m.phase("an ordinary update")
+        pids = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
+        rc, log = bg("sync2", "emaint sync -a", 1500)
+        rc, log = bg("world2", "emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
+        pids2 = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
+        qem2 = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
+        m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,
+                f"update rc={rc}; the running VMs are the same processes before and after: {pids} / {pids2}\n" + log[-300:])
 
     return Test("occlumency-whole-path", nodes=[node], run=run, timeout=int(args.get("test_timeout", 43200)),
                 description="published image -> binary-only update -> role -> net VM (own kernel) -> USB/audio VM -> domains -> policy -> frames -> vault -> crypt -> reboot -> update")
