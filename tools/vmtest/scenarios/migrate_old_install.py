@@ -74,15 +74,16 @@ def define(args):
                 # with no binary; upgrade_path.py waits the same way, nightly 16022); only a quiet, idle log is a stall
                 if not patient:
                     raise
-                for _ in range(patient):
+                # no clock limit while it progresses (run 72583, current-kde-openrc-zfs: 293 of 464 binaries merged at 3600 s, a fixed count of rounds ran out
+                # while it was still merging): it ends when the step is done, or when the log has stopped growing and nothing of the merge is alive any more
+                # (the job's own timeout is the outer bound)
+                while True:
                     sz = n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip()
                     time.sleep(300)
                     if done():
                         break
                     if n.execute(f"stat -c %s {LOGDIR}/{name}.log", 30)[1].strip() == sz and n.execute("pgrep -f '[e]build\\.sh|[e]merge --|[h]orcrux-restore-dev' >/dev/null", 30)[0] != 0:
                         raise
-                else:
-                    raise
             rc = int(n.succeed(f"cat {LOGDIR}/{name}.rc").strip())
             # the .rc is the result; the log is evidence. Something in the update (run 19118: etc-update after the world update) can remove it:
             # a missing log must not turn a finished step into a harness error, so say so in its place.
@@ -290,6 +291,11 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                 m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
                 n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
                 time.sleep(120)
+            if rc != 0 and "Manifest verification failed" in log:
+                # run 72583 (gnome OpenRC): the rsync mirror (154.73.32.x) served a tree whose signed top Manifest did not match (dev-lang/R/Manifest missing), 3 times in
+                # a row; Portage keeps the old tree (quarantine), so a user is only told "sync failed". The signed daily snapshot from the distfiles mirrors is the other way in.
+                m.note("emaint-sync-mirror-inconsistent", True, log[-500:])
+                rc, log = bg("emerge-webrsync", "emerge-webrsync", int(args.get("sync_timeout", 1500)))
             m.check("emaint-sync-ok", rc == 0, log[-600:])
             # An image installed before the update fixes (baseline 20261218, horcrux-core-1-r14) still has /usr/include stripped and its own old
             # horcrux-restore-dev (run 19949: this tool existed, so the first version of this bridge was skipped) does not give back every header: the
