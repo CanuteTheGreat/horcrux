@@ -11,10 +11,14 @@ mount -t securityfs none /sys/kernel/security 2>/dev/null
 say() { echo "OCC1|$1|$2"; }
 STEP=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_steps=//p'); STEP=${STEP:-all}
 want() { [ "$STEP" = all ] || case ",$STEP," in *",$1,"*) return 0;; *) return 1;; esac; }
+# A nested guest kernel on a busy host can miss the timer-interrupt check at boot and panic in setup_IO_APIC ("IO-APIC + timer doesn't work", seen in
+# 2 of 32 lab runs: the long-lived domain was dead before the test began). The lab guests skip that check; nothing under test depends on it.
+L2K="no_timer_check"
 RUN=/run/horcrux/occlumency; LOG=/var/log/horcrux; ST=/var/lib/horcrux/migrate/m7/svcvm
 mkdir -p $RUN
 wait_for() { local n=$1; shift; while [ $n -gt 0 ]; do "$@" && return 0; sleep 1; n=$((n-1)); done; return 1; }
 jq_() { python3 -c "import json,sys; d=json.load(open('$1')); print($2)" 2>/dev/null; }
+[ -f /l1-wait-lib.sh ] && . /l1-wait-lib.sh
 usbup() { [ -f $RUN/usbvm.up ]; }
 audioup() { [ -f $RUN/audiovm.up ]; }
 ucon() { cat $LOG/usbvm-console.log 2>/dev/null | tr -d '\r'; }
@@ -45,7 +49,7 @@ say xhci-group-members "$(ls /sys/bus/pci/devices/$XHCI/iommu_group/devices | wc
 chmod 0666 /dev/net/tun 2>/dev/null
 
 cfg() { # cfg USB_HOSTILE_MODE [AUDIO_HOSTILE_MODE]
-	local ua="hx_lab=1 loglevel=4"; local aa="hx_lab=1 loglevel=4"
+	local ua="hx_lab=1 loglevel=4 $L2K"; local aa="hx_lab=1 loglevel=4 $L2K"
 	[ -n "$1" ] && ua="$ua hx_hostile=$1"; [ -n "$2" ] && aa="$aa hx_hostile=$2"
 	cat > /etc/horcrux/occlumency/svcvm.toml <<EOT
 [usb]
@@ -106,10 +110,13 @@ say audiovm-mixer "$(grep 'OCCA|mixer' $LOG/audiovm-console.log | head -8 | tr -
 # long-lived domains: their pid and vsock device are the "untouched" evidence for every hostile case below
 for n in w1 u1; do
 	qemu-system-x86_64 -name dom-$n -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
-		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 hx_hold=1" -serial file:$LOG/dom-$n.log \
+		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K hx_hold=1" -serial file:$LOG/dom-$n.log \
 		-device vhost-vsock-pci,guest-cid=$([ $n = w1 ] && echo 1401 || echo 1402) -pidfile /run/dom-$n.pid -daemonize
 done
 DPID_W=$(cat /run/dom-w1.pid); DPID_U=$(cat /run/dom-u1.pid)
+# the witnesses must be up before anything is judged by them (a domain that died at its own boot is the lab's fault, and says so)
+dom_up() { grep -qa 'OCCD|domain|finished' $LOG/dom-$1.log 2>/dev/null; }
+if wait_for 120 dom_up w1 && wait_for 120 dom_up u1; then say domains-booted yes; else say domains-booted "no w1=$(tail -c 300 $LOG/dom-w1.log | tr -d '\r' | tr '\n' '|') u1=$(tail -c 300 $LOG/dom-u1.log | tr -d '\r' | tr '\n' '|')"; fi
 domains_same() { [ "$(cat /run/dom-w1.pid)" = "$DPID_W" ] && kill -0 $DPID_W 2>/dev/null && [ "$(cat /run/dom-u1.pid)" = "$DPID_U" ] && kill -0 $DPID_U 2>/dev/null; }
 
 # ------------------------------------------------------------- USB: nothing is bound before the owner answers
@@ -202,17 +209,39 @@ say hang-restarted "$([ "$(cat $RUN/usbvm.pid 2>/dev/null)" != "$UQ" ] && echo y
 say hang-last "$(jq_ $RUN/usbvm-status.json "d.get('last_crash',{}).get('reason','')")"
 say hang-domain-untouched "$(domains_same && echo yes || echo no)"
 
-# boot-looping USB VM: ends FAILED, stays down; no device for anybody; the audio VM and the domains are not touched
+fi
+# boot-looping USB VM: ends FAILED, stays down; no device for anybody, in no state on the way there; the audio VM and the domains are not touched
+if want contain || want loop; then
+say phase loop
 stop_all; reset_state; cfg crash; start_sup
-# 4 crashes (max_per_hour=3) = 4 nested boots + backoff: 150 s is too short when L0 is loaded (run 21484 saw state=starting)
-wait_for 420 bash -c "[ \"\$(python3 -c \"import json;print(json.load(open('$RUN/usbvm-status.json')).get('state',''))\" 2>/dev/null)\" = failed ]"
+( for i in $(seq 1 400); do ps -eo args | grep '[q]emu-system.*hx-usbvm' | head -1 > /tmp/qargs.tmp; [ -s /tmp/qargs.tmp ] && { mv /tmp/qargs.tmp /tmp/qargs; break; }; sleep 0.2; done ) &
+# Progress, not a clock: the supervisor must move (state or restart counter) at least every boot_secs (90) + the longest pause (3) + a margin.
+TL=/tmp/loop-timeline; : > $TL
+wait_state $RUN/usbvm-status.json failed 130 $TL > /tmp/loop-wait.out; say loop-wait-rc "$?"
+say loop-wait-last "$(cat /tmp/loop-wait.out)"
+say loop-timeline "$(tr '\n' ';' < $TL)"
 sleep 3
 say loop-state "$(jq_ $RUN/usbvm-status.json "d.get('state')")"
+say loop-restarts "$(jq_ $RUN/usbvm-status.json "d.get('total_restarts')")"
 say loop-up-marker "$([ -f $RUN/usbvm.up ] && echo present || echo absent)"
 say loop-devices-doc "$(jq_ $RUN/usb-devices.json "d.get('vm_up')")"
 say loop-authorized "$(nauth)"
+# Locked in EVERY state, not only at the end: the console log keeps every boot of the USB VM (append), so count over the whole run.
+say loop-boots "$(grep -c 'OCCU|boot|' $LOG/usbvm-console.log)"
+say loop-boots-not-locked "$(grep 'OCCU|boot|' $LOG/usbvm-console.log | grep -vc 'authorized_default=0')"
+say loop-ever-authorized "$(grep 'OCCU|state|' $LOG/usbvm-console.log | grep -c 'auth=1')"
+say loop-ever-bound "$(grep 'OCCU|state|' $LOG/usbvm-console.log | grep -c 'bound=[1-9]')"
+say loop-qemu-left "$(pgrep -x hx-usbvm | wc -l)"
+say loop-qemu-args "$(tr ' ' '\n' < /tmp/qargs 2>/dev/null | grep -a -A1 'chardev\|serial\|sandbox' | tr '\n' ' ' | cut -c1-500)"
+say loop-console-seen "$(tr -d '\r' < $LOG/usbvm-console.log | grep -a 'OCCU|boot\|OCCU|hostile' | cut -c1-70 | tr '\n' '|')"
+say loop-qemu-log "$(tail -c 300 $LOG/usbvm-qemu.log 2>/dev/null | tr '\n' '|')"
 say loop-domain-untouched "$(domains_same && echo yes || echo no)"
+# which domain, and why (a domain VM that dies on its own is not the supervisor's doing: its log and the kernel's OOM lines say which)
+say loop-domains "w1=$(kill -0 $DPID_W 2>/dev/null && echo up || echo DEAD) u1=$(kill -0 $DPID_U 2>/dev/null && echo up || echo DEAD) oom-lines=$(dmesg 2>/dev/null | grep -ci 'out of memory\|oom-kill') free-mb=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)"
+for n in w1 u1; do kill -0 $(cat /run/dom-$n.pid 2>/dev/null) 2>/dev/null || say loop-domain-$n-log "$(tail -c 400 $LOG/dom-$n.log | tr -d '\r' | tr '\n' '|')"; done
 say loop-audiovm-up "$([ -f $RUN/audiovm.up ] && echo yes || echo no)"
+fi
+if want contain; then
 # the way back: a good image and a restart give the devices back (the state was reset above, so the keyboards ask again)
 stop_all; cfg ""; start_sup
 wait_for 150 usbup; wait_for 60 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log; sleep 5
@@ -224,7 +253,7 @@ fi
 # ------------------------------------------------------------- audio
 mkdom() { # mkdom NAME CID KERNEL_ARGS: a domain guest with a vsock device and nothing else
 	qemu-system-x86_64 -name dom-$1 -machine q35,accel=kvm -cpu host -m 128 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
-		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $3" \
+		-kernel /opt/l2/svc.bzImage -initrd /opt/l2/initrd-domain.gz -append "console=ttyS0 quiet panic=-1 $L2K $3" \
 		-serial file:$LOG/dom-$1.log -device vhost-vsock-pci,guest-cid=$2 -pidfile /run/dom-$1.pid -daemonize
 }
 if want audio; then

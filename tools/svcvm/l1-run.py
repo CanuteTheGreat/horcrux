@@ -116,8 +116,14 @@ if phase("contain"):
     chk("flooding_usb_vm_is_dropped.reports-refused-nothing-authorized", num("flood-bad-reports", 0) >= 1 and num("flood-authorized") == 0, f"bad={g('flood-bad-reports')} err={g('flood-last-error')} auth={g('flood-authorized')}")
     chk("flooding_usb_vm_is_dropped.host-stays-responsive-domains-untouched", num("flood-host-cli-ms") < 10000 and g("flood-domain-untouched") == "yes", f"{g('flood-host-cli-ms')}ms {g('flood-domain-untouched')}")
     chk("hung_usb_vm_is_killed_and_restarted", g("hang-restarted") == "yes" and "hung" in (g("hang-last") or "") and g("hang-domain-untouched") == "yes", f"{g('hang-restarted')} {g('hang-last')} {g('hang-domain-untouched')}")
-    chk("boot_looping_usb_vm_ends_failed_and_fails_closed", g("loop-state") == "failed" and g("loop-up-marker") == "absent" and num("loop-authorized") == 0, f"{g('loop-state')} {g('loop-up-marker')} auth={g('loop-authorized')}")
+chk("lab.long-lived-domains-booted-before-the-test", g("domains-booted") == "yes", g("domains-booted"))
+if phase("contain") or phase("loop"):
+    tl = g("loop-timeline") or ""
+    chk("boot_looping_usb_vm_ends_failed.moves-on-every-step", g("loop-wait-rc") == "0" and g("loop-state") == "failed" and g("loop-up-marker") == "absent" and num("loop-qemu-left") == 0, f"rc={g('loop-wait-rc')} state={g('loop-state')} up={g('loop-up-marker')} qemu={g('loop-qemu-left')} last={g('loop-wait-last')} timeline={tl}")
+    # fails closed in EVERY state of the loop, over every boot: the console log of the USB VM keeps all of them
+    chk("boot_looping_usb_vm_fails_closed.every-boot-locked-nothing-ever-authorized", num("loop-boots") >= 2 and num("loop-boots") == num("loop-restarts") and num("loop-boots-not-locked") == 0 and num("loop-ever-authorized") == 0 and num("loop-ever-bound") == 0 and num("loop-authorized") == 0, f"boots={g('loop-boots')} restarts={g('loop-restarts')} unlocked-boots={g('loop-boots-not-locked')} ever-auth={g('loop-ever-authorized')} ever-bound={g('loop-ever-bound')} now={g('loop-authorized')}")
     chk("boot_looping_usb_vm_leaves_audio_and_domains_alone", g("loop-domain-untouched") == "yes" and g("loop-audiovm-up") == "yes", f"{g('loop-domain-untouched')} {g('loop-audiovm-up')}")
+if phase("contain"):
     chk("usb_vm_recovers_and_asks_again", g("recovery-usbvm-up") == "yes" and num("recovery-pending") >= 1 and g("recovery-domain-untouched") == "yes", f"{g('recovery-usbvm-up')} {g('recovery-pending')} {g('recovery-domain-untouched')}")
 if phase("audio"):
     chk("audio_rules_default_muted_for_untrusted", "bad1" in (g("audio-rules") or "") and "work1" in (g("audio-rules") or ""), g("audio-rules"))

@@ -17,6 +17,7 @@ $SUDO install -d "$R/opt/l2" "$R/etc/horcrux/occlumency" "$R/var/lib/horcrux"
 $SUDO install -m 0755 "$ART/horcrux" "$R/usr/local/bin/horcrux"
 for f in svc.bzImage initrd-usbvm.gz initrd-audiovm.gz initrd-domain.gz; do $SUDO install -m 0644 "$ART/$f" "$R/opt/l2/$f"; done
 $SUDO install -m 0755 "$HERE/l1-init.sh" "$R/l1-init"
+$SUDO install -m 0644 "$HERE/wait-lib.sh" "$R/l1-wait-lib.sh"
 $SUDO install -m 0755 "$HERE/../../gentoo/sys-apps/horcrux-occlumency/files/vfio-claim" "$R/usr/local/sbin/vfio-claim"
 rm -f "$IMG"; truncate -s 3G "$IMG"
 $SUDO mke2fs -q -t ext4 -d "$R" -L l1root "$IMG"
