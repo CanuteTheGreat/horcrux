@@ -877,14 +877,16 @@ mod tests {
             !pack.is_finished(),
             "the waiting job got the lock only when the archive was done"
         );
-        release.send(()).unwrap();
-        waiter.join().unwrap();
-        // half way: the pack dies (tar and gzip killed)
+        // half way: the pack dies (tar and gzip killed). The state is waited for, not the clock: while the waiting job holds job.lock
+        // the gate keeps tar and gzip stopped, so they are there to be killed whatever the load of the host. (Killing after the release
+        // raced the resume: on a slow host the pack could be stopped late, continue and finish before the first look, "found no tar".)
         let end = Instant::now() + DEADLINE;
         while kill_pack_helpers(src.path()) == 0 {
             assert!(Instant::now() < end, "found no tar to kill");
             std::thread::sleep(Duration::from_millis(10));
         }
+        release.send(()).unwrap();
+        waiter.join().unwrap();
         let r = pack.join().unwrap();
         assert!(r.is_err(), "a pack that was killed must not report success");
         assert!(!out.exists(), "a half written archive under the final name");
