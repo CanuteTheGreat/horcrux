@@ -660,8 +660,8 @@ the API's process when it is root). A physical NIC is therefore refused in helpe
 | `security/mod.rs` `docker images` / `podman images` | container CLIs | (b) group access to the container socket, not root |
 | `sdn_zones.rs` (19 `run` sites; 15 change the host: the `ip()` wrapper that 7 more calls use, `ip link add/del`, `ip addr del`, `bridge fdb del/append`, `nft delete table`, `nft -f`) | `ip`, `bridge`, `nft` | (a) **left, unconverted**: VXLAN and QinQ carriers, `bridge fdb append` and a rendered `nft -f` of the SDN table have no typed operation yet; the reads in it (`ip -j ... show`, `bridge fdb show`) are (b) |
 
-The security group's branch (`helper-rest-sec-20261230`) converts the callers `ids_api.rs` (`auditctl`, 5), `boot_environments.rs` (`horcrux-be`, 2), `security/mod.rs`
-(`sshd -T`, `nft list tables`) and `diagnostics.rs` (`nft list ruleset`); they are counted here as the security group's, not mine.
+The security group's change (landed on main as `helper-rest-sec-20261230`) converted the callers `ids_api.rs` (`auditctl`, 5), `boot_environments.rs` (`horcrux-be`, 2), `security/mod.rs`
+(`sshd -T`, `nft list tables`) and `diagnostics.rs` (`nft list ruleset`); they are no longer callers of the runner.
 
-**Root-needing call sites left behind the runner after this change and the security branch: 17** (`sdn_zones.rs` 15, reaching about 22 calls through the `ip()` wrapper, plus the two `qemu-img`
+**Root-needing call sites left behind the runner after this change and the security change: 17** (`sdn_zones.rs` 15, reaching about 22 calls through the `ip()` wrapper, plus the two `qemu-img`
 calls into a VM's disk directory in `pentest.rs`). The runner therefore stays a counted site, and the ratchet number does not fall for it: it falls only when those 17 become typed operations or syscalls.
