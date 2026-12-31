@@ -48,6 +48,14 @@ class ImageKernel(unittest.TestCase):
             if m and m.group(1)[:1] not in "\"'" and ": " in m.group(1):
                 self.fail(f"line {n}: unquoted ': ' in a step name: {line.strip()}")
 
+    def test_lab_console_carries_no_kernel_messages(self):
+        # run 71015: "tsc: Refined TSC clocksource calibration" landed inside `OCC1|host-routes|0` and host-no-route failed with None
+        run = open(os.path.join(ROOT, "tools/netvm/l1-run.py")).read()
+        init = open(os.path.join(ROOT, "tools/netvm/l1-init.sh")).read()
+        self.assertIn("loglevel=3", run)
+        self.assertIn("echo 1 > /proc/sys/kernel/printk", init)
+        self.assertLess(init.index("/proc/sys/kernel/printk"), init.index("say host-routes"))
+
     def test_the_host_prefers_the_images_kernel(self):
         s = rd("crates/horcrux-netvm/src/real.rs")
         self.assertIn('f.name == "vmlinuz"', s)

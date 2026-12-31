@@ -7,6 +7,8 @@ exec 2>&1
 mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts /run /tmp /sys/fs/cgroup /var/log/horcrux /var/lib/horcrux
 mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp; mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
 mount -t securityfs none /sys/kernel/security 2>/dev/null
+# a kernel message (the TSC refinement, seconds after boot) printed in the middle of a report line made `host-routes` unreadable and failed host-no-route (run 71015): no kernel message on the console
+echo 1 > /proc/sys/kernel/printk 2>/dev/null
 say() { echo "OCC1|$1|$2"; }
 PORT=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_port=//p')
 TLSPORT=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_tls_port=//p')

@@ -35,7 +35,7 @@ threading.Thread(target=tsrv.serve_forever, daemon=True).start()
 log = os.path.join(out, "l1-serial.log")
 cmd = ["qemu-system-x86_64", "-machine", "q35,accel=kvm,kernel-irqchip=split", "-cpu", "host", "-smp", "4", "-m", "3072", "-nographic", "-no-reboot",
        "-device", "intel-iommu,intremap=on,caching-mode=on",
-       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_port={port} hx_tls_port={tport} hx_steps={steps}",
+       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 loglevel=3 hx_port={port} hx_tls_port={tport} hx_steps={steps}",
        "-drive", f"file={l1img},if=none,id=d0,format=raw,snapshot=on", "-device", "virtio-blk-pci,drive=d0",
        "-netdev", "user,id=n0", "-device", "e1000e,netdev=n0,mac=52:54:00:aa:00:09"]  # an emulated Intel NIC: its DMA goes through the emulated IOMMU as a real card's does (a plain virtio-net-pci bypasses it); L1 has no e1000e driver
 idle = float(os.environ.get("L1_IDLE_SECS", "600"))
