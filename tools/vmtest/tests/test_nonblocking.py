@@ -57,15 +57,17 @@ class HubNeverStops(unittest.TestCase):
             try:
                 for _ in range(30000):
                     a.sendall(framed(frame(bcast, mac_a)))
-                a.sendall(framed(frame(bcast, mac_a, 0) + b"MARKER"))
             except OSError:
                 pass
         t = threading.Thread(target=flood, daemon=True)
         t.start()
         t.join(20)
         self.assertFalse(t.is_alive(), "the sender of the frames is stuck: one port that does not read stopped the hub")
+        # the reading port's own queue is bounded too, so on a loaded host the flood may drop the marker for it as well (run 72487):
+        # what must hold is that the hub still delivers once the flood is over, so the marker is sent again until it arrives
         end = time.time() + 10
         while not got and time.time() < end:
+            a.sendall(framed(frame(bcast, mac_a, 0) + b"MARKER"))
             time.sleep(0.1)
         self.assertTrue(got, "the port that reads never saw the last frame")
         self.assertGreater(hub.stats["queue_dropped"], 0, "frames for the full port are dropped and counted")
