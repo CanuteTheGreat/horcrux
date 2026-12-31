@@ -109,6 +109,75 @@ pub fn current() -> BuildInfo {
     BuildInfo::new(VERSION, COMMIT, EPOCH, CHANNEL)
 }
 
+/// How a running service compares with a build we hold (this CLI, or the installed package).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Age {
+    /// The same build.
+    Same,
+    /// The service is older than the reference.
+    Older,
+    /// The service is newer than the reference.
+    Newer,
+    /// Cannot tell (no commit and no build time on one side).
+    Unknown,
+}
+
+/// Compare the service's build with a reference build (`reference` is what the CLI is, or what the package
+/// installed). `None` for the service means it does not report a build at all: such a service predates the
+/// build record, so it is older than any build that has one.
+pub fn compare(reference: &BuildInfo, service: Option<&BuildInfo>) -> Age {
+    let Some(svc) = service else {
+        return Age::Older;
+    };
+    if reference.commit != UNKNOWN && svc.commit != UNKNOWN && reference.commit == svc.commit {
+        return Age::Same;
+    }
+    match (reference.build_epoch, svc.build_epoch) {
+        (Some(r), Some(s)) if s < r => Age::Older,
+        (Some(r), Some(s)) if s > r => Age::Newer,
+        (Some(_), Some(_)) if reference.commit == UNKNOWN || svc.commit == UNKNOWN => Age::Same,
+        (Some(_), Some(_)) => Age::Unknown, // same second, different commits
+        _ if reference.version == svc.version
+            && reference.commit == UNKNOWN
+            && svc.commit == UNKNOWN =>
+        {
+            Age::Same
+        }
+        _ => Age::Unknown,
+    }
+}
+
+static STARTED: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+
+/// Remember that this process started now (call once, first thing in `main`); later calls change nothing.
+pub fn mark_started() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let _ = STARTED.set(now);
+}
+
+/// When this process started, UTC epoch seconds (the first call counts as the start when `mark_started` was not called).
+pub fn started_epoch() -> i64 {
+    mark_started();
+    STARTED.get().copied().unwrap_or(0)
+}
+
+/// `3 days 4 h`, `2 h 5 min`, `7 min`: how long ago an epoch was (`now` is passed in, so it can be tested).
+pub fn format_ago(epoch: i64, now: i64) -> String {
+    let secs = (now - epoch).max(0);
+    let (d, h, m) = (secs / 86_400, (secs % 86_400) / 3600, (secs % 3600) / 60);
+    if d > 0 {
+        format!("{d} day{} {h} h", if d == 1 { "" } else { "s" })
+    } else if h > 0 {
+        format!("{h} h {m} min")
+    } else {
+        format!("{m} min")
+    }
+}
+
 fn civil(epoch: i64) -> (i64, u32, u32, u32, u32) {
     let days = epoch.div_euclid(86_400);
     let secs = epoch.rem_euclid(86_400);
@@ -180,6 +249,65 @@ pub fn format_pacific(epoch: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn b(commit: &str, epoch: &str) -> BuildInfo {
+        BuildInfo::new("0.2.0", commit, epoch, "daily")
+    }
+
+    #[test]
+    fn equal_builds_are_the_same() {
+        let a = b("3f2a9c1d4e5f60718293a4b5c6d7e8f901234567", "1798031400");
+        assert_eq!(compare(&a, Some(&a.clone())), Age::Same);
+    }
+
+    #[test]
+    fn an_older_build_time_is_an_older_service() {
+        let cli = b("3f2a9c1d4e5f60718293a4b5c6d7e8f901234567", "1798700000");
+        let svc = b("1111111111111111111111111111111111111111", "1798031400");
+        assert_eq!(compare(&cli, Some(&svc)), Age::Older);
+        assert_eq!(compare(&svc, Some(&cli)), Age::Newer);
+    }
+
+    #[test]
+    fn a_service_without_a_build_record_is_older() {
+        assert_eq!(
+            compare(&b("3f2a9c1d4e5f6071", "1798031400"), None),
+            Age::Older
+        );
+    }
+
+    #[test]
+    fn unknown_commits_fall_back_to_the_build_time() {
+        let a = b("unknown", "1798031400");
+        assert_eq!(compare(&a, Some(&a.clone())), Age::Same);
+        assert_eq!(
+            compare(&b("unknown", "unknown"), Some(&b("unknown", "unknown"))),
+            Age::Same
+        );
+        assert_eq!(
+            compare(
+                &b("unknown", "unknown"),
+                Some(&b("3f2a9c1d4e5f6071", "unknown"))
+            ),
+            Age::Unknown
+        );
+    }
+
+    #[test]
+    fn ago_reads_plainly() {
+        assert_eq!(format_ago(0, 5 * 86_400 + 3 * 3600 + 59), "5 days 3 h");
+        assert_eq!(format_ago(0, 86_400), "1 day 0 h");
+        assert_eq!(format_ago(0, 2 * 3600 + 5 * 60), "2 h 5 min");
+        assert_eq!(format_ago(100, 40), "0 min");
+    }
+
+    #[test]
+    fn the_start_time_is_set_once() {
+        mark_started();
+        let a = started_epoch();
+        assert!(a > 1_700_000_000);
+        assert_eq!(started_epoch(), a);
+    }
 
     #[test]
     fn utc_and_pacific_formats() {

@@ -52,3 +52,10 @@ configuration routes (`VM.Config`; `GET` needs `VM.Audit`).
 `horcrux-api/tests/vm_pending_e2e.sh` boots a Debian cloud-image guest on a real bridge (q35 with hot-plug slots, and i440FX),
 hot-plugs memory, a CPU, a disk and a network card and checks each inside the guest, keeps a restart-only edit pending,
 and checks it and the hot-plugged devices after Stop + Start.
+
+## Command line
+
+`horcrux vm set ID --memory 4096` (also `--cpus`, `--name`) sends `PUT /api/vms/:id/config`. For a running VM it prints,
+per field, "applied now" or "saved as pending: it applies at the next start of the VM". `horcrux vm pending ID` shows
+`GET .../pending`; `--revert FIELD` and `--revert-all` call the two `DELETE` routes. The web page shows the same under
+"Waiting for the next start".

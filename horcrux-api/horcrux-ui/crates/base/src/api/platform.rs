@@ -137,6 +137,37 @@ pub struct Versions {
     pub components: Vec<Component>,
 }
 
+/// `GET /api/version` (no login): what the running manager is next to the installed package. An older manager
+/// answers only `version`, so `running` is `None` then, which is itself the sign that it is older.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServiceVersion {
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub running: Option<horcrux_common::buildinfo::BuildInfo>,
+    /// When the manager process started (UTC epoch seconds).
+    #[serde(default)]
+    pub started: Option<i64>,
+    #[serde(default)]
+    pub installed_build: Option<horcrux_common::buildinfo::BuildInfo>,
+    #[serde(default)]
+    pub restart_needed: bool,
+}
+
+impl ServiceVersion {
+    /// The installed package is newer than the code that runs (or the manager is too old to say what it runs).
+    pub fn older_than_package(&self) -> bool {
+        self.restart_needed || (self.running.is_none() && !self.version.is_empty())
+    }
+}
+
+/// The restart command in words (same text as the horcrux command and `horcrux doctor`).
+pub const RESTART_HELP: &str = "Restart it with `rc-service horcrux-api restart` (OpenRC) or `systemctl restart horcrux-api` (systemd). Running guests keep running.";
+
+pub async fn service_version() -> Result<ServiceVersion, ApiError> {
+    fetch_json("/version").await
+}
+
 pub async fn versions() -> Result<Versions, ApiError> {
     fetch_json("/system/versions").await
 }

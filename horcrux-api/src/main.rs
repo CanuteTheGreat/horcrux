@@ -6,6 +6,7 @@
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    horcrux_common::buildinfo::mark_started();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("guests") {
         std::process::exit(horcrux_api::api::guest_state::agent::cli_main(&args[1..]).await);

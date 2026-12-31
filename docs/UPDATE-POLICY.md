@@ -106,6 +106,9 @@ The node is never rebooted by an update. A new kernel, ZFS module, microcode or 
 keep running while packages update. After an update of `app-emulation/horcrux` or `horcrux-bin`,
 restart the API service (`rc-service horcrux-api restart` on OpenRC, `systemctl restart horcrux-api`
 on systemd) to run the new version; guests are not affected by the restart.
+Until you do, the web page (About, and "restart needed" next to the version), `horcrux versions` and `horcrux doctor`
+say that the running service is older than the installed package, and a `horcrux` command the old service does not
+know answers with that explanation and the restart command instead of "404 Not Found".
 
 Status of the last run: `horcrux-autoupdate check` (exit 0 ok, 1 stale, 2 failed) and
 `/var/lib/horcrux-autoupdate/status.json`. Turn unattended updates off with Updates = None (System > Updates, `horcrux host update-policy set --updates none`; the old

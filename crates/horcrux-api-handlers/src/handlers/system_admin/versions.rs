@@ -186,22 +186,89 @@ pub fn gather(root: &Path, portage: bool, apt: bool) -> Versions {
     }
 }
 
-/// `GET /api/version` (no login: the footer and the sign-in page show it).
+/// What this running manager is next to what the package installed (the two differ after an update until the
+/// service is restarted). One source for `GET /api/version`, `GET /api/system/version`, the web page and the CLI.
+pub struct ServiceState {
+    pub running: horcrux_common::buildinfo::BuildInfo,
+    /// When this process started, UTC epoch seconds.
+    pub started: i64,
+    /// The build the installed package carries (`/etc/horcrux-release`); `None` when there is no such record.
+    pub installed: Option<horcrux_common::buildinfo::BuildInfo>,
+    /// The installed package is newer than the code that runs.
+    pub restart_needed: bool,
+}
+
+/// The build the package record `text` (`/etc/horcrux-release`) describes.
+pub(crate) fn installed_build(text: &str) -> horcrux_common::buildinfo::BuildInfo {
+    let m = parse_release_file(text);
+    let get = |k: &str| m.get(k).map(String::as_str).unwrap_or("");
+    horcrux_common::buildinfo::BuildInfo::new(
+        get("HORCRUX_VERSION"),
+        get("HORCRUX_COMMIT"),
+        get("HORCRUX_BUILD_EPOCH"),
+        get("HORCRUX_CHANNEL"),
+    )
+}
+
+pub(crate) fn service_state_from(
+    running: horcrux_common::buildinfo::BuildInfo,
+    started: i64,
+    release_file: Option<&str>,
+) -> ServiceState {
+    use horcrux_common::buildinfo::{compare, Age};
+    let installed = release_file.map(installed_build);
+    // a record without a build time and commit says nothing about the code: never claim a restart is needed from it
+    let restart_needed = installed.as_ref().is_some_and(|i| {
+        (i.commit != "unknown" || i.build_epoch.is_some())
+            && compare(i, Some(&running)) == Age::Older
+    });
+    ServiceState {
+        running,
+        started,
+        installed,
+        restart_needed,
+    }
+}
+
+pub fn service_state() -> ServiceState {
+    let text = std::fs::read_to_string(rooted("etc/horcrux-release")).ok();
+    service_state_from(
+        horcrux_common::buildinfo::current(),
+        horcrux_common::buildinfo::started_epoch(),
+        text.as_deref(),
+    )
+}
+
+/// `GET /api/version` (no login: the footer, the sign-in page, the About page and the CLI read it). `version` is the
+/// installed package; `running`, `started` and `restart_needed` say what the process really is. An older service
+/// answers `version` only, which is how the CLI tells that the service is older than itself.
 pub async fn public_version() -> Json<serde_json::Value> {
     let portage = rooted("var/db/pkg").is_dir();
     let apt = !portage && which("dpkg-query").is_some();
-    Json(serde_json::json!({ "version": horcrux_version(&sysroot(), portage, apt) }))
+    let st = service_state();
+    Json(serde_json::json!({
+        "version": horcrux_version(&sysroot(), portage, apt),
+        "running": st.running,
+        "started": st.started,
+        "installed_build": st.installed,
+        "restart_needed": st.restart_needed,
+    }))
 }
 
 /// The build of this manager: version, commit, build time (UTC epoch), channel, plus what the installed
 /// package says (`/etc/horcrux-release`, written by the package) so a mismatch between the running
 /// binary and the installed package (API not restarted after an update) is visible.
 async fn build_version() -> Json<serde_json::Value> {
-    let running = horcrux_common::buildinfo::current();
     let installed = std::fs::read_to_string(rooted("etc/horcrux-release"))
         .ok()
         .map(|t| parse_release_file(&t));
-    Json(serde_json::json!({ "running": running, "installed": installed }))
+    let st = service_state();
+    Json(serde_json::json!({
+        "running": st.running,
+        "installed": installed,
+        "started": st.started,
+        "restart_needed": st.restart_needed,
+    }))
 }
 
 /// `KEY=value` / `KEY="value"` lines of `/etc/horcrux-release`.
@@ -221,6 +288,41 @@ async fn versions() -> Json<Versions> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_package_newer_than_the_running_code_needs_a_restart() {
+        use horcrux_common::buildinfo::BuildInfo;
+        let c = |e: &str| BuildInfo::new("0.2.0", "3f2a9c1d4e5f6071", e, "daily");
+        let rel = |e: &str, c: &str| {
+            format!("HORCRUX_VERSION=0.2.0\nHORCRUX_CHANNEL=daily\nHORCRUX_COMMIT={c}\nHORCRUX_BUILD_EPOCH={e}\n")
+        };
+        // package built after the running binary: restart
+        let st = service_state_from(
+            c("1798031400"),
+            5,
+            Some(&rel("1798700000", "aaaaaaaaaaaaaaaa")),
+        );
+        assert!(st.restart_needed);
+        // same build: nothing to do
+        let st = service_state_from(
+            c("1798031400"),
+            5,
+            Some(&rel("1798031400", "3f2a9c1d4e5f6071")),
+        );
+        assert!(!st.restart_needed);
+        // running newer than the package record (a development run): nothing to do
+        let st = service_state_from(
+            c("1798700000"),
+            5,
+            Some(&rel("1798031400", "aaaaaaaaaaaaaaaa")),
+        );
+        assert!(!st.restart_needed);
+        // no record, or an empty one: never claim anything
+        assert!(!service_state_from(c("1798031400"), 5, None).restart_needed);
+        assert!(
+            !service_state_from(c("1798031400"), 5, Some("HORCRUX_VERSION=0.2.0\n")).restart_needed
+        );
+    }
+
     #[test]
     fn release_file_is_parsed() {
         let m = super::parse_release_file("# c\nHORCRUX_VERSION=\"0.2.1-dev\"\nHORCRUX_CHANNEL=daily\nHORCRUX_BUILD_EPOCH=1798031400\n");

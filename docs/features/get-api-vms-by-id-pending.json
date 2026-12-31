@@ -1,7 +1,33 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux vm pending": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "revert": {
+          "defaults": [],
+          "required": false,
+          "text": "Take back one waiting change (a field such as memory, cpus or hardware.balloon, as the list shows it)",
+          "values": []
+        },
+        "revert-all": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Take back every waiting change",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List the changes of a running VM that wait for its next start, or take them back (`--revert FIELD`, `--revert-all`)"
+    }
+  },
   "feature": "GET /api/vms/:id/pending",
-  "open": "P1",
   "privilege": "Privilege { privilege: VmAudit, path: \"/vms/:id\" }",
   "route": "GET /api/vms/:id/pending",
   "web": {

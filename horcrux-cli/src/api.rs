@@ -16,6 +16,35 @@ pub struct ApiClient {
     token: Arc<RwLock<Option<String>>>,
     /// Talking to the manager through the local admin socket (no HTTPS).
     via_socket: bool,
+    /// What the running service says it is: asked at most once, and only when a request failed
+    /// in a way an older service explains (see `check`).
+    service: tokio::sync::OnceCell<Option<ServiceInfo>>,
+}
+
+/// What the running horcrux-api says about itself (`GET /api/version`, with fallbacks for older services).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServiceInfo {
+    /// The build the process runs; `None` when the service predates the build record.
+    pub build: Option<horcrux_common::buildinfo::BuildInfo>,
+    /// When the process started, UTC epoch seconds, when it can say.
+    pub started: Option<i64>,
+    /// The installed package is newer than the code that runs.
+    pub restart_needed: bool,
+    /// The build the installed package carries.
+    pub installed: Option<horcrux_common::buildinfo::BuildInfo>,
+}
+
+impl ServiceInfo {
+    /// Read the answer of `GET /api/version` (an older service answers only `{"version": ..}`).
+    pub fn from_version_answer(v: &serde_json::Value) -> Self {
+        let build = |k: &str| serde_json::from_value(v[k].clone()).ok();
+        ServiceInfo {
+            build: build("running"),
+            started: v["started"].as_i64(),
+            restart_needed: v["restart_needed"].as_bool().unwrap_or(false),
+            installed: build("installed_build"),
+        }
+    }
 }
 
 impl ApiClient {
@@ -49,6 +78,7 @@ impl ApiClient {
             client: b.build()?,
             token: Arc::new(RwLock::new(None)),
             via_socket: false,
+            service: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -65,6 +95,7 @@ impl ApiClient {
                 .build()?,
             token: Arc::new(RwLock::new(None)),
             via_socket: true,
+            service: tokio::sync::OnceCell::new(),
         })
     }
 
@@ -113,6 +144,48 @@ impl ApiClient {
         request
     }
 
+    async fn get_json_quiet(&self, path: &str) -> Option<serde_json::Value> {
+        let r = self
+            .build_request(reqwest::Method::GET, path)
+            .await
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+            .await
+            .ok()?;
+        if !r.status().is_success() {
+            return None;
+        }
+        r.json().await.ok()
+    }
+
+    /// What the running service is (asked once per run and kept). One cheap public call; only a service that does
+    /// not report its build costs two more (`/api/system/version`, `/api/health/detailed` for its uptime).
+    /// `None`: the service did not answer at all.
+    pub async fn service_info(&self) -> Option<&ServiceInfo> {
+        self.service
+            .get_or_init(|| async {
+                let v = self.get_json_quiet("/api/version").await?;
+                let mut info = ServiceInfo::from_version_answer(&v);
+                if info.build.is_none() {
+                    if let Some(s) = self.get_json_quiet("/api/system/version").await {
+                        info.build = serde_json::from_value(s["running"].clone()).ok();
+                    }
+                }
+                if info.started.is_none() {
+                    if let Some(h) = self.get_json_quiet("/api/health/detailed").await {
+                        let now = chrono::Utc::now().timestamp();
+                        info.started = h["uptime_seconds"].as_i64().map(|u| now - u);
+                        if info.build.is_none() {
+                            info.build = serde_json::from_value(h["build"].clone()).ok();
+                        }
+                    }
+                }
+                Some(info)
+            })
+            .await
+            .as_ref()
+    }
+
     /// Turn a non-2xx answer into an error a person can act on. A 404 for a
     /// route this version does not have says so (and what to do), a 404 for
     /// an object names the object (the server's own message), anything else
@@ -128,6 +201,19 @@ impl ApiClient {
         }
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
+        if route_is_missing(status.as_u16(), &text) {
+            // a request this CLI knows that the service does not: ask the service what it is, once
+            let svc = self.service_info().await;
+            if let Some(m) = describe_older_service(
+                method.as_str(),
+                path,
+                svc,
+                &horcrux_common::buildinfo::current(),
+                chrono::Utc::now().timestamp(),
+            ) {
+                anyhow::bail!(m);
+            }
+        }
         anyhow::bail!(describe_failure(
             status.as_u16(),
             &text,
@@ -228,6 +314,154 @@ impl ApiClient {
 
         Ok(())
     }
+}
+
+/// Is this answer "there is no such route" (as opposed to "there is no such VM")? A 405 is the same
+/// problem: an older service has the path but not the method.
+pub fn route_is_missing(status: u16, body: &str) -> bool {
+    if status == 405 {
+        return true;
+    }
+    if status != 404 {
+        return false;
+    }
+    let json: Option<serde_json::Value> = serde_json::from_str(body).ok();
+    let code = json
+        .as_ref()
+        .and_then(|j| j["error"].as_str())
+        .unwrap_or("");
+    let message = json
+        .as_ref()
+        .and_then(|j| j["message"].as_str())
+        .unwrap_or("");
+    code == "ROUTE_NOT_FOUND" || message.is_empty()
+}
+
+/// The restart command for the running service, in words.
+pub const RESTART_SERVICE: &str =
+    "restart it with `rc-service horcrux-api restart` (OpenRC) or `systemctl restart horcrux-api` (systemd); \
+     running guests keep running";
+
+/// An older command that still works on an old service for a request that does not exist there, if there is one.
+pub fn older_command(method: &str, path: &str) -> Option<String> {
+    let shown = path.split('?').next().unwrap_or(path);
+    let parts: Vec<&str> = shown.trim_matches('/').split('/').collect();
+    match (method, parts.as_slice()) {
+        ("POST", ["api", "vms", id, "shutdown"]) => Some(format!(
+            "`horcrux vm stop {id}` works with the old service: it powers the VM off at once \
+             instead of asking the guest to shut down first"
+        )),
+        ("POST", ["api", "vms", id, "reboot"]) => Some(format!(
+            "`horcrux vm stop {id}` and then `horcrux vm start {id}` work with the old service \
+             (the stop is immediate, the guest is not asked first)"
+        )),
+        ("PUT", ["api", "vms", id, "config"]) => Some(format!(
+            "stop the VM with `horcrux vm stop {id}`, change it, and start it again; a running VM's \
+             settings cannot be saved by the old service"
+        )),
+        _ => None,
+    }
+}
+
+/// The message for a request the service does not know, when the service can be compared with this CLI.
+/// `None` when the service could not be asked (the generic message in `describe_failure` is used then).
+pub fn describe_older_service(
+    method: &str,
+    path: &str,
+    svc: Option<&ServiceInfo>,
+    cli: &horcrux_common::buildinfo::BuildInfo,
+    now: i64,
+) -> Option<String> {
+    use horcrux_common::buildinfo::{compare, format_ago, format_utc_minutes, Age};
+    let svc = svc?;
+    let shown = path.split('?').next().unwrap_or(path);
+    let age = compare(cli, svc.build.as_ref());
+    let what = match &svc.build {
+        Some(b) => b.one_line(),
+        None => "an older build that does not report its version".to_string(),
+    };
+    let since = svc
+        .started
+        .map(|e| {
+            format!(
+                ", running since {} ({} ago)",
+                format_utc_minutes(e),
+                format_ago(e, now)
+            )
+        })
+        .unwrap_or_default();
+    let mut out = match age {
+        Age::Older => format!(
+            "the running horcrux-api is older than this horcrux command and does not offer {method} {shown}.\n  \
+             service: {what}{since}\n  this command: {}\n  fix: {RESTART_SERVICE}.",
+            cli.one_line()
+        ),
+        Age::Newer => format!(
+            "the running horcrux-api ({what}{since}) is newer than this horcrux command ({}) and does not offer \
+             {method} {shown}. Update the horcrux package on this machine.",
+            cli.one_line()
+        ),
+        Age::Same | Age::Unknown => {
+            return None; // same build: the feature is not built in, the generic message says so
+        }
+    };
+    if age == Age::Older && svc.restart_needed {
+        out.push_str("\n  The installed package is newer than what runs, so the restart brings the new version.");
+    }
+    if age == Age::Older {
+        if let Some(c) = older_command(method, path) {
+            out.push_str(&format!("\n  until then: {c}."));
+        }
+    }
+    Some(out)
+}
+
+/// `horcrux versions`: what the running service is, set against the installed package and this command.
+pub fn service_status_lines(
+    svc: &ServiceInfo,
+    cli: &horcrux_common::buildinfo::BuildInfo,
+    now: i64,
+) -> Vec<String> {
+    use horcrux_common::buildinfo::{compare, format_ago, format_utc_minutes, Age};
+    let what = svc
+        .build
+        .as_ref()
+        .map(|b| b.one_line())
+        .unwrap_or_else(|| "an older build that does not report its version".into());
+    let since = svc
+        .started
+        .map(|e| {
+            format!(
+                ", running since {} ({} ago)",
+                format_utc_minutes(e),
+                format_ago(e, now)
+            )
+        })
+        .unwrap_or_default();
+    let mut out = vec![format!("running service: {what}{since}")];
+    if svc.restart_needed || (svc.build.is_none() && svc.installed.is_none()) {
+        let pkg = svc
+            .installed
+            .as_ref()
+            .map(|i| format!(" ({})", i.one_line()))
+            .unwrap_or_default();
+        out.push(format!(
+            "WARNING: the running service is older than the installed package{pkg}: {RESTART_SERVICE}."
+        ));
+    } else {
+        match compare(cli, svc.build.as_ref()) {
+            Age::Older => out.push(format!(
+                "WARNING: the running service is older than this horcrux command ({}): {RESTART_SERVICE}.",
+                cli.one_line()
+            )),
+            Age::Newer => out.push(
+                "the running service is newer than this horcrux command: update the horcrux package here"
+                    .into(),
+            ),
+            Age::Same | Age::Unknown => out.push("the running service is the installed version".into()),
+        }
+    }
+    out
 }
 
 /// The message for a failed request (see `ApiClient::check`).
@@ -345,6 +579,155 @@ mod local_socket_tests {
             r#"{"status":404,"error":"NOT_FOUND","message":"Virtual machine 'nope' not found"}"#;
         let m = describe_failure(404, body, "POST", "/api/vms/nope/shutdown", true);
         assert_eq!(m, "not found: Virtual machine 'nope' not found");
+    }
+
+    use horcrux_common::buildinfo::BuildInfo;
+
+    fn build(commit: &str, epoch: &str) -> BuildInfo {
+        BuildInfo::new("0.2.0", commit, epoch, "daily")
+    }
+    const CLI_COMMIT: &str = "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432";
+    const OLD_COMMIT: &str = "1a2b3c4d5e6f708192a3b4c5d6e7f80910111213";
+    // 2026-12-31 and 2026-12-26 (UTC)
+    const NEW_EPOCH: &str = "1798700000";
+    const OLD_EPOCH: &str = "1798270000";
+
+    fn old_service() -> ServiceInfo {
+        ServiceInfo {
+            build: Some(build(OLD_COMMIT, OLD_EPOCH)),
+            started: Some(1_798_280_000),
+            restart_needed: true,
+            installed: Some(build(CLI_COMMIT, NEW_EPOCH)),
+        }
+    }
+
+    #[test]
+    fn old_service_says_older_version_since_when_restart_and_the_old_command() {
+        let cli = build(CLI_COMMIT, NEW_EPOCH);
+        let m = describe_older_service(
+            "POST",
+            "/api/vms/117/shutdown",
+            Some(&old_service()),
+            &cli,
+            1_798_700_000,
+        )
+        .unwrap();
+        assert!(m.contains("older than this horcrux command"), "{m}");
+        assert!(m.contains("POST /api/vms/117/shutdown"), "{m}");
+        assert!(m.contains(&OLD_COMMIT[..9]), "service version: {m}");
+        assert!(m.contains("running since 2026-12-26"), "{m}");
+        assert!(m.contains("rc-service horcrux-api restart"), "{m}");
+        assert!(m.contains("systemctl restart horcrux-api"), "{m}");
+        assert!(m.contains("guests keep running"), "{m}");
+        assert!(m.contains("`horcrux vm stop 117` works"), "{m}");
+        assert!(m.contains("installed package is newer"), "{m}");
+        assert!(!m.contains("404"), "{m}");
+    }
+
+    #[test]
+    fn old_service_without_an_older_command_does_not_invent_one() {
+        let cli = build(CLI_COMMIT, NEW_EPOCH);
+        let m = describe_older_service(
+            "GET",
+            "/api/x/new",
+            Some(&old_service()),
+            &cli,
+            1_798_700_000,
+        )
+        .unwrap();
+        assert!(m.contains("restart"), "{m}");
+        assert!(!m.contains("until then"), "{m}");
+    }
+
+    #[test]
+    fn a_service_that_reports_no_build_is_still_called_older() {
+        let cli = build(CLI_COMMIT, NEW_EPOCH);
+        let svc = ServiceInfo::from_version_answer(
+            &serde_json::json!({"version": "0.1.0_p202612220658"}),
+        );
+        assert_eq!(svc.build, None);
+        let m = describe_older_service("POST", "/api/vms/5/reboot", Some(&svc), &cli, 0).unwrap();
+        assert!(m.contains("does not report its version"), "{m}");
+        assert!(
+            m.contains("`horcrux vm stop 5` and then `horcrux vm start 5`"),
+            "{m}"
+        );
+    }
+
+    #[test]
+    fn equal_versions_keep_the_plain_message() {
+        // same build on both sides: the service is not older, say nothing about it
+        let cli = build(CLI_COMMIT, NEW_EPOCH);
+        let same = ServiceInfo {
+            build: Some(cli.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            describe_older_service("POST", "/api/vms/1/shutdown", Some(&same), &cli, 0),
+            None
+        );
+        // service unreachable: also nothing (the generic message applies)
+        assert_eq!(
+            describe_older_service("POST", "/api/x", None, &cli, 0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_newer_service_says_to_update_the_package() {
+        let cli = build(OLD_COMMIT, OLD_EPOCH);
+        let svc = ServiceInfo {
+            build: Some(build(CLI_COMMIT, NEW_EPOCH)),
+            ..Default::default()
+        };
+        let m = describe_older_service("POST", "/api/x", Some(&svc), &cli, 0).unwrap();
+        assert!(m.contains("newer than this horcrux command"), "{m}");
+        assert!(m.contains("Update the horcrux package"), "{m}");
+    }
+
+    #[test]
+    fn which_answers_mean_a_missing_route() {
+        assert!(route_is_missing(405, ""));
+        assert!(route_is_missing(404, ""));
+        assert!(route_is_missing(
+            404,
+            r#"{"error":"ROUTE_NOT_FOUND","message":"x"}"#
+        ));
+        assert!(!route_is_missing(
+            404,
+            r#"{"error":"NOT_FOUND","message":"Virtual machine 'a' not found"}"#
+        ));
+        assert!(!route_is_missing(409, ""));
+    }
+
+    #[test]
+    fn the_version_answer_of_a_current_service_is_read() {
+        let b = build(CLI_COMMIT, NEW_EPOCH);
+        let v = serde_json::json!({"version": "p", "running": b, "started": 5, "restart_needed": true, "installed_build": b});
+        let i = ServiceInfo::from_version_answer(&v);
+        assert_eq!(i.build, Some(b.clone()));
+        assert_eq!(i.started, Some(5));
+        assert!(i.restart_needed);
+        assert_eq!(i.installed, Some(b));
+    }
+
+    #[test]
+    fn the_versions_command_flags_a_service_older_than_the_package() {
+        let cli = build(CLI_COMMIT, NEW_EPOCH);
+        let l = service_status_lines(&old_service(), &cli, 1_798_700_000);
+        assert!(l[0].starts_with("running service: "), "{l:?}");
+        assert!(l[0].contains("running since 2026-12-26"), "{l:?}");
+        assert!(
+            l[1].starts_with("WARNING: the running service is older than the installed package"),
+            "{l:?}"
+        );
+        let ok = ServiceInfo {
+            build: Some(cli.clone()),
+            started: Some(1_798_699_000),
+            ..Default::default()
+        };
+        let l = service_status_lines(&ok, &cli, 1_798_700_000);
+        assert_eq!(l[1], "the running service is the installed version");
     }
 
     #[test]

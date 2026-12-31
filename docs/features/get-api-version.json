@@ -5,6 +5,7 @@
   "privilege": "Public",
   "route": "GET /api/version",
   "web": {
-    "components/product_version.rs#ProductVersion": []
+    "components/product_version.rs#service_version": [],
+    "pages/system/about.rs#service_version": []
   }
 }

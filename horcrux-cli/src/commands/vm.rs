@@ -132,9 +132,14 @@ pub enum VmCommands {
     },
     /// Delete a VM
     Delete { id: String },
-    /// Change a stopped VM's settings, or drop its passed-through PCI
+    /// Change a VM's name, CPUs or memory, or drop its passed-through PCI
     /// devices (`--remove-hostpci`) to recover a VM that a bad passthrough
-    /// device keeps from booting.
+    /// device keeps from booting. A stopped VM takes the change at once. A
+    /// running VM takes what its hypervisor can add while it runs (a name, more
+    /// memory or CPUs when it was started with room for them); every other
+    /// change is saved as pending and applies at the next start (stop the VM and
+    /// start it again; a reboot from inside the guest does not count).
+    /// `horcrux vm pending ID` lists what is waiting.
     Set {
         id: String,
         /// New name
@@ -149,6 +154,18 @@ pub enum VmCommands {
         /// Remove ALL passed-through PCI / mediated devices from the VM
         #[arg(long)]
         remove_hostpci: bool,
+    },
+    /// List the changes of a running VM that wait for its next start, or
+    /// take them back (`--revert FIELD`, `--revert-all`)
+    Pending {
+        id: String,
+        /// Take back one waiting change (a field such as memory, cpus or
+        /// hardware.balloon, as the list shows it)
+        #[arg(long, conflicts_with = "revert_all")]
+        revert: Option<String>,
+        /// Take back every waiting change
+        #[arg(long)]
+        revert_all: bool,
     },
     /// Clone a VM from template
     Clone {
@@ -178,6 +195,90 @@ impl crate::commands::Area for Cmd {
     }
 }
 
+
+/// A value of a VM setting as a short text (`null` = off).
+fn show_value(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Null => "off".to_string(),
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The unit a field is counted in, for the lines below.
+fn unit(field: &str) -> &'static str {
+    match field {
+        "memory" | "hardware.adv.max_memory_mb" => " MB",
+        _ => "",
+    }
+}
+
+/// What `vm set` tells after the server answered: per field, "applied now" or "saved as pending, applies at the
+/// next start". `apply` is the `apply` part of the answer of `PUT /api/vms/:id/config` (null for a stopped VM,
+/// which has nothing pending).
+pub fn describe_apply(id: &str, apply: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut waiting = false;
+    for f in apply["fields"].as_array().into_iter().flatten() {
+        let name = f["field"].as_str().unwrap_or("?");
+        let u = unit(name);
+        let change = format!(
+            "{} -> {}",
+            show_value(&f["current"]) + u,
+            show_value(&f["new"]) + u
+        );
+        match f["result"].as_str().unwrap_or("") {
+            "applied" => out.push(format!("{name}: {change}, applied now")),
+            "pending" => {
+                waiting = true;
+                out.push(format!(
+                    "{name}: {change}, saved as pending: it applies at the next start of the VM"
+                ));
+            }
+            "blocked" => out.push(format!("{name}: {change}, refused: {}", f["reason"].as_str().unwrap_or(""))),
+            _ => {}
+        }
+    }
+    if waiting {
+        out.push(format!(
+            "the VM is running: stop it and start it again to apply what is pending (a reboot from inside the guest does not count). \
+             `horcrux vm pending {id}` lists it, `horcrux vm pending {id} --revert-all` takes it back"
+        ));
+    }
+    out
+}
+
+/// `horcrux vm pending ID`: the answer of `GET /api/vms/:id/pending` in words.
+pub fn describe_pending(id: &str, view: &serde_json::Value) -> Vec<String> {
+    let list = view["pending"].as_array().cloned().unwrap_or_default();
+    if list.is_empty() {
+        return vec![format!("VM {id}: nothing is waiting for the next start")];
+    }
+    let mut out = vec![format!(
+        "VM {id}: {} change(s) wait for the next start{}",
+        list.len(),
+        if view["running"].as_bool().unwrap_or(false) {
+            " (stop the VM and start it again; a reboot from inside the guest does not count)"
+        } else {
+            ""
+        }
+    )];
+    for e in &list {
+        let name = e["field"].as_str().unwrap_or("?");
+        let u = unit(name);
+        out.push(format!(
+            "  {name}: now {}, after the next start {}{}",
+            show_value(&e["current"]) + u,
+            show_value(&e["pending"]) + u,
+            e["reason"]
+                .as_str()
+                .filter(|r| !r.is_empty())
+                .map(|r| format!(" ({r})"))
+                .unwrap_or_default()
+        ));
+    }
+    out
+}
 
 #[derive(Tabled, Serialize)]
 struct VmRow {
@@ -466,14 +567,45 @@ pub async fn handle_vm_command(
                     "nothing to change: pass --name, --cpus, --memory or --remove-hostpci"
                 );
             }
-            let updated: VmConfig = api
+            let answer: serde_json::Value = api
                 .put(
                     &format!("/api/vms/{}/config", id),
                     &serde_json::Value::Object(body),
                 )
                 .await?;
             let format = OutputFormat::from_str(output_format);
+            let updated: VmConfig = serde_json::from_value(answer.clone())?;
             output::print_single(&updated, format)?;
+            if output_format == "table" {
+                for line in describe_apply(&id, &answer["apply"]) {
+                    output::print_info(&line);
+                }
+            }
+        }
+
+        VmCommands::Pending {
+            id,
+            revert,
+            revert_all,
+        } => {
+            let path = format!("/api/vms/{}/pending", id);
+            let view: serde_json::Value = if let Some(field) = revert {
+                api.delete(&format!("{}/{}", path, urlencoding::encode(&field)))
+                    .await?;
+                api.get(&path).await?
+            } else if revert_all {
+                api.delete(&path).await?;
+                api.get(&path).await?
+            } else {
+                api.get(&path).await?
+            };
+            if output_format != "table" {
+                println!("{}", serde_json::to_string_pretty(&view)?);
+            } else {
+                for line in describe_pending(&id, &view) {
+                    println!("{line}");
+                }
+            }
         }
 
         VmCommands::Clone { template_id, name } => {
@@ -675,5 +807,59 @@ mod tests {
             describe_throttle(&t),
             "read 100 MiB/s / 2000 IOPS, write 1000 B/s / unlimited"
         );
+    }
+
+    fn field(name: &str, current: u64, new: u64, result: &str) -> serde_json::Value {
+        serde_json::json!({"field": name, "current": current, "new": new,
+            "mode": if result == "applied" { "live" } else { "restart" }, "reason": "", "result": result})
+    }
+
+    #[test]
+    fn pending_memory_change_down_says_it_applies_at_the_next_start() {
+        // a running VM, memory 4096 -> 2048: the server saves it as pending
+        let apply = serde_json::json!({"fields": [field("memory", 4096, 2048, "pending")],
+            "applied": [], "pending_restart": ["memory"]});
+        let l = describe_apply("117", &apply);
+        assert_eq!(
+            l[0],
+            "memory: 4096 MB -> 2048 MB, saved as pending: it applies at the next start of the VM"
+        );
+        assert!(l[1].contains("stop it and start it again"), "{l:?}");
+        assert!(l[1].contains("horcrux vm pending 117 --revert-all"), "{l:?}");
+        assert!(!l.join(" ").contains("stopped VM"), "{l:?}");
+    }
+
+    #[test]
+    fn pending_memory_change_up_is_pending_too_when_the_vm_has_no_room_to_grow() {
+        // memory 2048 -> 8192 on a VM started without max_memory_mb: restart mode
+        let apply = serde_json::json!({"fields": [field("memory", 2048, 8192, "pending")]});
+        let l = describe_apply("5", &apply);
+        assert!(l[0].starts_with("memory: 2048 MB -> 8192 MB, saved as pending"), "{l:?}");
+        assert_eq!(l.len(), 2);
+    }
+
+    #[test]
+    fn memory_up_that_the_hypervisor_took_is_applied_now_and_nothing_waits() {
+        let apply = serde_json::json!({"fields": [field("memory", 2048, 4096, "applied")]});
+        let l = describe_apply("5", &apply);
+        assert_eq!(l, vec!["memory: 2048 MB -> 4096 MB, applied now"]);
+    }
+
+    #[test]
+    fn a_stopped_vm_has_no_apply_part_and_no_extra_lines() {
+        assert!(describe_apply("5", &serde_json::Value::Null).is_empty());
+    }
+
+    #[test]
+    fn the_pending_list_names_each_waiting_change() {
+        let view = serde_json::json!({"running": true, "restart_required": true, "pending": [
+            {"field": "memory", "current": 4096, "pending": 2048, "reason": "memory shrinks after a restart"},
+            {"field": "hardware.balloon", "current": null, "pending": true, "reason": ""}]});
+        let l = describe_pending("117", &view);
+        assert!(l[0].contains("2 change(s) wait for the next start"), "{l:?}");
+        assert!(l[1].contains("memory: now 4096 MB, after the next start 2048 MB (memory shrinks"), "{l:?}");
+        assert!(l[2].contains("hardware.balloon: now off, after the next start true"), "{l:?}");
+        let none = serde_json::json!({"running": true, "pending": [], "restart_required": false});
+        assert_eq!(describe_pending("117", &none), vec!["VM 117: nothing is waiting for the next start"]);
     }
 }

@@ -82,6 +82,9 @@ class FakeHost(NG.Host):
     def http_health(self, addr, port):
         return 200 if self.api_answers and any(a in ("0.0.0.0", addr) and pt == port for a, pt in self.listen) else None
 
+    def http_json(self, addr, port, path):
+        return getattr(self, "version_answer", None) if path == "/api/version" else None
+
     def gateway_alive(self, addr):
         return self.gateway_pings
 
@@ -653,6 +656,47 @@ class GpuLine(Base):
         real = h.sh
         h.sh = lambda argv, timeout=60: (0, "Traceback...") if argv[:2] == ["/usr/sbin/horcrux-gpu", "check"] else real(argv, timeout)
         self.assertEqual([r.status for r in NG.extra_checks(h) if r.id == "gpu"], ["WARN"])
+
+
+class ServiceVersion(unittest.TestCase):
+    """horcrux doctor: the running horcrux-api against the installed package (an update does not restart the service)"""
+
+    BUILD = {"version": "0.2.0", "commit": "9f8e7d6c5", "build_epoch": 1798700000, "build_utc": "2026-12-31T05:33:20Z", "channel": "daily"}
+    OLD = dict(BUILD, commit="1a2b3c4d5", build_epoch=1798270000, build_utc="2026-12-26T06:06:40Z")
+
+    def run_check(self, answer, init="openrc"):
+        h = FakeHost(init)
+        h.version_answer = answer
+        return [r for r in NG.extra_checks(h) if r.id == "service"]
+
+    def test_old_service_warns_with_the_restart_command(self):
+        r = self.run_check({"version": "p", "running": self.OLD, "started": 1798280000, "installed_build": self.BUILD, "restart_needed": True})
+        self.assertEqual([x.status for x in r], ["WARN"])
+        self.assertIn("older than the installed package", r[0].what)
+        self.assertIn("2026-12-26", r[0].what)
+        self.assertIn("rc-service horcrux-api restart", r[0].fix[0])
+        self.assertIn("guests keep running", r[0].fix[0])
+
+    def test_systemd_host_gets_the_systemd_command(self):
+        r = self.run_check({"version": "p", "running": self.OLD, "installed_build": self.BUILD, "restart_needed": True}, init="systemd")
+        self.assertIn("systemctl restart horcrux-api", r[0].fix[0])
+
+    def test_equal_versions_pass(self):
+        r = self.run_check({"version": "p", "running": self.BUILD, "started": 1798700100, "installed_build": self.BUILD, "restart_needed": False})
+        self.assertEqual([x.status for x in r], ["PASS"])
+        self.assertIn("runs the installed version", r[0].what)
+
+    def test_a_service_that_reports_no_build_is_older(self):
+        r = self.run_check({"version": "0.1.0_p202612220658"})
+        self.assertEqual([x.status for x in r], ["WARN"])
+        self.assertIn("does not report its version", r[0].what)
+
+    def test_no_answer_and_no_package_add_no_line(self):
+        self.assertEqual(self.run_check(None), [])
+        h = FakeHost()
+        h.api_installed = False
+        h.version_answer = {"version": "p"}
+        self.assertEqual([r for r in NG.extra_checks(h) if r.id == "service"], [])
 
 
 class Packaging(unittest.TestCase):

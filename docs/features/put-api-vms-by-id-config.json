@@ -36,7 +36,7 @@
         }
       },
       "leaf": true,
-      "text": "Change a stopped VM's settings, or drop its passed-through PCI devices (`--remove-hostpci`) to recover a VM that a bad passthrough device keeps from booting"
+      "text": "Change a VM's name, CPUs or memory, or drop its passed-through PCI devices (`--remove-hostpci`) to recover a VM that a bad passthrough device keeps from booting. A stopped VM takes the change at once. A running VM takes what its hypervisor can add while it runs (a name, more memory or CPUs when it was started with room for them); every other change is saved as pending and applies at the next start (stop the VM and start it again; a reboot from inside the guest does not count). `horcrux vm pending ID` lists what is waiting"
     }
   },
   "feature": "PUT /api/vms/:id/config",

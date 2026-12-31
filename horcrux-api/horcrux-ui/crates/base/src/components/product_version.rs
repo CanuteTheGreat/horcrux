@@ -11,20 +11,24 @@ pub fn ProductVersion(#[prop(optional)] bare: bool) -> impl IntoView {
     let v = create_resource(
         || (),
         |_| async {
-            api::fetch_json::<serde_json::Value>("/version")
-                .await
-                .ok()
-                .and_then(|v| {
-                    v.get("version")
-                        .and_then(|x| x.as_str())
-                        .map(str::to_string)
-                })
-                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+            let sv = api::platform::service_version().await.ok();
+            let stale = sv.as_ref().is_some_and(|s| s.older_than_package());
+            let text = sv
+                .map(|s| s.version)
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+            (text, stale)
         },
     );
     view! {
         <span class="product-version" id="product-version">
-            {move || v.get().map(|x| if bare { x } else { format!(" v{x}") })}
+            {move || v.get().map(|(x, _)| if bare { x } else { format!(" v{x}") })}
         </span>
+        {move || v.get().filter(|(_, stale)| *stale).map(|_| view! {
+            <span class="product-version-stale hx-badge" id="product-version-stale" data-testid="service-older"
+                  title=format!("The running horcrux-api is older than the installed package. {}", api::platform::RESTART_HELP)>
+                " restart needed"
+            </span>
+        })}
     }
 }

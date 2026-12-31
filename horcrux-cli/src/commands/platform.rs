@@ -269,6 +269,15 @@ pub async fn handle_versions(api: &ApiClient, fmt: &str) -> Result<()> {
     {
         print!("{}", b.report().split_once('\n').map(|x| x.1).unwrap_or(""));
     }
+    if let Some(info) = api.service_info().await {
+        for l in crate::api::service_status_lines(
+            info,
+            &horcrux_common::buildinfo::current(),
+            chrono::Utc::now().timestamp(),
+        ) {
+            println!("{l}");
+        }
+    }
     for c in r["components"].as_array().into_iter().flatten() {
         println!(
             "{:<14} {:<14} {}{}",

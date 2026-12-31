@@ -199,6 +199,29 @@ class Host:
         except (OSError, ssl.SSLError):
             return None
 
+    def http_json(self, addr, port, path):
+        """the JSON answer of an unauthenticated GET over HTTPS (certificate not verified: it is the node's own), or None"""
+        try:
+            ctx = ssl.create_default_context()
+            ctx.check_hostname = False
+            ctx.verify_mode = ssl.CERT_NONE
+            with socket.create_connection((addr, port), timeout=4) as s, ctx.wrap_socket(s, server_hostname=addr) as t:
+                t.settimeout(5)
+                t.sendall(("GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n" % (path, addr)).encode())
+                data = b""
+                while len(data) < 65536:
+                    chunk = t.recv(8192)
+                    if not chunk:
+                        break
+                    data += chunk
+            head, _, body = data.partition(b"\r\n\r\n")
+            if not head.startswith((b"HTTP/1.0 200", b"HTTP/1.1 200")):
+                return None
+            j = json.loads(body.decode("utf-8", "replace"))
+            return j if isinstance(j, dict) else None
+        except (OSError, ssl.SSLError, ValueError):
+            return None
+
     def gateway_alive(self, addr):
         """the gateway answers a ping, or at least its MAC address resolved (many routers drop pings but not ARP)"""
         rc, _ = self.sh(["ping", "-c", "1", "-W", "2", addr], timeout=8)
@@ -1041,8 +1064,41 @@ def gpu_checks(h):
     return res
 
 
+def service_check(h):
+    """does the RUNNING horcrux-api carry the installed package? An update replaces the files but does not restart the service
+    (guests keep running), so a node can run last week's code next to this week's package. Nothing is restarted here."""
+    if not api_installed(h):
+        return []
+    ports = web_ports(h)
+    bound = sorted({a for a, pt in h.listeners() if pt in ports and a not in ("0.0.0.0", "*", "::")})
+    j = None
+    for addr in bound + ["127.0.0.1"]:
+        for pt in ports:
+            j = h.http_json(addr, pt, "/api/version")
+            if j:
+                break
+        if j:
+            break
+    if j is None:
+        return []          # not answering: the web UI check says so
+    fix = [" ".join(svc(h, "restart")) + "   (running guests keep running)"]
+    since = ""
+    if isinstance(j.get("started"), int):
+        since = ", running since " + time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(j["started"]))
+    run = j.get("running")
+    if not isinstance(run, dict):
+        return [R("service", "WARN", "the running horcrux-api is older than the installed package (it does not report its version%s): "
+                  "the web page and horcrux commands may lack what the package has" % since, fix)]
+    built = run.get("build_utc") or "unknown build time"
+    if j.get("restart_needed"):
+        inst = j.get("installed_build") or {}
+        return [R("service", "WARN", "the running horcrux-api (%s, built %s%s) is older than the installed package (%s, built %s)"
+                  % (run.get("version", "?"), built, since, inst.get("version", "?"), inst.get("build_utc") or "unknown"), fix)]
+    return [R("service", "PASS", "horcrux-api runs the installed version (%s, built %s%s)" % (run.get("version", "?"), built, since))]
+
+
 def extra_checks(h):
-    res = gpu_checks(h)
+    res = gpu_checks(h) + service_check(h)
     done = h.exists("/var/lib/horcrux/firstboot-done")
     if done:
         res.append(R("firstboot", "PASS", "first boot finished"))

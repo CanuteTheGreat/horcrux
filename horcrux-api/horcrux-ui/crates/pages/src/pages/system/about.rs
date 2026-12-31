@@ -66,6 +66,7 @@ pub fn AboutPage() -> impl IntoView {
             <p class="help-text">
                 "Horcrux is free software (GPL-3.0). This is version " <strong><crate::components::product_version::ProductVersion bare=true/></strong> "."
             </p>
+            <ServiceOlderNotice/>
             <VersionsCard/>
             <div class="card">
                 <h2>"Policies and licenses"</h2>
@@ -98,6 +99,28 @@ pub fn AboutPage() -> impl IntoView {
                 </ul>
             </div>
         </div>
+    }
+}
+
+/// After a package update the running service stays the old one until it is restarted: say so, with the command.
+#[component]
+fn ServiceOlderNotice() -> impl IntoView {
+    let sv = create_resource(
+        || (),
+        |_| async { crate::api::platform::service_version().await.ok() },
+    );
+    view! {
+        {move || sv.get().flatten().filter(|s| s.older_than_package()).map(|s| {
+            let running = s.running.as_ref().map(|b| format!("{} ({})", b.one_line(), s.started.map(|e| format!("running since {}", local_time(e))).unwrap_or_default()))
+                .unwrap_or_else(|| "an older build that does not report its version".to_string());
+            let installed = s.installed_build.as_ref().map(|b| format!(" The installed package is {}.", b.one_line())).unwrap_or_default();
+            view! {
+                <div class="alert alert-warning" id="about-service-older" data-testid="about-service-older">
+                    <strong>"The running Horcrux service is older than the installed package."</strong>
+                    " It runs " {running} "." {installed} " " {crate::api::platform::RESTART_HELP}
+                </div>
+            }
+        })}
     }
 }
 

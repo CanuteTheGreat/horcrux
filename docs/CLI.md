@@ -842,7 +842,22 @@ way except `horcrux auth ...` (it is about the login itself).
 - A route this version does not have answers `404 ROUTE_NOT_FOUND` ("this
   Horcrux version does not offer POST /api/..."); an unknown VM answers 404
   naming the VM. If the running `horcrux-api` is older than the CLI (a package
-  upgrade does not restart it) the CLI says so and suggests restarting it.
+  upgrade does not restart it) the CLI compares its own build with the service's
+  (`GET /api/version`: `running`, `started`, `restart_needed`; asked once, only
+  after such an answer, a 405 counts too) and says in words: the service is
+  older, its version and since when it runs, the command that restarts it
+  (`rc-service horcrux-api restart` or `systemctl restart horcrux-api`; running
+  guests keep running) and, where the old service has one, an older command that
+  works until then (`vm shutdown` -> `vm stop`). A service that is the same build
+  keeps the plain message (the feature is not built in). `horcrux versions` and
+  `horcrux doctor` show the same comparison against the installed package.
+- `horcrux vm set ID --memory N` (also `--cpus`, `--name`) on a RUNNING VM saves
+  what the hypervisor cannot take while it runs as a pending change and says so:
+  "saved as pending: it applies at the next start of the VM" (stop and start the
+  VM; a reboot from inside the guest does not count). `horcrux vm pending ID`
+  lists the waiting changes, `--revert FIELD` / `--revert-all` takes them back
+  (API: docs/VM-API-PENDING.md; the web page shows the same under "Waiting for
+  the next start").
 - `horcrux vm shutdown`, `restart` and `stop` never need the guest agent:
   shutdown sends the ACPI power button. `horcrux vm exec` needs the agent and
   says so when it does not answer (`guest-agent-not-answering`).
