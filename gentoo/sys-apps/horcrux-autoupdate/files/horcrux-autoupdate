@@ -357,7 +357,9 @@ def source_kernel_installed(vdb=None):
 
 
 def emerge_opts(conf, vdb=None):
-    o = ["--ask=n", "--color=n", "--nospinner", "--quiet-build=y", "--getbinpkg", "--usepkg"]
+    # horcrux-repo-config ships a mutter patch in /etc/portage/patches; Portage ignores every binary built without it unless told not to, and the
+    # binhost builds mutter with the same directory (so the binary HAS the patch): without this switch mutter is compiled, and an image without /usr/include cannot
+    o = ["--ask=n", "--color=n", "--nospinner", "--quiet-build=y", "--getbinpkg", "--usepkg", "--binpkg-respect-user-patches=n"]
     o += [f"--usepkg-exclude={p}" for p in PREBUILT]
     if source_kernel_installed(vdb):
         o += [f"--usepkg-exclude={p}" for p in conf.get("KMOD_PACKAGES", "").split()]

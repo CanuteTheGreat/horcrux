@@ -1344,6 +1344,10 @@ class Zfs24Migration(Base):
 
 
 class KernelModuleBinpkgs(Base):
+    def test_binaries_are_not_ignored_for_the_shipped_user_patches(self):
+        """/etc/portage/patches/x11-wm/mutter (horcrux-repo-config) makes Portage ignore the binhost's mutter binary unless told not to: the image would compile mutter (daily plan-only run 21416)"""
+        self.assertIn("--binpkg-respect-user-patches=n", self.m.emerge_opts(self.conf()))
+
     def test_source_kernel_builds_module_packages_here(self):
         c = self.conf()
         self.assertFalse([o for o in self.m.emerge_opts(c) if "sys-fs/zfs" in o])

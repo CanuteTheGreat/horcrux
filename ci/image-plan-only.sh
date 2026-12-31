@@ -41,8 +41,8 @@ echo "== emaint sync -a"; emaint sync -a > /tmp/sync.log 2>&1; echo "sync rc=$?"
 # horcrux-autoupdate does this before @world (CONFIG_FIRST, CONFIG_PKGS): the packages that carry the Portage configuration are updated alone first, so an OLD image's
 # make.conf / binrepos.conf are already the current ones when the world is resolved (x11-wm/mutter and sys-fs/zfs were planned as compiles only because the
 # published image still had its old --usepkg-exclude / getbinpkg-exclude entries). Same list, same options; the outcome is printed, never fatal (as in the updater).
-echo "== config first"; timeout 1800 emerge --ask=n --color=n --quiet-build=y --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate > /tmp/config-first.log 2>&1; echo "config-first rc=$?"; tail -5 /tmp/config-first.log
-echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
+echo "== config first"; timeout 1800 emerge --ask=n --color=n --quiet-build=y --binpkg-respect-user-patches=n --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate > /tmp/config-first.log 2>&1; echo "config-first rc=$?"; tail -5 /tmp/config-first.log
+echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n --binpkg-respect-user-patches=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
 EOS
 docker cp "$out/plan.sh" "$cname":/r/plan.sh
 docker exec "$cname" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc proc /r/proc; mount --rbind /dev /r/dev; mount -t tmpfs tmpfs /r/run; chroot /r /bin/bash /plan.sh' | tee "$out/$label.log"
