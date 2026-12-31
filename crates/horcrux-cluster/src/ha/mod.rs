@@ -4,6 +4,7 @@
 
 #![allow(dead_code)]
 
+pub mod fence_inventory;
 pub mod fencing;
 
 use crate::cluster::balancer::{ClusterBalancer, NodeResources, VmResources};

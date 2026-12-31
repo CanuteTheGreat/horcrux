@@ -476,10 +476,24 @@ entry, an inventory address that is not a plain host name or IP address (no URI)
 and any credential file or credential directory that is not private to root. IPMI
 reads its password through `-f FILE` and SNMP its community from a private
 `SNMPCONFPATH`, so no secret is on a command line. Argument layouts are fixed, a
-tool gets 30 seconds, and its output is capped. With the helper switch off the
-same checks run in-process, so a device configured only through the API (address,
-port, interface, outlet or domain options, credentials in the device record) is
-no longer used for these three agent types: add the node to `fence.toml` first.
+tool gets 30 seconds, and its output is capped.
+
+With the helper switch on, the administrator writes `fence.toml` and the credential
+files, as described above; the API never creates them. With the switch off the API
+is root and calls the same operation in-process. Before each such call it renders a
+private inventory from the device records (`ha/fence_inventory.rs`): `fence.toml`
+and the credential files, root-owned, mode 0600, written by atomic rename, so the same
+fence happens as before. Only records that map exactly onto the operation are
+rendered: IPMI, iLO or DRAC with user, password, the standard port and the lanplus
+interface; SNMP with `outlet_oid`, a plain community and the default on/off values
+(`i 1`, `i 2`) and an optional `reboot_value` of the form `i N`; libvirt on the
+local system socket (empty address or `qemu:///system`, domain from the `domain`
+option or the node name). A record with another port, interface, URI, value layout
+or no credentials is not rendered and its fence is refused. The inventory is keyed
+by node, so one device per node is rendered (lowest priority number first). A
+`fence.toml` without the renderer's marker line is the administrator's and is never
+overwritten; the credentials of a record that disappears are removed. The operation
+itself never takes an address, OID, URI or password from a request.
 Redfish, SSH and watchdog devices are unchanged.
 
 `sys_group_member` only adds or removes a non-root user in a `horcrux-*` group.

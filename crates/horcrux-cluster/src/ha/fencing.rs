@@ -399,6 +399,22 @@ impl FencingManager {
                 FencingAction::Status => FenceVerb::Status,
             };
             let target = device.node.clone();
+            if !client::is_remote() {
+                // root API, in-process operation: it reads the same root-owned inventory as the helper does
+                let records = self.list_devices().await;
+                if let Err(e) = tokio::task::spawn_blocking(move || {
+                    super::fence_inventory::render(
+                        std::path::Path::new(super::fence_inventory::DIR),
+                        &records,
+                    )
+                })
+                .await
+                .map_err(std::io::Error::other)
+                .and_then(|r| r)
+                {
+                    warn!("cannot render the fence inventory from the device records: {e}");
+                }
+            }
             return match tokio::task::spawn_blocking(move || {
                 client::backend().call(Op::FenceAction {
                     agent,
