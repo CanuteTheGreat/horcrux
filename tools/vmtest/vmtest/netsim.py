@@ -11,26 +11,54 @@ Root-only alternative: `Network(kind="bridge", bridge="br0")` hands QEMU
 from __future__ import annotations
 
 import os
+import queue
 import random
 import socket
 import struct
 import threading
 import time
 
+PORT_QUEUE = 512          # frames a port may have waiting for its QEMU (a real switch port has a buffer too)
+
 
 class _Port:
-    def __init__(self, sock, addr):
+    """One QEMU's connection. send() never blocks: the frame goes into a bounded queue that a writer thread of this port empties.
+
+    A QEMU that stops reading its network socket (stopped, frozen, a guest that is not running) fills the socket buffer. Before,
+    the sender sat in sendall() on the thread that was switching a frame from ANOTHER port, so one full socket stopped every port
+    and the whole program (run 71550: the harness hung 3 h 20 min). Now that frame is dropped, as a real switch drops a frame for a
+    port whose buffer is full, and it is counted (`drops`, and the hub's stats["queue_dropped"])."""
+
+    def __init__(self, sock, addr, on_drop=None):
         self.sock, self.addr = sock, addr
         self.node: str | None = None          # resolved from the source MAC of the first frame
         self.lock = threading.Lock()
         self.alive = True
+        self.drops = 0
+        self.q: queue.Queue = queue.Queue(PORT_QUEUE)
+        self.on_drop = on_drop
+        threading.Thread(target=self._writer, daemon=True).start()
 
     def send(self, frame: bytes):
+        if not self.alive:
+            return
         try:
-            with self.lock:
-                self.sock.sendall(struct.pack(">I", len(frame)) + frame)
-        except OSError:
-            self.alive = False
+            self.q.put_nowait(struct.pack(">I", len(frame)) + frame)
+        except queue.Full:
+            self.drops += 1
+            if self.on_drop:
+                self.on_drop(self)
+
+    def _writer(self):
+        while self.alive:
+            try:
+                data = self.q.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            try:
+                self.sock.sendall(data)          # may block, but only this port's writer
+            except OSError:
+                self.alive = False
 
 
 class Hub:
@@ -45,7 +73,7 @@ class Hub:
         self.blocked: set[tuple[str, str]] = set()  # (src node, dst node): frames dropped
         self.loss: dict = {}
         self.delay: dict = {}
-        self.stats = {"forwarded": 0, "dropped": 0, "vlan_dropped": 0}
+        self.stats = {"forwarded": 0, "dropped": 0, "vlan_dropped": 0, "queue_dropped": 0}
         self.events: list[str] = []
         self.lock = threading.Lock()
         self._stop = False
@@ -120,10 +148,15 @@ class Hub:
                 s, addr = self.srv.accept()
             except OSError:
                 return
-            p = _Port(s, addr)
+            p = _Port(s, addr, self._queue_drop)
             with self.lock:
                 self.ports.append(p)
             threading.Thread(target=self._rx, args=(p,), daemon=True).start()
+
+    def _queue_drop(self, port):
+        self.stats["queue_dropped"] += 1
+        if self.stats["queue_dropped"] in (1, 100, 10000):          # evidence, not a flood of lines
+            self._log(f"port {port.node or port.addr}: its QEMU does not read, frame dropped (total {self.stats['queue_dropped']})")
 
     def _recv_exact(self, s, n):
         buf = b""

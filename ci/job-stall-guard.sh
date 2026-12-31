@@ -3,8 +3,13 @@
 # `start` (first step of a job, after checkout) launches a detached watchdog inside the job container. It polls every
 # JOB_STALL_POLL s (default 60) and counts as progress ANY of:
 #   1. CPU time of the job's processes grew (utime+stime incl. reaped children, /proc)
-#   2. bytes written by any process changed (/proc/PID/io wchar: step output, logs, files)
-#   3. a file changed under the workspace, /tmp, $HOME/.cargo (and JOB_STALL_DIRS)
+#   2. at least JOB_STALL_IO_BYTES (default 256) more bytes were written by the job's processes since the last poll
+#      (/proc/PID/io wchar: step output, logs, files). Emulators (qemu-system-*) are not counted: they write an eventfd
+#      counter all the time, however idle the guest is. A trickle below the limit (an idle virtual switch writing its pcap)
+#      is not progress either (run 71550: 6106 bytes of pcap in 3 h 20 min kept "idle=0s last=output" alive for 3 h 20 min
+#      with the whole step blocked in a send)
+#   3. a file changed under the workspace, /tmp, $HOME/.cargo (and JOB_STALL_DIRS), disk images, packet captures and
+#      sockets of VMs excepted (an idle guest writes its journal and answers ARP; JOB_STALL_NOISE adds more -name patterns)
 #   4. a sibling container of this run (name contains $HX_RUN_TAG, else the run id) used CPU or logged a line
 # No progress for JOB_STALL_MIN minutes (default 20): the watchdog writes a message naming the last step (the last
 # `mem-probe.sh mark`, else the running step script matched in the workflow), stops the run's tagged sibling containers and
@@ -33,7 +38,11 @@ io_bytes() { # bytes written by every process except the watchdog and its helper
   own=$(own_pids)
   # kernels without task io accounting (no /proc/PID/io): a changing set of processes (a loop that spawns its commands) stands in for output
   [ -r /proc/self/io ] || { ps -eo pid=,ppid= | awk -v me="$WATCH_PID" '{pp[$1]=$2} END{for (p in pp) { q=p; o=0; while (q>1) { if (q==me) { o=1; break } q=pp[q] } if (!o) print p } }' | sort -n | cksum; return; }
-  for d in /proc/[0-9]*; do pid=${d#/proc/}; case " $own " in *" $pid "*) continue;; esac; files+=("$d/io"); done
+  for d in /proc/[0-9]*; do
+    pid=${d#/proc/}; case " $own " in *" $pid "*) continue;; esac
+    comm=; read -r comm < "$d/comm" 2>/dev/null; case $comm in qemu-system*) continue;; esac
+    files+=("$d/io")
+  done
   cat "${files[@]}" 2>/dev/null | awk '/^wchar/{s+=$2} END{print s+0}'
 }
 last_step() {
@@ -66,7 +75,9 @@ sibling_activity() { # 0 when a sibling container of this run used CPU or logged
 files_changed() {
   local d; for d in ${JOB_STALL_DIRS:-${GITHUB_WORKSPACE:-.} /tmp $HOME/.cargo}; do
     [ -d "$d" ] || continue
-    [ -n "$(find "$d" -xdev \( -path "$dir" -o -path /tmp/mem-probe \) -prune -o -type f -newer "$dir/mark" -print -quit 2>/dev/null)" ] && return 0
+    # shellcheck disable=SC2086 # JOB_STALL_NOISE is a list of -name patterns
+    [ -n "$(find "$d" -xdev \( -path "$dir" -o -path /tmp/mem-probe \) -prune -o -type f -newer "$dir/mark" \
+        ! -name '*.pcap' ! -name '*.qcow2' ! -name '*.qcow' ! -name '*.img' ! -name '*.raw' ! -name '*.vmdk' ! -name '*.sock' ${JOB_STALL_NOISE:-} -print -quit 2>/dev/null)" ] && return 0
   done; return 1
 }
 watch() {
@@ -75,10 +86,15 @@ watch() {
   local hb c i prev_c prev_i t sig=start
   hb=$(date +%s); prev_c=$(cpu_ticks); prev_i=$(io_bytes)
   while :; do
-    sleep "$poll"; t=$(date +%s)
+    # `wait` returns at once on TERM (report stops the watchdog): a plain `sleep` would keep it, and its children, alive for a poll
+    sleep "$poll" & wait $! || exit 0
+    t=$(date +%s)
     c=$(cpu_ticks); i=$(io_bytes)
     [ "$c" -ge $(( prev_c + ${JOB_STALL_CPU_TICKS:-100} )) ] && { hb=$t; sig=cpu; }
-    [ "$i" != "$prev_i" ] && { hb=$t; sig=output; }
+    case $i$prev_i in
+      *[!0-9]*) [ "$i" != "$prev_i" ] && { hb=$t; sig=output; } ;;   # no io accounting: the set of processes stands in for output
+      *) [ "$i" -ge $(( prev_i + ${JOB_STALL_IO_BYTES:-256} )) ] && { hb=$t; sig=output; } ;;
+    esac
     files_changed && { hb=$t; sig=files; }
     sibling_activity && { hb=$t; sig=sibling-container; }
     prev_c=$c; prev_i=$i; touch "$dir/mark"
@@ -110,7 +126,7 @@ case ${1:-} in
   watch) watch ;;
   report)
     [ -f "$dir/stalled" ] && { echo "::error::$(head -n1 "$dir/stalled")"; echo "--- process tree at the stall ---"; tail -n +2 "$dir/stalled"; }
-    [ -f "$dir/pid" ] && kill "$(cat "$dir/pid")" 2>/dev/null
+    [ -f "$dir/pid" ] && kill -KILL "$(cat "$dir/pid")" 2>/dev/null   # KILL: a watchdog that inherited an ignored TERM must still stop
     tail -n 5 "$dir/log" 2>/dev/null; exit 0 ;;
   *) echo "usage: $0 start|report" >&2; exit 2 ;;
 esac

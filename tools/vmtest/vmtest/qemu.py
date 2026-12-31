@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import struct
@@ -18,6 +19,7 @@ import threading
 import time
 import zlib
 
+SEND_WAIT = 10.0           # seconds a typed line may wait for a console that does not read (see Qemu.send)
 HOST_ARCH = {"amd64": "x86_64", "arm64": "aarch64"}.get(os.uname().machine.lower(), os.uname().machine.lower())
 ARCHS = {   # machine args ported from build/live-iso/common/qemu-test.py (x86_64 is the CI-proven one)
     "x86_64": dict(qemu="qemu-system-x86_64", nic="virtio-net-pci", vga=["-device", "VGA"]),
@@ -188,10 +190,33 @@ class Qemu:
 
     # ---- serial --------------------------------------------------------------------
     def send(self, s):
-        try:
-            self.sock.sendall(s.encode() if isinstance(s, str) else s)
-        except OSError:
-            pass
+        """Type `s` on the serial console. Never waits for ever: a guest that does not read its console (no getty, a stopped
+        VM, a full UART queue) fills the socket, and a blocking send stopped the whole harness for 3 h 20 min (run 71550, bootoff).
+        What does not fit within SEND_WAIT seconds is dropped, counted in `send_dropped` and noted in the serial log."""
+        data = s.encode() if isinstance(s, str) else s
+        end = time.time() + SEND_WAIT
+        while data:
+            try:
+                n = self.sock.send(data, socket.MSG_DONTWAIT)
+            except (BlockingIOError, InterruptedError):
+                n = 0
+            except OSError:
+                return
+            data = data[n:]
+            left = end - time.time()
+            if data and left <= 0:
+                self.send_dropped = getattr(self, "send_dropped", 0) + len(data)
+                try:
+                    self.log.write(f"\n[vmtest: console not read for {SEND_WAIT:g}s, {len(data)} typed byte(s) dropped]\n".encode())
+                    self.log.flush()
+                except (AttributeError, ValueError, OSError):
+                    pass
+                return
+            if data:
+                try:
+                    select.select([], [self.sock], [], min(left, 0.5))
+                except (OSError, ValueError):
+                    return
 
     def expect(self, pat, timeout, consume=True):
         """Search not-yet-consumed serial output for `pat`; returns the match or None."""
