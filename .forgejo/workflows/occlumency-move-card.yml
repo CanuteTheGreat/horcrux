@@ -120,6 +120,7 @@ jobs:
              $F/horcrux-handover-revert.service $F/horcrux-occlumency.initd $F/horcrux-occlumency.service $W/art/
           cp gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.initd gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.service $W/art/
           cp gentoo/sys-apps/horcrux-be/files/be.py $W/art/be.py
+          cp keys/release-signing.asc $W/art/release-signing.asc
       - name: Fetch the image and install the base machine
         run: |
           curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso

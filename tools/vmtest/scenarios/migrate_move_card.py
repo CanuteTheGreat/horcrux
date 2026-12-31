@@ -199,6 +199,8 @@ def define(args):
             H.succeed(f"mkdir -p $(dirname {dst}) && curl -sf --retry 3 {url}/{f} -o {dst}.new && chmod {mode} {dst}.new && mv {dst}.new {dst}", timeout=600)
         # the installed image has no setpriv (util-linux without USE=caps; the ebuild now asks for it): the net VM's unprivileged start needs it
         H.succeed(f"command -v setpriv >/dev/null || {{ curl -sf {url}/setpriv -o /usr/bin/setpriv && chmod 755 /usr/bin/setpriv; [ -e /usr/lib64/libcap-ng.so.0 ] || curl -sf {url}/libcap-ng.so.0 -o /usr/lib64/libcap-ng.so.0; }}; setpriv --version")
+        # the net VM's start checks the pinned release key; the published horcrux-netvm package does not ship it yet (horcrux-netvm-1-r1 does): stand-in
+        H.succeed(f"test -s /usr/share/horcrux/keys/release-signing.asc || {{ mkdir -p /usr/share/horcrux/keys && curl -sf {url}/release-signing.asc -o /usr/share/horcrux/keys/release-signing.asc; }}; test -s /usr/share/horcrux/keys/release-signing.asc")
         lib = "/usr/libexec/horcrux-occlumency"
         H.succeed(f"mkdir -p {lib}")
         for f in ("horcrux-handover", "horcrux-handover-test", "vfio-claim"):
