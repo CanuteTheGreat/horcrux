@@ -77,7 +77,14 @@ def define(args):
             again(lambda: n.succeed(f"mkdir -p {LOGDIR}; if [ ! -e {LOGDIR}/{name}.started ]; then rm -f {LOGDIR}/{name}.rc; touch {LOGDIR}/{name}.started; "
                                     f"echo {b64} | base64 -d > {LOGDIR}/{name}.sh; (setsid sh {LOGDIR}/{name}.sh </dev/null >/dev/null 2>&1 &); fi"), name)
             n.wait_until(lambda: n.execute(f"test -e {LOGDIR}/{name}.log", 30)[0] == 0, 180, 5, f"{name} to start")
-            n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
+            try:
+                n.wait_until(lambda: n.execute(f"test -s {LOGDIR}/{name}.rc", 30)[0] == 0, timeout, 10, name)
+            except Timeout:
+                # a step that ran into its time limit must leave its own evidence: what it printed so far, what runs, what the tree config is
+                diag = n.execute(f"(date; echo == log; tail -c 3000 {LOGDIR}/{name}.log; echo == ps; ps -eo etime,args | grep -E '[r]sync|[g]it |[e]merge|[e]maint' | cut -c1-200; echo == repos; "
+                                 f"cat /etc/portage/repos.conf/* /usr/share/portage/config/repos.conf 2>/dev/null | grep -E '^\\[|sync-' ; echo == net; ip -br a; df -h /var/db/repos | tail -1) 2>&1", 60)[1]
+                open(os.path.join(out, f"{name}-timeout.txt"), "w").write(diag)
+                raise
             rc = int(again(lambda: n.succeed(f"cat {LOGDIR}/{name}.rc"), name).strip())
             again(lambda: n.get_file(f"{LOGDIR}/{name}.log", os.path.join(out, f"{name}.log")), name)
             return rc, open(os.path.join(out, f"{name}.log"), errors="replace").read()
@@ -147,12 +154,21 @@ def define(args):
         if base:
             m.note("update-skipped", True, "resumed from a base made after the update")
         else:
+            # what the image shipped, to tell later that the normal update brought a NEWER manager (new CLI) BEFORE the role is applied
+            v0 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
+            t0 = time.time()
             rc, log = bg("sync", "emaint sync -a", int(args.get("sync_timeout", 1500)))
-            m.check("emaint-sync", rc == 0, log[-400:])
+            m.check("emaint-sync", rc == 0, "%d s; %s" % (time.time() - t0, log[-400:]))
             rc, log = bg("world", "emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world", int(args.get("update_timeout", 14400)))
             src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
             sh("etc-update --automode -5 || dispatch-conf || true", 600)
+            v1 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
+            has_netvm = sh("horcrux netvm --help >/dev/null 2>&1; echo $?", 60)[1].strip().endswith("0")
+            # the update-first rule: the image's manager predates the role/net VM commands; the ordinary update must bring them. If it did not, the
+            # step that follows (role apply) would hit the old error, so this is the finding, named here and not three phases later.
+            m.check("manager-updated-by-the-normal-update", has_netvm and v0 != v1,
+                    "before the update:\n%s\nafter the update:\n%s\n`horcrux netvm` exists: %s" % (v0, v1, has_netvm))
             reboot("the update")
             if args.get("save_base"):
                 d = args["save_base"]

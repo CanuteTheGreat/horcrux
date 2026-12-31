@@ -47,5 +47,21 @@ class Lane(unittest.TestCase):
         self.assertIn("LAB DIFFERENCE", SC)
 
 
+class UpdateFirst(unittest.TestCase):
+    """A user with an older image gets the new program by the normal package update; the lane proves that order and the guide says it."""
+
+    def test_the_update_proves_a_newer_manager_before_the_role(self):
+        upd = SC.index("manager-updated-by-the-normal-update")
+        self.assertLess(SC.index("emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world"), upd)
+        self.assertLess(upd, SC.index('m.phase("the role'))
+
+    def test_a_step_that_times_out_leaves_its_evidence(self):
+        self.assertIn("-timeout.txt", SC)
+
+    def test_the_guide_says_update_before_the_role(self):
+        g = open(os.path.join(ROOT, "docs/OCCLUMENCY-QUICKSTART.md")).read()
+        self.assertRegex(g, r"(?i)update first, before step 3")
+
+
 if __name__ == "__main__":
     unittest.main()

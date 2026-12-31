@@ -26,6 +26,8 @@ emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world
 
 Nothing is compiled on your machine. If Portage says a package has no binary, that is a bug of ours: please report it with the package name.
 
+**Do this update first, before step 3.** An installation older than this guide carries an older `horcrux` program that does not know `horcrux netvm` and whose `horcrux role apply --emerge` stops with a Portage error about a package set it cannot resolve. The update above brings the current program as an ordinary package; you do not need a new image. Check it with `horcrux netvm --help` (it must print the sub-commands) before you continue. If `horcrux role apply` already failed that way, run the two commands above, look at `horcrux role status` to see where it stopped, and apply again.
+
 ## 3. Turn the IOMMU on in the kernel, then switch the role on (a fresh install only; an installed host with guests uses [MIGRATE-TO-OCCLUMENCY.md](MIGRATE-TO-OCCLUMENCY.md))
 
 The firmware setting is not enough: the **running kernel** must have the IOMMU on, or `horcrux role preflight` says `NO-GO` (`iommu.enabled`) and `apply` refuses. On Intel add
