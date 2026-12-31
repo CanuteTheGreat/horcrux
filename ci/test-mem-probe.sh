@@ -55,7 +55,10 @@ echo "$out" | grep -q 'job process limit' || { echo "FAIL: no process-limit mess
 mkdir -p "$t/bin"
 printf '#!/bin/sh\necho "Security violation: Requested utility \`date\` does not match executable name" >&2\nexit 1\n' > "$t/bin/date"; chmod +x "$t/bin/date"
 echo 103 > "$t/cg/pids.current"
+# the sampler `report` killed may still be dying (a slow runner): wait for it, so `start` begins a fresh one and truncates the files of the cases above
+for _ in $(seq 50); do kill -0 "$(cat "$t/probe/pid")" 2>/dev/null || break; sleep 0.2; done
 PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" start; sleep 2.5
+: > "$t/probe/forkfail"; : > "$t/probe/loop.err"; sleep 1.5
 out="$(PATH="$t/bin:$PATH" bash "$here/mem-probe.sh" report 2>&1)" || { echo "FAIL: report red because date was refused: $out"; exit 1; }
 echo "$out" | grep -q 'job process limit' && { echo "FAIL: process-limit error because date was refused"; exit 1; }
 awk 'NF>=5 && $1>1000000000 {n++} END{exit !(n>=1)}' "$t/probe/samples" || { echo "FAIL: samples carry no real time stamp"; exit 1; }
