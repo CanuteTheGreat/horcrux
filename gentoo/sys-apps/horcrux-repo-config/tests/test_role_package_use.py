@@ -14,7 +14,7 @@ def rd(*p):
 
 class RolePackageUse(unittest.TestCase):
     def test_netvm_needs_util_linux_caps_and_the_host_gets_it(self):
-        eb = rd("sys-apps", "horcrux-netvm", "horcrux-netvm-1.ebuild")
+        eb = rd("sys-apps", "horcrux-netvm", "horcrux-netvm-1-r1.ebuild")
         self.assertRegex(eb, r"sys-apps/util-linux\[caps\]")
         use = rd("sys-apps", "horcrux-repo-config", "files", "horcrux-roles.use")
         self.assertRegex(use, r"(?m)^sys-apps/util-linux\s+caps\s*$")

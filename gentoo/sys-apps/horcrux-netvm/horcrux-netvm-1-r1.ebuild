@@ -24,9 +24,14 @@ RDEPEND="
 	net-firewall/nftables
 	sys-apps/util-linux[caps]
 	sys-apps/acl
+	sec-keys/openpgp-keys-errantsolutions
 "
 
+# The host pins the release key at /usr/share/horcrux/keys/release-signing.asc (crates/horcrux-netvm config default `update_proxy.trust_key`) and refuses to adopt
+# an image without it (whole-path lab 2026-12-31: `horcrux netvm image adopt` -> "trust key ...: No such file or directory"). No package shipped that path.
 src_install() {
+	dodir /usr/share/horcrux/keys
+	dosym ../../openpgp-keys/errantsolutions.asc /usr/share/horcrux/keys/release-signing.asc
 	newinitd "${FILESDIR}"/horcrux-netvm.initd horcrux-netvm
 	systemd_dounit "${FILESDIR}"/horcrux-netvm.service
 }
