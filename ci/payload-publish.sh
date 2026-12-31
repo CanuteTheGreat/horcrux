@@ -105,9 +105,19 @@ gate)
   force=${PAYLOAD_FORCE:-no}
   # PAYLOAD_SHA_OVERRIDE (workflow_dispatch input `sha`, only together with dry=yes): build and CHECK this commit, publish nothing. It lets the exact tree
   # of a branch go through build + update check before it is on main.
-  if [ -n "${PAYLOAD_SHA_OVERRIDE:-}" ] && [ "${PAYLOAD_DRY:-no}" != yes ]; then out_kv go no; out_kv reason "a sha input needs dry=yes"; exit 0; fi
+  # Without dry=yes the sha must be a commit of main that has a green ci.yml push run (it can be an older one than the newest: a payload built from it
+  # earlier, `payload_run`, is then published without building again)
+  if [ -n "${PAYLOAD_SHA_OVERRIDE:-}" ] && [ "${PAYLOAD_DRY:-no}" != yes ]; then
+    full=$(git rev-parse "${PAYLOAD_SHA_OVERRIDE}^{commit}" 2>/dev/null) || { out_kv go no; out_kv reason "unknown commit ${PAYLOAD_SHA_OVERRIDE}"; exit 0; }
+    git merge-base --is-ancestor "$full" origin/main 2>/dev/null || { out_kv go no; out_kv reason "$full is not on main: a sha input without dry=yes must be a commit of main"; exit 0; }
+    cir=$(curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=ci.yml&branch=main&status=success&limit=50" \
+      | FULL=$full python3 -I -c 'import json,os,sys
+for r in json.load(sys.stdin)["workflow_runs"]:
+    if r.get("prettyref")=="main" and r.get("event")=="push" and r["commit_sha"]==os.environ["FULL"]: print(r["id"]); break') || cir=""
+    [ -n "$cir" ] || { out_kv go no; out_kv reason "no green ci.yml push run on main for $full"; exit 0; }
+  fi
   # 1. the newest main commit whose ci.yml run on main is green
-  if [ -n "${PAYLOAD_SHA_OVERRIDE:-}" ]; then ci="$(git rev-parse "${PAYLOAD_SHA_OVERRIDE}^{commit}") dry"; else
+  if [ -n "${PAYLOAD_SHA_OVERRIDE:-}" ]; then ci="$(git rev-parse "${PAYLOAD_SHA_OVERRIDE}^{commit}") ${cir:-dry}"; else
   ci=$(curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=ci.yml&branch=main&status=success&limit=30" \
     | python3 -I -c 'import json,sys
 rs=[r for r in json.load(sys.stdin)["workflow_runs"] if r.get("prettyref")=="main" and r.get("event")=="push"]
@@ -213,7 +223,8 @@ build)
   for need in usr/bin/horcrux usr/bin/horcrux-api usr/bin/horcrux-relay usr/bin/horcrux-helperd usr/share/horcrux/ui/index.html usr/share/horcrux/build-info; do
     printf '%s\n' "$list" | grep -qx "$need" || { echo "the tarball lacks $need"; exit 1; }
   done
-  zstd -dc "$t" | tar -xO usr/share/horcrux/build-info | grep -qx "COMMIT=$sha" || { echo "build-info does not name commit $sha"; exit 1; }
+  bi=$(zstd -dc "$t" | tar -xO usr/share/horcrux/build-info)
+  printf '%s\n' "$bi" | grep -qx "COMMIT=$sha" || { echo "build-info does not name commit $sha"; exit 1; }
   n=horcrux-payload-src-$(git rev-parse --short=12 HEAD)-$arch.tar.zst
   cp "$t" "$outdir/$n"; rm -rf "$stage"
   ls -l "$outdir/$n"
@@ -237,7 +248,8 @@ publish)
   for arch in x86_64 aarch64; do
     staged=horcrux-payload-src-$s12-$arch.tar.zst; f=$dir/$staged
     [ -s "$f" ] || { echo "no built payload $f (did the $arch build job's artifact arrive?)"; exit 1; }
-    zstd -dc "$f" | tar -t | grep -qx usr/bin/horcrux-helperd || { echo "$staged is not a manager tarball"; exit 1; }
+    lst=$(zstd -dc "$f" | tar -t)   # (a list in a variable: `| grep -q` ends the pipe early and pipefail then calls it a failure)
+    printf '%s\n' "$lst" | grep -qx usr/bin/horcrux-helperd || { echo "$staged is not a manager tarball"; exit 1; }
     final=$dir/horcrux-manager-$pv-$arch.tar.zst
     cp "$f" "$final"
     echo "$(sha256sum "$final" | cut -d' ' -f1) $arch" >> "$tmpd/sums"
