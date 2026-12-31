@@ -110,7 +110,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: frames-migrated-install
-          retention-days: 7
+          retention-days: 3
           path: ${{ env.OUT }}/frames
           if-no-files-found: warn
       - name: Job stall guard report

@@ -94,7 +94,7 @@ jobs:
         if: always()
         with:
           name: svcvm-migrated-${{ matrix.name }}
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/svcvm-migrated-out/*/result.json
             /tmp/svcvm-migrated-out/*/svcvm-*

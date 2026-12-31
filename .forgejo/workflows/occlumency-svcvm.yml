@@ -130,7 +130,7 @@ jobs:
         if: always()
         with:
           name: svcvm-report
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/occ-svcvm/result/result.json
             /tmp/occ-svcvm/result/l1-serial.log

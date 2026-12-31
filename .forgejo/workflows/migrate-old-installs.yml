@@ -110,7 +110,7 @@ jobs:
         if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
         with:
           name: migrate-${{ matrix.name }}
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/migrate-out/*/result.json
             /tmp/migrate-out/*/migrate-*

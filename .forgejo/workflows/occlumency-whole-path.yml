@@ -81,7 +81,7 @@ jobs:
         if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.init) }}
         with:
           name: whole-path-${{ matrix.init }}
-          retention-days: 14
+          retention-days: 3
           path: |
             /tmp/whole-path-out/*/result.json
             /tmp/whole-path-out/*/*.log

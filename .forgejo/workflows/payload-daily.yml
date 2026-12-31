@@ -225,7 +225,7 @@ jobs:
         if: always()
         with:
           name: payload-check-${{ matrix.init }}
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/payload-check-out/*/result.json
             /tmp/payload-check-out/*/payload-emerge.log

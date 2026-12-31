@@ -84,7 +84,7 @@ jobs:
         uses: actions/upload-artifact@v3
         with:
           name: clipboard-e2e
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/clipboard-e2e-out/*
             /tmp/clipboard-e2e.log

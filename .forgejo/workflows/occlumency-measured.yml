@@ -87,7 +87,7 @@ jobs:
         if: always()
         with:
           name: measured-swtpm-log
-          retention-days: 7
+          retention-days: 3
           path: /tmp/swtpm.log
 
   nested:
@@ -153,7 +153,7 @@ jobs:
         if: always()
         with:
           name: measured-${{ matrix.name }}
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/measured-out/*/result.json
             /tmp/measured-out/*/measured-proof.json

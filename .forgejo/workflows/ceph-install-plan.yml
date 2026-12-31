@@ -53,7 +53,7 @@ jobs:
         if: always()
         with:
           name: ceph-plan-${{ matrix.init }}
-          retention-days: 7
+          retention-days: 3
           path: /tmp/ceph-plan-out/*
       - name: Job stall guard report
         if: always()

@@ -87,7 +87,7 @@ jobs:
         if: always()
         with:
           name: kernel-report
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/occ-kernel/loc.json
             /tmp/occ-kernel/fragment-check.txt
@@ -146,7 +146,7 @@ jobs:
         if: always()
         with:
           name: netvm-report
-          retention-days: 7
+          retention-days: 3
           path: |
             /tmp/occ-netvm/result/result.json
             /tmp/occ-netvm/result/l1-serial.log

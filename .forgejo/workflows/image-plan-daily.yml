@@ -54,7 +54,7 @@ jobs:
         if: always()
         with:
           name: plan-${{ matrix.edition }}
-          retention-days: 7
+          retention-days: 3
           path: /tmp/plan-out/*
       - name: Job stall guard report
         if: always()

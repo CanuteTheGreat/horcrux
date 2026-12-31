@@ -157,7 +157,7 @@ jobs:
       - uses: actions/upload-artifact@v3
         with:
           name: horcrux-console-msi
-          retention-days: 7
+          retention-days: 1
           path: dist/horcrux-console-*-x64.msi
 
       # picked up by the UX screenshot review of the desktop client
