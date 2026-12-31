@@ -3053,6 +3053,45 @@ sync
             return ""       # headless gates need the late network (chrony step, first-boot tree sync); the offline install is proven by the flows without them
         return ",restrict=on"
 
+    def image_faults(self):
+        """the first boot of the image itself, before any update: the known faults of a published image (KNOWN_IMAGE_FAULTS) and the revision that repairs each"""
+        for name, test, pkg, fixed, why in KNOWN_IMAGE_FAULTS:
+            cat, pn = pkg.split("/")
+            rc, out = ssh(FWD_SSH, self.key, f"{test}; echo VER=$(ls -d /var/db/pkg/{cat}/{pn}-[0-9]* 2>/dev/null | head -1 | sed 's#.*/{pn}-##')", timeout=60)
+            ver = (re.search(r"VER=(\S*)", out) or [None, ""])[1]
+            present = "FAULT" in out
+            ok, txt = image_fault_verdict(ver, fixed, present)
+            self.step(f"image-known-fault-{name}", ok, f"{txt}; {why}; " + " ".join(re.findall(r"FAULT [^\n]*", out))[:160])
+
+    UPDATER_FINDING_SH = r"""
+S=$(cat /var/tmp/pf-fallback.start 2>/dev/null); E=$(cat /var/tmp/pf-fallback.end 2>/dev/null)
+echo "UPDATER-SECONDS $(( ${E:-0} - ${S:-0} ))"
+L=/var/tmp/pf-fallback.log
+echo "UPDATER-BINARY $(grep -c '^>>> Emerging binary' $L)"
+grep -E '^>>> Emerging \([0-9]+ of [0-9]+\) ' $L | sed -E 's/^>>> Emerging \([0-9]+ of [0-9]+\) ([^ ]+).*/\1/' | while read -r a; do
+  s=$(grep -F '>>> emerge (' /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
+  e=$(grep -F '::: completed emerge (' /var/log/emerge.log | grep -F " $a to " | tail -1 | cut -d: -f1)
+  echo "UPDATER-SOURCE $a secs=$(( ${e:-0} - ${s:-0} ))"
+done
+echo UPDATER-DONE
+"""
+
+    def updater_finding(self, G):
+        """what the on-box updater had to build from source (a user's machine builds it too): a FINDING, written with times to <out>/updater-finding.txt and the log.
+        Never red by itself; the updater's own exit code is the step above."""
+        import base64
+        rc, out = G("echo " + base64.b64encode(self.UPDATER_FINDING_SH.encode()).decode() + " | base64 -d | sh", 120)
+        lines = [l for l in out.splitlines() if l.startswith("UPDATER-")]
+        src = [l for l in lines if l.startswith("UPDATER-SOURCE")]
+        txt = "\n".join(lines)
+        print("FINDING the on-box updater of the old image:\n" + txt, flush=True)
+        try:
+            with open(os.path.join(self.a.out, "updater-finding.txt"), "w") as f:
+                f.write(txt + "\n")
+        except OSError:
+            pass
+        self.step("updater-source-builds-recorded", "UPDATER-DONE" in out, f"{len(src)} package(s) built from source: " + "; ".join(l.split(None, 1)[1] for l in src)[:300])
+
     def packages_checks(self):
         """--packages online: what a user gets. The installed system must have today's packages: the installer's own update (package-update.json) or, for an
         image whose installer predates the stage, one binary-only emerge in the guest; then nothing is pending, nothing was compiled."""
@@ -3068,26 +3107,28 @@ sync
         self.step("package-update-result-recorded", bool(st) or not a.require_installer_update, f"status={st or 'absent (image predates the update stage)'} packages={res.get('packages', '-')} installed={res.get('installed_version', '-')}")
         if a.require_installer_update and reach:
             self.step("installer-updated-packages", st in ("updated", "current"), f"status={st} reason={res.get('reason', '')[:120]}")
-        upd = ["emerge", "--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--rebuilt-binaries=n", "--getbinpkg", "--binpkg-respect-use=y", "--quiet-build=y", "--ask=n", "--color=n", "@world"]
         if st not in ("updated", "current"):
-            # the first online boot of an image without the installer stage: configuration packages first, then @world, binary only
+            # An image whose installer has no update stage (or whose installer update did not run): the machine is brought current exactly as a user's machine is, by
+            # the on-box updater with its own settings (`horcrux-autoupdate run`: overlay + tree sync, binaries first, the small file-only overlay packages from their
+            # ebuild; --ignore-hold only lifts this test's own hold against the hourly cron). 2026-12-31 PM decision: the test used to take binary packages only, and
+            # the overlay packages (horcrux-core-1-r25 ...) never reached the guest, because the binhost never publishes them.
             # an image older than the horcrux-release fix (ebuild pkg_postinst drops baselayout's claim on /usr/lib/os-release) still carries that claim, and the
             # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
             un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q \"^obj /usr/lib/os-release \" /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i \"\\\\#^obj /usr/lib/os-release #d\" $c; done; "   # no single quote: it is sent inside sh -c '...'
-            cfg = un + "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
-            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge --sync -q gentoo || emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; rc=$?; (eix-update -q >/dev/null 2>&1 || true); echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
+            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '" + un + "date +%s > /var/tmp/pf-fallback.start; rm -f /run/horcrux-autoupdate.hold; horcrux-autoupdate run > /var/tmp/pf-fallback.log 2>&1; rc=$?; "
+              ": > /run/horcrux-autoupdate.hold; (eix-update -q >/dev/null 2>&1 || true); date +%s > /var/tmp/pf-fallback.end; echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
             out = ""; rc = 255
-            for _ in range(int(T(3600)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
+            for _ in range(int(T(5400)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
                 time.sleep(20)
                 r, o = G("cat /var/tmp/pf-fallback.done 2>/dev/null && tail -15 /var/tmp/pf-fallback.log", 60)
                 if r == 0 and o.strip():
                     rc = int(o.split()[0]) if o.split()[0].isdigit() else 1; out = o; break
             detail = out.strip()[-160:].replace("\n", " | ")
-            if not (rc == 0 and "!!!" not in out):
-                # run 65329: the step ran into its time limit with NO detail. Say which package and why: the lines of the log that name it, else its tail
+            if rc != 0:
                 _, lg = G("grep -E 'no ebuilds built with USE|All binary packages that could satisfy|there are no binary packages|masked by|Change USE|is blocking|circular|ERROR:|^>>> Emerging \\(|^>>> Installing' /var/tmp/pf-fallback.log 2>/dev/null | tail -6; echo ---; tail -3 /var/tmp/pf-fallback.log 2>/dev/null", 60)
-                detail = ("no result in %d s" % int(T(3600)) if rc == 255 and not out else f"rc={rc}") + " | " + re.sub(r"\s+", " ", lg.replace("\n", " | "))[-330:]
-            self.step("update-binary-only-ok", rc == 0 and "!!!" not in out, detail)
+                detail = ("no result in %d s" % int(T(5400)) if rc == 255 and not out else f"rc={rc}") + " | " + re.sub(r"\s+", " ", lg.replace("\n", " | "))[-330:]
+            self.step("update-by-the-onbox-updater-ok", rc == 0 and "!!!" not in out, detail)
+            self.updater_finding(G)
         rc, out = G("emerge -p --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --rebuilt-binaries=n --getbinpkg --binpkg-respect-use=y --color=n @world 2>&1 | grep -E '^\\[(binary|ebuild)' | head -5; echo END", 900)
         pend_all = [l for l in out.splitlines() if l.startswith("[")]
         # a NEW SLOT of a package whose newer slot is installed (python 3.13 beside 3.14, pulled only by a binary built for both targets) is no old software:
@@ -3131,6 +3172,7 @@ sync
         rc, out = ssh(FWD_SSH, self.key, "echo KEYLOGIN-OK; sshd -T 2>/dev/null | grep -Ei '^(permitrootlogin|passwordauthentication) '; hostname; (cat /etc/timezone 2>/dev/null; readlink -f /etc/localtime); findmnt -no FSTYPE /; id -u")
         flat = out.strip().replace("\n", " | ")[:220]
         self.step("ssh-key-login-accepted", rc == 0 and "KEYLOGIN-OK" in out, flat)
+        self.image_faults()
         ssh(FWD_SSH, self.key, HOLD_UPDATER)   # no cron-started update under the remaining (slow, TCG) gates
         if a.packages == "online":
             self.packages_checks()
@@ -3214,6 +3256,35 @@ sync
 # 3 h hard deadline killed the other test of the shard. The hold is taken as early as the first ssh login (HOLD_UPDATER); a run that started before it and is still compiling after
 # 10 min is stopped (never while a -MERGING- dir exists: a merge in progress is always allowed to finish), because the test is about the image, not about the updater's build.
 HOLD_UPDATER = "mkdir -p /run; : > /run/horcrux-autoupdate.hold"
+
+# Known faults of a PUBLISHED image (2026-12-31, PM decision): what a machine installed from an image still has on its very first boot, BEFORE any update, and the
+# package revision whose normal update repairs it. The check lists them and says which revision repairs each; it fails again as soon as the image itself already
+# carries that revision (or a newer one) and still has the fault: then the image build, not the update, is broken. Every other check (health-first-boot) runs AFTER the
+# on-box updater, like on a user's machine. Add a fault with its own shell test (prints FAULT when it is present) and the revision that repairs it; drop it when
+# no published image is older than the repair any more.
+KNOWN_IMAGE_FAULTS = [
+    ("libvirt-directories-775",
+     "for d in /etc/libvirt/lxc /etc/libvirt/storage; do [ -d \"$d\" ] && [ \"$(stat -c %a \"$d\")\" != 755 ] && echo \"FAULT $d is $(stat -c %a \"$d\")\"; done; true",
+     "sys-apps/horcrux-core", "1-r25",
+     "libvirtd makes /etc/libvirt/lxc and /etc/libvirt/storage group-writable on its first start; horcrux-core >= 1-r25 owns them 0755 and repairs them in pkg_postinst"),
+]
+
+
+def _rev(v):
+    """'1-r25' -> (1, 25); '1' -> (1, 0); '0.1.0_p2026' -> (0, 1, 0, ...) good enough for the revisions of our own overlay packages"""
+    m = re.match(r"^([0-9][0-9.]*)(?:-r([0-9]+))?", v or "")
+    if not m:
+        return ((), 0)
+    return (tuple(int(x) for x in m.group(1).split(".") if x), int(m.group(2) or 0))
+
+
+def image_fault_verdict(installed, fixed_in, present):
+    """(ok, text) for one known fault of a published image. installed = version of the package on the image ('' = unknown), fixed_in = revision that repairs it."""
+    if not present:
+        return True, "not present"
+    if installed and _rev(installed) < _rev(fixed_in):
+        return True, f"known fault of this image (has {installed}), repaired by >= {fixed_in} (the update below)"
+    return False, f"the image has {installed or 'an unknown version'}, which is not older than the repairing {fixed_in}, and still has the fault: the IMAGE BUILD is broken"
 # Horcrux images carry sys-apps/horcrux-gpu (Portage's VIDEO_CARDS from the GPUs the machine has: the installer or first boot wrote it on this very machine). Other
 # projects built from this tree have no such tool: GPU-ABSENT is a pass for them. A Horcrux install without the file, or a failing doctor line, is a failure.
 GPU_CHECK = r"""
