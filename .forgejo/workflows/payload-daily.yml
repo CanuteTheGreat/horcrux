@@ -190,6 +190,7 @@ jobs:
           d=/tmp/pc/repo/app-emulation/horcrux-bin; mkdir -p "$d"
           cp -r gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild gentoo/app-emulation/horcrux-bin/files gentoo/app-emulation/horcrux-bin/metadata.xml "$d"/
           bash gentoo/app-emulation/horcrux-bin/bump-horcrux-bin.sh --dir "$d" --immutable --base "$BASE" --stamp "$STAMP" --sha256-x86_64 "$(sha256sum /tmp/pc/horcrux-manager-x86_64.tar.zst | cut -d' ' -f1)"
+          cp "$oe" "$d"/   # the newest published build's own ebuild: the VM installs it from the same local repository
           ls "$d"
       - name: Install the candidate over the newest published package
         env:

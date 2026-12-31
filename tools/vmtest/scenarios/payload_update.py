@@ -89,6 +89,14 @@ def define(args):
             if args.get("old_tarball"):
                 n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/horcrux-manager-old.tar.zst -o /root/horcrux-manager-old.tar.zst && chmod 644 /root/horcrux-manager-old.tar.zst", timeout=900)
 
+            def setup_repo():
+                n.succeed("rm -rf /root/payload-repo && mkdir -p /root/payload-repo && tar -C /root/payload-repo -xf /root/repo.tar")
+                n.succeed("mkdir -p /var/db/repos/payload-check/metadata /var/db/repos/payload-check/profiles /var/db/repos/payload-check/app-emulation && "
+                          "rm -rf /var/db/repos/payload-check/app-emulation/horcrux-bin && cp -a /root/payload-repo/app-emulation/horcrux-bin /var/db/repos/payload-check/app-emulation/ && "
+                          "echo payload-check > /var/db/repos/payload-check/profiles/repo_name && echo 'masters = gentoo' > /var/db/repos/payload-check/metadata/layout.conf && "
+                          "mkdir -p /etc/portage/repos.conf && printf '[payload-check]\\nlocation = /var/db/repos/payload-check\\npriority = 90\\nmasters = gentoo\\n' > /etc/portage/repos.conf/payload-check.conf && "
+                          "mkdir -p /etc/portage/package.accept_keywords && echo \"=app-emulation/horcrux-bin-" + pv + "::payload-check **\" > /etc/portage/package.accept_keywords/payload-check")
+
             m.phase("the newest published horcrux-bin is installed")
             have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             if have != f"app-emulation/horcrux-bin-{old_pv}":
@@ -97,16 +105,15 @@ def define(args):
                 # track, in-series (docs/UPDATE-POLICY.md), whose Portage mask hides every daily build, whereas the hosts a payload is for follow the
                 # daily track, so the old build is unmasked for this VM only; (2) the old tarball is served from the host (same bytes as the pinned
                 # download, sha-checked by the job) instead of being pulled from GitHub through the VM's user-mode network.
-                t0 = time.time()
-                rc, out = n.execute("timeout 900 emaint sync -r horcrux >/root/old-sync.log 2>&1; echo rc=$?; tail -5 /root/old-sync.log", 1000)
-                open(os.path.join(m.out, "old-sync.log"), "w").write(str(out))
-                m.check("overlay-synced", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-600:]}")
+                # no `emaint sync`: its post-sync hook starts the host's own update (kernel and all) and ate the whole budget; the old build's ebuild
+                # (the same file the overlay carries) is in the local repo next to the candidate
+                setup_repo()
                 n.succeed("mkdir -p /etc/portage/package.unmask /etc/portage/package.accept_keywords && "
                           f"echo '=app-emulation/horcrux-bin-{old_pv}' > /etc/portage/package.unmask/payload-check-old && "
                           f"echo '=app-emulation/horcrux-bin-{old_pv} **' > /etc/portage/package.accept_keywords/payload-check-old")
                 old_env = "HORCRUX_MANAGER_TARBALL=/root/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
                 t0 = time.time()
-                rc, out = n.execute(f"{old_env}timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv} >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
+                rc, out = n.execute(f"{old_env}timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
                 open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
                 m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-900:]}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
@@ -148,12 +155,7 @@ mkdir -p /var/lib/horcrux/images; for g in web db; do mv /root/$g.img /var/lib/h
             pid_before = n.succeed("pgrep -x horcrux-api | head -1").strip()
 
             m.phase("install the candidate over it")
-            n.succeed("rm -rf /root/payload-repo && mkdir -p /root/payload-repo && tar -C /root/payload-repo -xf /root/repo.tar")
-            n.succeed("mkdir -p /var/db/repos/payload-check/metadata /var/db/repos/payload-check/profiles /var/db/repos/payload-check/app-emulation && "
-                      "rm -rf /var/db/repos/payload-check/app-emulation/horcrux-bin && cp -a /root/payload-repo/app-emulation/horcrux-bin /var/db/repos/payload-check/app-emulation/ && "
-                      "echo payload-check > /var/db/repos/payload-check/profiles/repo_name && echo 'masters = gentoo' > /var/db/repos/payload-check/metadata/layout.conf && "
-                      "mkdir -p /etc/portage/repos.conf && printf '[payload-check]\\nlocation = /var/db/repos/payload-check\\npriority = 90\\nmasters = gentoo\\n' > /etc/portage/repos.conf/payload-check.conf && "
-                      "mkdir -p /etc/portage/package.accept_keywords && echo \"=app-emulation/horcrux-bin-" + pv + "::payload-check **\" > /etc/portage/package.accept_keywords/payload-check")
+            setup_repo()
             rc, out = n.execute(f"HORCRUX_MANAGER_TARBALL=/root/horcrux-manager.tar.zst emerge -1 --quiet-build --autounmask=n =app-emulation/horcrux-bin-{pv}::payload-check 2>&1 | tail -40", 3000)
             open(os.path.join(m.out, "payload-emerge.log"), "w").write(str(out))
             now = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
