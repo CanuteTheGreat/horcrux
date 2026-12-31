@@ -76,7 +76,9 @@ jobs:
     name: Payload x86_64
     needs: [gate]
     if: ${{ needs.gate.outputs.go == 'yes' && github.event.inputs.payload_run == '' }}
-    runs-on: nightly-x86_64   # the payload is built natively (payload-publish.sh refuses a foreign arch)
+    # the payload is built natively (payload-publish.sh refuses a foreign arch). Not nightly-x86_64 (ONE slot on rw-man-03 behind the mutation and nightly jobs, 2026-12-31):
+    # this is the image stage (Dockerfile.app) the image builds run, so it takes their label, which has several slots
+    runs-on: [linux-cross-x86_64, image-build-x86_64]
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 300
     steps:

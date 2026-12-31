@@ -120,6 +120,11 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
   if [ -z "${PAYLOAD_SHA_OVERRIDE:-}" ]; then
     git merge-base --is-ancestor "$sha" origin/main 2>/dev/null || git merge-base --is-ancestor "$sha" HEAD || { out_kv go no; out_kv reason "$sha is not on main"; exit 0; }
   fi
+  # the chosen commit must carry everything this run needs (the jobs check it out and run its scripts): a green main commit from before the payload
+  # landed has none of it, so the run is "not due yet" and waits for a green main that has it
+  for need in ci/payload-publish.sh ci/payload-paths.txt ci/relkit.py build/live-iso/project/Dockerfile.app tools/vmtest/scenarios/payload_update.py .forgejo/workflows/payload-daily.yml; do
+    git cat-file -e "$sha:$need" 2>/dev/null || { out_kv go no; out_kv reason "not due yet: the newest green main commit ${sha:0:10} has no $need; waiting for a green main that has it"; exit 0; }
+  done
   epoch=$(git log -1 --format=%ct "$sha"); stamp=$(date -u -d "@$epoch" +%Y%m%d%H%M)
   # the version rules live in ci/relkit.py only (no script cuts a version out of Cargo.toml itself)
   rk=$(cd "$(dirname "$0")" && pwd)/relkit.py; mkdir -p "$tmpd/cv"; git show "$sha:Cargo.toml" > "$tmpd/cv/Cargo.toml" 2>/dev/null || true
