@@ -510,7 +510,9 @@ mod tests {
         let r = d.path();
         std::fs::create_dir(r.join("net")).unwrap();
         // shell builtins only (${0##*/}, ${0%/*}): a fork that is refused must not turn into an empty program name (run 70257)
-        let script = "#!/bin/sh\nn=${0##*/}\nd=${0%/*}\necho \"$n $*\" >> \"$d/calls\"\n";
+        // nft gets the ruleset on stdin: the fake reads it to the end (builtin `read`), or it exits first and the helper's write
+        // fails with EPIPE (a race that showed once the fake stopped forking basename/dirname)
+        let script = "#!/bin/sh\nn=${0##*/}\nd=${0%/*}\necho \"$n $*\" >> \"$d/calls\"\n[ \"$n\" = nft ] && while IFS= read -r _; do :; done\nexit 0\n";
         for n in ["ip", "nft", "bridge", "tc", "modprobe"] {
             std::fs::write(r.join(n), script).unwrap();
             std::fs::set_permissions(
