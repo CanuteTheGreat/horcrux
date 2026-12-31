@@ -36,6 +36,11 @@ GUESTS = ["web", "db"]
 HTTP_PORT = 18098
 
 
+def last(out, n=60):
+    """the last n lines of a command's output: a failed step always shows what the command said (never >/dev/null in this check)"""
+    return "\n" + "\n".join(str(out).splitlines()[-n:])
+
+
 def define(args):
     project = "horcrux"
     P = PROJECTS[project]
@@ -88,6 +93,8 @@ def define(args):
             n.succeed("chmod 755 /root/hx_node.py")
             if args.get("old_tarball"):
                 n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/horcrux-manager-old.tar.zst -o /root/horcrux-manager-old.tar.zst && chmod 644 /root/horcrux-manager-old.tar.zst", timeout=900)
+            # Portage unpacks as an unprivileged user: the tarballs must not sit in /root
+            n.succeed("mkdir -p /var/tmp/pc && cp /root/horcrux-manager*.tar.zst /var/tmp/pc/ && chmod -R a+rX /var/tmp/pc")
 
             def setup_repo():
                 n.succeed("rm -rf /root/payload-repo && mkdir -p /root/payload-repo && tar -C /root/payload-repo -xf /root/repo.tar")
@@ -97,6 +104,7 @@ def define(args):
                           "mkdir -p /etc/portage/repos.conf && printf '[payload-check]\\nlocation = /var/db/repos/payload-check\\npriority = 90\\nmasters = gentoo\\n' > /etc/portage/repos.conf/payload-check.conf && "
                           "mkdir -p /etc/portage/package.accept_keywords && echo \"=app-emulation/horcrux-bin-" + pv + "::payload-check **\" > /etc/portage/package.accept_keywords/payload-check")
                 # a repository needs a Manifest per ebuild ("masked by: corruption" otherwise); the tarball is not a distfile, so thin manifests are empty
+                n.succeed("chmod -R a+rX /var/db/repos/payload-check")   # Portage reads the ebuilds as the portage user
                 n.succeed("echo 'thin-manifests = true' >> /var/db/repos/payload-check/metadata/layout.conf; "
                           "for e in /var/db/repos/payload-check/app-emulation/horcrux-bin/*.ebuild; do ebuild $e manifest >>/root/manifest.log 2>&1 || true; done; true", timeout=600)
 
@@ -116,15 +124,15 @@ def define(args):
                 n.succeed("mkdir -p /etc/portage/package.unmask /etc/portage/package.accept_keywords && "
                           f"echo '=app-emulation/horcrux-bin-{old_pv}' > /etc/portage/package.unmask/payload-check-old && "
                           f"echo '=app-emulation/horcrux-bin-{old_pv} **' > /etc/portage/package.accept_keywords/payload-check-old")
-                old_env = "HORCRUX_MANAGER_TARBALL=/root/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
+                old_env = "HORCRUX_MANAGER_TARBALL=/var/tmp/pc/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
                 t0 = time.time()
                 # Portage can refuse for a while ("profile is invalid") while the image's first-boot work still rewrites /etc/portage: try again until it takes
                 loop = (f"for i in $(seq 25); do {old_env}FEATURES=-strict timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv}::payload-check >/root/old-emerge.log 2>&1; r=$?; "
                         "grep -q 'profile is invalid' /root/old-emerge.log || break; echo \"try $i: profile not usable yet\" >>/root/old-profile.log; "
-                        "ls -ld /etc/portage/make.profile >>/root/old-profile.log 2>&1; sleep 30; done; echo rc=$r; cat /root/old-profile.log 2>/dev/null | tail -6; tail -25 /root/old-emerge.log")
+                        "ls -ld /etc/portage/make.profile >>/root/old-profile.log 2>&1; sleep 30; done; echo rc=$r; cat /root/old-profile.log 2>/dev/null | tail -6; sed -n 1,30p /root/old-emerge.log; echo ...; tail -25 /root/old-emerge.log")
                 rc, out = n.execute(loop, 3000)
                 open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
-                m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-900:]}")
+                m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {last(out)}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             m.check("newest-published-installed-before", have == f"app-emulation/horcrux-bin-{old_pv}", f"have {have}, want {old_pv}")
             n.succeed("rc-service horcrux-api restart 2>/dev/null || systemctl restart horcrux-api", timeout=300)
@@ -165,10 +173,10 @@ mkdir -p /var/lib/horcrux/images; for g in web db; do mv /root/$g.img /var/lib/h
 
             m.phase("install the candidate over it")
             setup_repo()
-            rc, out = n.execute(f"HORCRUX_MANAGER_TARBALL=/root/horcrux-manager.tar.zst FEATURES=-strict emerge -1 --quiet-build --autounmask=n =app-emulation/horcrux-bin-{pv}::payload-check 2>&1 | tail -40", 3000)
+            rc, out = n.execute(f"HORCRUX_MANAGER_TARBALL=/var/tmp/pc/horcrux-manager.tar.zst FEATURES=-strict emerge -1 --quiet-build --autounmask=n =app-emulation/horcrux-bin-{pv}::payload-check 2>&1 | tail -40", 3000)
             open(os.path.join(m.out, "payload-emerge.log"), "w").write(str(out))
             now = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
-            m.check("candidate-installed-by-emerge", now == f"app-emulation/horcrux-bin-{pv}", f"have {now}; emerge: {str(out)[-300:]}")
+            m.check("candidate-installed-by-emerge", now == f"app-emulation/horcrux-bin-{pv}", f"have {now}; emerge: {last(out)}")
             m.check("new-accounts-exist", n.execute("getent passwd horcrux >/dev/null && getent passwd horcrux-relay >/dev/null", 60)[0] == 0, "acct-user/horcrux, horcrux-relay came in as dependencies")
 
             files = n.succeed("for f in /usr/bin/horcrux /usr/bin/horcrux-api /usr/bin/horcrux-relay /usr/bin/horcrux-helperd /usr/share/horcrux/ui/index.html /usr/share/horcrux/build-info /etc/horcrux/helper/policy.toml; do test -e $f && echo ok $f || echo MISSING $f; done")

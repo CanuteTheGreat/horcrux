@@ -33,6 +33,10 @@ on:
         description: 'only with dry=yes: build and check this commit instead of the newest green main commit'
         required: false
         default: ''
+      payload_run:
+        description: 'number of an earlier payload-daily run (any branch): its built payloads are checked/published instead of building again (a fault of the check never costs a build). Needs sha= (dry) or the same newest green main commit.'
+        required: false
+        default: ''
 
 concurrency:
   group: "payload-daily-${{ github.ref }}"
@@ -55,6 +59,7 @@ jobs:
       pv: ${{ steps.g.outputs.pv }}
       old_pv: ${{ steps.g.outputs.old_pv }}
       dry: ${{ github.event.inputs.dry }}
+      payload_run: ${{ github.event.inputs.payload_run }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,7 +75,7 @@ jobs:
   build-x86_64:
     name: Payload x86_64
     needs: [gate]
-    if: ${{ needs.gate.outputs.go == 'yes' }}
+    if: ${{ needs.gate.outputs.go == 'yes' && github.event.inputs.payload_run == '' }}
     runs-on: nightly-x86_64   # the payload is built natively (payload-publish.sh refuses a foreign arch)
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 300
@@ -102,7 +107,7 @@ jobs:
   build-aarch64:
     name: Payload aarch64
     needs: [gate]
-    if: ${{ needs.gate.outputs.go == 'yes' }}
+    if: ${{ needs.gate.outputs.go == 'yes' && github.event.inputs.payload_run == '' }}
     runs-on: nightly-arm64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 600
@@ -134,7 +139,7 @@ jobs:
   check:
     name: Update check (${{ matrix.init }})
     needs: [gate, build-x86_64]
-    if: ${{ needs.gate.outputs.go == 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && (needs.build-x86_64.result == 'success' || needs.build-x86_64.result == 'skipped') }}
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 240
@@ -162,9 +167,15 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl zstd >/dev/null
           ls -l /dev/kvm
       - uses: actions/download-artifact@v3
+        if: ${{ github.event.inputs.payload_run == '' }}
         with:
           name: payload-x86_64
           path: payload-in
+      - name: Payload of run ${{ github.event.inputs.payload_run }} (x86_64)
+        if: ${{ github.event.inputs.payload_run != '' }}
+        env:
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+        run: bash ci/payload-publish.sh fetch x86_64 payload-in ${{ github.event.inputs.payload_run }}
       - name: Fetch the newest published image and cut the candidate ebuild
         env:
           SHA: ${{ needs.gate.outputs.sha }}
@@ -220,7 +231,7 @@ jobs:
   publish:
     name: Sign, publish, cut the version
     needs: [gate, build-x86_64, build-aarch64, check]
-    if: ${{ needs.gate.outputs.go == 'yes' && needs.gate.outputs.dry != 'yes' }}
+    if: ${{ !cancelled() && needs.gate.outputs.go == 'yes' && needs.gate.outputs.dry != 'yes' && (needs.build-x86_64.result == 'success' || needs.build-x86_64.result == 'skipped') && (needs.build-aarch64.result == 'success' || needs.build-aarch64.result == 'skipped') && needs.check.result == 'success' }}
     runs-on: arm64-light
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170
@@ -230,13 +241,25 @@ jobs:
           ref: ${{ needs.gate.outputs.sha }}
           fetch-depth: 1
       - uses: actions/download-artifact@v3
+        if: ${{ github.event.inputs.payload_run == '' }}
         with:
           name: payload-x86_64
           path: /tmp/payload-work
+      - name: Payload of run ${{ github.event.inputs.payload_run }} (x86_64)
+        if: ${{ github.event.inputs.payload_run != '' }}
+        env:
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+        run: bash ci/payload-publish.sh fetch x86_64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
       - uses: actions/download-artifact@v3
+        if: ${{ github.event.inputs.payload_run == '' }}
         with:
           name: payload-aarch64
           path: /tmp/payload-work
+      - name: Payload of run ${{ github.event.inputs.payload_run }} (aarch64)
+        if: ${{ github.event.inputs.payload_run != '' }}
+        env:
+          PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
+        run: bash ci/payload-publish.sh fetch aarch64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
         env:

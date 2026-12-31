@@ -173,6 +173,22 @@ if rs:
   out_kv go "$go"; out_kv reason "$why"
   ;;
 
+fetch)
+  # fetch <arch> <dir> <run>: the payload artifact of an earlier payload-daily run (Forgejo artifacts are readable anonymously); it must be built from the
+  # commit the gate chose (the commit id is in the file name), so an old run can never publish another commit's bytes
+  arch=${2:?arch}; dir=${3:?dir}; run=${4:?run}; sha=${PAYLOAD_SHA:?PAYLOAD_SHA}
+  mkdir -p "$dir"
+  id=$(curl -fsS --retry 3 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs/$run/artifacts" | python3 -I -c 'import json,sys
+for a in json.load(sys.stdin):
+    if a["name"]=="payload-'"$arch"'" and not a.get("expired"): print(a["id"]); break') || id=""
+  [ -n "$id" ] || { echo "run $run has no unexpired payload-$arch artifact"; exit 1; }
+  curl -fsS --retry 3 --max-time 900 -o "$dir/a.zip" "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/artifacts/$id/zip"
+  python3 -I -c 'import sys,zipfile
+z=zipfile.ZipFile(sys.argv[1]); [z.extract(n,sys.argv[2]) for n in z.namelist()]' "$dir/a.zip" "$dir"; rm -f "$dir/a.zip"
+  ls "$dir"/horcrux-payload-src-"${sha:0:12}"-"$arch".tar.zst >/dev/null 2>&1 || { echo "run $run built another commit than ${sha:0:12}: $(ls "$dir")"; exit 1; }
+  echo "payload $arch from run $run, commit ${sha:0:12}"
+  ;;
+
 build)
   arch=${2:?x86_64|aarch64}; outdir=${3:?outdir}; sha=${PAYLOAD_SHA:?PAYLOAD_SHA, the commit the gate chose}
   case "$arch:$(uname -m)" in x86_64:x86_64|aarch64:aarch64|aarch64:arm64) ;; *) echo "build $arch on a $(uname -m) host: the payload is built natively" >&2; exit 2 ;; esac
