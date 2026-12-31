@@ -96,8 +96,13 @@ def define(args):
                           "echo payload-check > /var/db/repos/payload-check/profiles/repo_name && echo 'masters = gentoo' > /var/db/repos/payload-check/metadata/layout.conf && "
                           "mkdir -p /etc/portage/repos.conf && printf '[payload-check]\\nlocation = /var/db/repos/payload-check\\npriority = 90\\nmasters = gentoo\\n' > /etc/portage/repos.conf/payload-check.conf && "
                           "mkdir -p /etc/portage/package.accept_keywords && echo \"=app-emulation/horcrux-bin-" + pv + "::payload-check **\" > /etc/portage/package.accept_keywords/payload-check")
+                # a repository needs a Manifest per ebuild ("masked by: corruption" otherwise); the tarball is not a distfile, so thin manifests are empty
+                n.succeed("echo 'thin-manifests = true' >> /var/db/repos/payload-check/metadata/layout.conf; "
+                          "for e in /var/db/repos/payload-check/app-emulation/horcrux-bin/*.ebuild; do ebuild $e manifest >/dev/null 2>&1 || exit 1; done", timeout=600)
 
             m.phase("the newest published horcrux-bin is installed")
+            # the image finishes its first boot work (profile link, keyring, first sync hook) in the background: Portage refuses to run before that
+            n.succeed("for i in $(seq 120); do [ -L /etc/portage/make.profile ] && ! pgrep -x emerge >/dev/null && ! pgrep -x emaint >/dev/null && exit 0; sleep 10; done; ls -l /etc/portage/make.profile; exit 1", timeout=1400)
             have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             if have != f"app-emulation/horcrux-bin-{old_pv}":
                 # an image older than the newest published package: the overlay is synced and that version emerged the normal way. Two things are kept
