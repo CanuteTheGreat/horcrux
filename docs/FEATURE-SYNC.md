@@ -56,3 +56,11 @@ recording server before rolling the control out to every page.
 ## Reviewing a new entry
 
 `ci/feature-sync.py --write` stops on a new route or command that has no partner on the other side. After looking at the code, give each one a priority with `--open "ROUTE=P1|P2|P3"` (or `--open @file`, one per line), or add a dated `exception` with a reason a user would accept (for example a node-to-node call). Routes and commands inside test code (`#[cfg(test)]`, `#[test]`, `tests/`) are not read by the scan.
+
+## The shared rules
+
+The rule for an exception (a reason a user would accept and a review date that has not passed) is the shared one in
+`ci/parity/core.py`, copied byte for byte from `ctg-infrastructure/ci/cli-web-parity/core.py` (`sync.sh <this repo>`) and
+pinned by `ci/parity/CORE-SHA256`; `ci/test-core-pin.py` (in this lane) is red when the copy was edited here. Patronus uses
+the same file for its whole check. The feature files themselves (`docs/features/*.json`, with per-argument contracts) and the
+priority rule (a route with neither side counts as a gap here) stay Horcrux's own.

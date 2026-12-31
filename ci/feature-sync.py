@@ -9,6 +9,10 @@ import re
 import subprocess
 import sys
 
+# the rules for gaps, exceptions and review dates are the shared ones (ctg-infrastructure ci/cli-web-parity/core.py, copied by sync.sh)
+sys.path.insert(0, str(Path(__file__).resolve().parent / "parity"))
+import core  # noqa: E402
+
 API = Path("horcrux-api/src")
 # the handler modules live in their own crate since the compile-peak split (docs/design/api-crate-split.md)
 API_DIRS = [API, Path("crates/horcrux-api-handlers/src")]
@@ -286,6 +290,25 @@ def gap(record):
     return not record["commands"] or not record["web"]
 
 
+def exception_errors(key, record, review, today):
+    """An exception needs a reason a user would accept and a review date that has not passed: the shared rule of core.py
+    (the same for every project). Horcrux also counts a route with neither side as a gap, which the shared file model
+    calls api-only, so the priority rule stays here."""
+    generated = dict(
+        text=key,
+        api=[key],
+        page=sorted(record["web"]),
+        command=sorted(record["commands"]),
+        privilege=str(record.get("privilege", "")),
+    )
+    row = core.expected(
+        generated,
+        dict(status="none-needed", reason=review.get("reason", ""), review_by=review.get("review", "")),
+    )
+    row["feature"] = key
+    return core.judge({key: generated}, {key: row}, today)
+
+
 def validate(current, saved, today):
     errors = []
     for key in sorted(current.keys() | saved.keys()):
@@ -298,11 +321,7 @@ def validate(current, saved, today):
         if review and priority:
             errors.append(f"{key}: choose an exception or an open gap")
         if review:
-            if (
-                not review.get("reason", "").strip()
-                or datetime.date.fromisoformat(review["review"]) < today
-            ):
-                errors.append(f"{key}: missing reason or expired exception")
+            errors += exception_errors(key, current[key], review, today)
         elif gap(current[key]) and priority not in ("P1", "P2", "P3"):
             errors.append(f"{key}: missing command or page")
         if current[key] != old:

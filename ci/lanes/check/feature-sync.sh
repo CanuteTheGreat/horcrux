@@ -3,6 +3,7 @@
 # why: keep API privileges, web actions and CLI arguments in sync on every branch
 set -euo pipefail
 python3 ci/import-schema.py
+python3 ci/test-core-pin.py
 python3 ci/test-feature-sync.py
 tree=$(mktemp)
 trap 'rm -f "$tree"' EXIT

@@ -47,6 +47,12 @@ expired[key]["exception"] = {
     "review": str(today - timedelta(days=1)),
 }
 red("expired exception", changed, expired)
+no_reason = deepcopy(expired)
+no_reason[key]["exception"] = {"reason": " ", "review": str(today + timedelta(days=30))}
+red("exception without a reason", changed, no_reason)
+fine = deepcopy(expired)
+fine[key]["exception"]["review"] = str(today + timedelta(days=30))
+assert not validate(changed, fine, today), "a dated exception with a reason is accepted"
 
 # Routes inside test code are not product routes.
 drop = runpy.run_path("ci/feature-sync.py")["drop_test_items"]
