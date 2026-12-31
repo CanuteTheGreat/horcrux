@@ -135,7 +135,7 @@ def define(args):
                 m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {last(out)}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             m.check("newest-published-installed-before", have == f"app-emulation/horcrux-bin-{old_pv}", f"have {have}, want {old_pv}")
-            n.succeed("rc-service horcrux-api restart 2>/dev/null || systemctl restart horcrux-api", timeout=300)
+            n.succeed(n.init.restart("horcrux-api"), timeout=300)
             healthy(240)
 
             m.phase("guests and settings with data")
@@ -200,7 +200,7 @@ mkdir -p /var/lib/horcrux/images; for g in web db; do mv /root/$g.img /var/lib/h
             m.check("hosts-own-settings-kept", collect()["settings"] == ["1", "1"], str(collect()["settings"]))
 
             m.phase("restart the service: the new manager comes up")
-            n.succeed("rc-service horcrux-api restart 2>/dev/null || systemctl restart horcrux-api", timeout=300)
+            n.succeed(n.init.restart("horcrux-api"), timeout=300)
             n.wait_for_unit(P["svc"], 300)
             healthy(300)
             m.check("service-up-after-restart", True, init)
@@ -221,7 +221,7 @@ mkdir -p /var/lib/horcrux/images; for g in web db; do mv /root/$g.img /var/lib/h
             after = collect()
             for k in ("vms", "firewall", "disks", "settings"):
                 m.check(f"unchanged-{k}", after[k] == before[k], f"{k}: {json.dumps(before[k])[:150]} -> {json.dumps(after[k])[:150]}")
-            jr = n.execute("journalctl -u horcrux-api -n 80 --no-pager 2>/dev/null | grep -ciE 'panic|migration.*fail'; true", 60) if init == "systemd" else (0, "0")
+            jr = n.execute(n.init.log("horcrux-api", 200) + " | grep -ciE 'panic|migration.*fail'; true", 60)
             m.note("no-panic-in-the-service-log", str(jr[1]).strip().splitlines()[-1:] in (["0"], []), str(jr[1])[-100:])
             n.power_off()
         finally:

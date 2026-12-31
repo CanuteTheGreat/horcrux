@@ -121,10 +121,11 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
     git merge-base --is-ancestor "$sha" origin/main 2>/dev/null || git merge-base --is-ancestor "$sha" HEAD || { out_kv go no; out_kv reason "$sha is not on main"; exit 0; }
   fi
   epoch=$(git log -1 --format=%ct "$sha"); stamp=$(date -u -d "@$epoch" +%Y%m%d%H%M)
-  base=$(git show "$sha:Cargo.toml" | python3 -I -c 'import re,sys
-m=re.search(r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"(\d+\.\d+\.\d+)", sys.stdin.read()); print(m.group(1) if m else "")')
+  # the version rules live in ci/relkit.py only (no script cuts a version out of Cargo.toml itself)
+  rk=$(cd "$(dirname "$0")" && pwd)/relkit.py; mkdir -p "$tmpd/cv"; git show "$sha:Cargo.toml" > "$tmpd/cv/Cargo.toml" 2>/dev/null || true
+  base=$(cd "$tmpd/cv" && python3 -I "$rk" base 2>/dev/null) || base=""
   [ -n "$base" ] || { out_kv go no; out_kv reason "no workspace version at $sha"; exit 0; }
-  pv=${base}_pre$stamp
+  pv=$(python3 -I "$rk" daily-pv "$stamp" "$base")
   # 2. what is out: release assets and overlay; refuse anything not strictly newer than both
   assets=$(anon_assets) || { out_kv go no; out_kv reason "the GitHub release did not answer"; exit 0; }
   set -- $(printf '%s' "$assets" | newest_asset_pv); lastpv=${1:-}; laststamp=${2:-000000000000}
