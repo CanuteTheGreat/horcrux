@@ -336,6 +336,69 @@ pub fn delete(ctx: &Ctx, path: &AbsPath) -> OpResult {
 /// The ISO writers, in the order the API always tried them; a missing one is skipped.
 const ISO_TOOLS: [&str; 3] = ["genisoimage", "mkisofs", "xorriso"];
 
+/// The folder of a new file may not exist yet (a fresh data directory has no `cloudinit/` until the first seed is made; the API
+/// made it itself before the seed was built here, so nothing makes it now: run 70944, "<folder>/.cidata-...: No such file or
+/// directory", an HTTP 500 for a VM made from a cloud image). Make it, as the helper (root, mode 0755, closed to the API).
+/// With the policy on, only below a write root, component by component: nothing that exists may be a symlink or a file, and
+/// `..` is never followed. Two requests at once are fine: a folder that appeared meanwhile is the one wanted.
+fn ensure_parent(ctx: &Ctx, path: &AbsPath) -> Result<(), OpError> {
+    use std::os::unix::fs::DirBuilderExt;
+    let Some(parent) = Path::new(path.as_str()).parent() else {
+        return Ok(());
+    };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    let mut cur = if ctx.enforce {
+        let Some(root) = ctx.policy.rw_roots.iter().find(|r| parent.starts_with(r)) else {
+            return Err(OpError::refused(format!(
+                "{} is not below a directory the policy allows",
+                path.as_str()
+            )));
+        };
+        root.to_path_buf()
+    } else {
+        PathBuf::new()
+    };
+    let rest = if ctx.enforce {
+        parent.strip_prefix(&cur).unwrap_or(parent)
+    } else {
+        parent
+    };
+    for c in rest.components() {
+        use std::path::Component;
+        match c {
+            Component::RootDir | Component::Normal(_) => cur.push(c),
+            _ => {
+                return Err(OpError::refused(format!(
+                    "{} is not a plain path",
+                    path.as_str()
+                )))
+            }
+        }
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.is_dir() => {}
+            Ok(_) => {
+                return Err(OpError::refused(format!(
+                    "{} is not a directory",
+                    cur.display()
+                )))
+            }
+            Err(_) => match std::fs::DirBuilder::new().mode(0o755).create(&cur) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && cur.is_dir() => {}
+                Err(e) => {
+                    return Err(OpError::failed(format!(
+                        "cannot make the folder {}: {e}",
+                        cur.display()
+                    )))
+                }
+            },
+        }
+    }
+    Ok(())
+}
+
 pub fn cloud_init_iso(
     ctx: &Ctx,
     path: &AbsPath,
@@ -344,6 +407,9 @@ pub fn cloud_init_iso(
     network_config: Option<&CloudText>,
     vm: Option<&VmId>,
 ) -> OpResult {
+    if std::fs::symlink_metadata(path.as_str()).is_err() {
+        ensure_parent(ctx, path)?;
+    }
     let to = new_path(ctx, path)?;
     let parent = to
         .parent()
@@ -414,6 +480,45 @@ pub fn cloud_init_iso(
 
 #[cfg(test)]
 mod tests {
+    /// The helper in-process (policy off, as the API's own tests and the CI depth run use it): the seed's folder does not exist
+    /// (a fresh data directory), eight seeds are asked at once (run 70944: "<folder>/.cidata-...: No such file or directory").
+    #[test]
+    fn a_seed_makes_its_missing_folder_with_the_policy_off_and_with_requests_at_once() {
+        use crate::ops::Ctx;
+        use crate::policy::Policy;
+        use crate::proto::{AbsPath, CloudText};
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let tool = d.path().join("genisoimage");
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\nwhile [ $# -gt 1 ]; do [ \"$1\" = -output ] && out=$2; shift; done\n: > \"$out\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut ctx = Ctx::new(Policy::builtin());
+        ctx.enforce = false;
+        ctx.store.iso_tools = vec![tool.display().to_string()];
+        let dir = d.path().join("data/cloudinit");
+        let ctx = std::sync::Arc::new(ctx);
+        let hs: Vec<_> = (0..8)
+            .map(|i| {
+                let (ctx, dir) = (ctx.clone(), dir.clone());
+                std::thread::spawn(move || {
+                    let p =
+                        AbsPath::new(&format!("{}/cloudinit-vm-{i}.iso", dir.display())).unwrap();
+                    let t = CloudText::new("#cloud-config\n").unwrap();
+                    super::cloud_init_iso(&ctx, &p, &t, &t, None, None)
+                })
+            })
+            .collect();
+        for (i, h) in hs.into_iter().enumerate() {
+            let r = h.join().unwrap();
+            assert!(r.is_ok(), "request {i}: {:?}", r.err());
+            assert!(dir.join(format!("cloudinit-vm-{i}.iso")).is_file());
+        }
+    }
+
     #[test]
     fn snapshot_clone_reads_the_named_internal_snapshot() {
         let a = super::convert_argv(

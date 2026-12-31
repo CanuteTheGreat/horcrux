@@ -275,3 +275,51 @@ fn a_snapshot_is_made_converted_out_deleted_and_never_applied_and_deleted_at_onc
     let r = l.ask(json!({"op":"image_snapshot","path":a,"snap":"s1","apply":false,"delete":true}));
     assert_ne!(r.code, Code::Ok, "{r:?}");
 }
+
+#[test]
+fn a_seed_in_a_folder_that_does_not_exist_yet_makes_the_folder_even_for_requests_at_once() {
+    let l = lab();
+    // a fresh data directory: no cloudinit/ yet (run 70944 answered 500 "<folder>/.cidata-...: No such file or directory")
+    let dir = l.p("vms/data/cloudinit");
+    assert!(!std::path::Path::new(&dir).exists());
+    let sock = l.sock.clone();
+    let hs: Vec<_> = (0..8)
+        .map(|i| {
+            let (sock, dir) = (sock.clone(), dir.clone());
+            std::thread::spawn(move || {
+                let body = json!({"v":1,"id":i,"call":{"op":"cloud_init_iso","path":format!("{dir}/cloudinit-vm-{i}.iso"),"user_data":"#cloud-config\n","meta_data":"{}\n","network_config":null,"vm_id":null}}).to_string();
+                let mut s = UnixStream::connect(&sock).unwrap();
+                s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+                let mut f = (body.len() as u32).to_be_bytes().to_vec();
+                f.extend_from_slice(body.as_bytes());
+                s.write_all(&f).unwrap();
+                let mut h = [0u8; 4];
+                s.read_exact(&mut h).unwrap();
+                let mut b = vec![0u8; u32::from_be_bytes(h) as usize];
+                s.read_exact(&mut b).unwrap();
+                serde_json::from_slice::<Reply>(&b).unwrap()
+            })
+        })
+        .collect();
+    for (i, h) in hs.into_iter().enumerate() {
+        let r = h.join().unwrap();
+        assert_eq!(r.code, Code::Ok, "request {i}: {r:?}");
+        assert!(std::path::Path::new(&format!("{dir}/cloudinit-vm-{i}.iso")).is_file());
+    }
+    // no staging directory is left behind
+    let left: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".cidata-"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    // the folder is made only below a write root, and never through a link or a ".."
+    let outside = l.p("outside/new/x.iso");
+    l.refused(json!({"op":"cloud_init_iso","path":outside,"user_data":"a","meta_data":"b","network_config":null,"vm_id":null}));
+    assert!(!std::path::Path::new(&l.p("outside/new")).exists());
+    l.refused(json!({"op":"cloud_init_iso","path":l.p("vms/../outside/new2/x.iso"),"user_data":"a","meta_data":"b","network_config":null,"vm_id":null}));
+    assert!(!std::path::Path::new(&l.p("outside/new2")).exists());
+    std::os::unix::fs::symlink(l.p("outside"), l.p("vms/link")).unwrap();
+    l.refused(json!({"op":"cloud_init_iso","path":l.p("vms/link/new3/x.iso"),"user_data":"a","meta_data":"b","network_config":null,"vm_id":null}));
+    assert!(!std::path::Path::new(&l.p("outside/new3")).exists());
+}
