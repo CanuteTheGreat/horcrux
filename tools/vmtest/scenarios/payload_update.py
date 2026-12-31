@@ -76,6 +76,8 @@ def define(args):
         os.link(args["tarball"], os.path.join(d, "horcrux-manager.tar.zst")) if os.stat(args["tarball"]).st_dev == os.stat(d).st_dev else \
             subprocess.check_call(["cp", args["tarball"], os.path.join(d, "horcrux-manager.tar.zst")])
         subprocess.check_call(["cp", os.path.join(here, "../../../horcrux-api/tests/hx_node.py"), d])
+        if args.get("old_tarball"):
+            subprocess.check_call(["cp", args["old_tarball"], os.path.join(d, "horcrux-manager-old.tar.zst")])
         subprocess.check_call(["tar", "-C", args["ebuild_dir"], "-cf", os.path.join(d, "repo.tar"), "."])
         h = http.server.ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), functools.partial(http.server.SimpleHTTPRequestHandler, directory=d))
         h.RequestHandlerClass.log_message = lambda *a, **k: None
@@ -84,18 +86,29 @@ def define(args):
             for f in ("hx_node.py", "horcrux-manager.tar.zst", "repo.tar"):
                 n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/{f} -o /root/{f} && chmod 644 /root/{f}", timeout=900)
             n.succeed("chmod 755 /root/hx_node.py")
+            if args.get("old_tarball"):
+                n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/horcrux-manager-old.tar.zst -o /root/horcrux-manager-old.tar.zst && chmod 644 /root/horcrux-manager-old.tar.zst", timeout=900)
 
             m.phase("the newest published horcrux-bin is installed")
             have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             if have != f"app-emulation/horcrux-bin-{old_pv}":
-                # an image older than the newest published package: the normal way there is sync + emerge of that version
-                # A new install follows the STABLE track, in-series (docs/UPDATE-POLICY.md): the policy masks every daily build, so it would never see
-                # a payload. The hosts this update is for follow the daily track (migrated systems: All + Daily), so the VM is put on it the supported way.
-                n.succeed("horcrux-api update-policy set --track daily --updates all 2>&1 || horcrux updates set --track daily --updates all 2>&1", timeout=300)
-                n.succeed("emaint sync -r horcrux >/root/old-sync.log 2>&1; horcrux-update-policy apply >/root/old-policy.log 2>&1; true", timeout=900)
-                rc, out = n.execute(f"emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv} >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1800)
+                # an image older than the newest published package: the overlay is synced and that version emerged the normal way. Two things are kept
+                # off the critical path, because they made the first two runs spend an hour in the VM for nothing: (1) a NEW install follows the Stable
+                # track, in-series (docs/UPDATE-POLICY.md), whose Portage mask hides every daily build, whereas the hosts a payload is for follow the
+                # daily track, so the old build is unmasked for this VM only; (2) the old tarball is served from the host (same bytes as the pinned
+                # download, sha-checked by the job) instead of being pulled from GitHub through the VM's user-mode network.
+                t0 = time.time()
+                rc, out = n.execute("timeout 900 emaint sync -r horcrux >/root/old-sync.log 2>&1; echo rc=$?; tail -5 /root/old-sync.log", 1000)
+                open(os.path.join(m.out, "old-sync.log"), "w").write(str(out))
+                m.check("overlay-synced", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-600:]}")
+                n.succeed("mkdir -p /etc/portage/package.unmask /etc/portage/package.accept_keywords && "
+                          f"echo '=app-emulation/horcrux-bin-{old_pv}' > /etc/portage/package.unmask/payload-check-old && "
+                          f"echo '=app-emulation/horcrux-bin-{old_pv} **' > /etc/portage/package.accept_keywords/payload-check-old")
+                old_env = "HORCRUX_MANAGER_TARBALL=/root/horcrux-manager-old.tar.zst " if args.get("old_tarball") else ""
+                t0 = time.time()
+                rc, out = n.execute(f"{old_env}timeout 1500 emerge -1 --autounmask=n =app-emulation/horcrux-bin-{old_pv} >/root/old-emerge.log 2>&1; echo rc=$?; tail -25 /root/old-emerge.log", 1600)
                 open(os.path.join(m.out, "old-emerge.log"), "w").write(str(out))
-                m.check("old-package-emerged", "rc=0" in str(out), str(out)[-600:])
+                m.check("old-package-emerged", "rc=0" in str(out), f"{int(time.time() - t0)}s: {str(out)[-900:]}")
                 have = n.succeed("qlist -Iv app-emulation/horcrux-bin | head -1").strip()
             m.check("newest-published-installed-before", have == f"app-emulation/horcrux-bin-{old_pv}", f"have {have}, want {old_pv}")
             n.succeed("rc-service horcrux-api restart 2>/dev/null || systemctl restart horcrux-api", timeout=300)

@@ -152,6 +152,21 @@ m=re.search(r"(?ms)^\[workspace\.package\].*?^version\s*=\s*\"(\d+\.\d+\.\d+)", 
       else go=no; why="relevant changes, but the last payload is only $age h old (daily after ${MAX_AGE_H} h; a Security-Fix: yes commit goes at once)"; fi
     fi
   fi
+  # A red payload run (build or update check) is not retried every 15 minutes: a scheduled tick waits RETRY_H hours after the last failed run on main
+  # (a Security-Fix: yes commit, a forced or a dry run goes at once). The red run itself is what the CI red tracker hands to an agent.
+  if [ "$go" = yes ] && [ "$force" != yes ] && [ "${PAYLOAD_DRY:-no}" != yes ] && [ "${sec:-0}" -le 0 ]; then
+    bo=$(curl -fsS --retry 2 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=payload-daily.yml&branch=main&limit=10" 2>/dev/null \
+      | RETRY_H="${RETRY_H:-6}" python3 -I -c 'import json,os,sys,datetime
+try:
+    rs=[r for r in json.load(sys.stdin)["workflow_runs"] if r.get("prettyref")=="main" and r.get("status")=="failure" and r.get("stopped")]
+except Exception:
+    rs=[]
+rs.sort(key=lambda r:r["id"], reverse=True)
+if rs:
+    t=datetime.datetime.fromisoformat(rs[0]["stopped"]).timestamp(); h=(datetime.datetime.now().timestamp()-t)/3600
+    if h < float(os.environ["RETRY_H"]): print("%d %.1f" % (rs[0]["id"], h))') || bo=""
+    if [ -n "$bo" ]; then set -- $bo; go=no; why="the payload run $1 failed $2 h ago: next try after ${RETRY_H:-6} h (dispatch with force=yes to retry now)"; fi
+  fi
   if [ "$force" = yes ] && [ "$go" = no ]; then go=yes; why="forced"; fi
   if [ "${PAYLOAD_DRY:-no}" = yes ]; then go=yes; why="dry run: built and checked, nothing is published"; fi
   echo "last payload ${lastpv:-none} (source ${last:-none}); candidate $pv from ${sha:0:10} (ci run $cirun): go=$go ($why)"
