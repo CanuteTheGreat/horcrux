@@ -3055,6 +3055,7 @@ async fn vm_hardware_iso_library_and_bridges_read_into_ui_types() {
             mac: None,
             vlan: None,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,

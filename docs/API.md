@@ -491,6 +491,23 @@ Authorization: Bearer <token>
   directions: at start Horcrux sets a `tc` token-bucket filter on the tap (towards
   the guest) and an ingress policer (from the guest). Unset = unlimited; applies
   at the next start. UI: the "Mbit/s" box on the VM Hardware page.
+- `mtu` (68-1500, optional) tells the guest's virtio card an explicit MTU
+  (QEMU `host_mtu`, the virtio-net MTU feature; a Linux guest sets it on the
+  interface by itself). `PUT /api/vms/:id/config {"hardware": {"nets": [{"bridge":
+  "vmbr0"}, {"bridge": "vmbr0", "mtu": 1400}]}}` gives only net1 an MTU. Unset =
+  the guest's own default, and a card without `mtu` is stored and started exactly
+  as before. Applies at the next cold start (on a running VM the edit waits as a
+  pending change; a new card with `mtu` is added after a restart, not hot-plugged).
+  Limits: bridged `virtio` cards only (a macvtap or e1000/e1000e/rtl8139/vmxnet3
+  card with `mtu` is refused with 400); the value must be 68-1500 and not above the
+  MTU of the card's bridge as the host reports it when the VM is saved and again
+  when it starts. Horcrux never changes the MTU of a host link (bridge, tap or
+  uplink): it does not raise a tap or bridge for jumbo frames, so values above 1500
+  are refused for now, and a bridge whose MTU is below the card's value must be
+  fixed by its owner. The guest sees the MTU only if its driver honours the feature
+  (Linux virtio-net does; others may ignore it). The Proxmox importer does not carry
+  `mtu=` yet, and there is no UI box or CLI option for it, so this is not full
+  Proxmox NIC-MTU parity.
 - `"attach": "macvtap"` puts the NIC directly on a wired host interface instead
   of a bridge (`bridge` then names that interface, e.g. `{"bridge": "eth0",
   "attach": "macvtap"}`): a macvtap device in bridge mode carrying the NIC's

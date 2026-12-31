@@ -365,6 +365,8 @@ pub fn classify(
                 let macvtap = new["attach"] == "macvtap";
                 if macvtap {
                     restart("A macvtap card is added after a restart.")
+                } else if !new["mtu"].is_null() {
+                    restart("A card with an explicit MTU is added after a restart (the MTU is set when the VM starts).")
                 } else if !caps.pci_hotplug() {
                     (Restart, caps.no_slot_reason(), None)
                 } else {
@@ -1344,6 +1346,7 @@ mod tests {
                     mac: Some("02:00:00:00:00:01".into()),
                     vlan: None,
                     rate_mbps: None,
+                    mtu: None,
                     macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,

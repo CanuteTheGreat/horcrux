@@ -35,7 +35,7 @@ This page lists what an administrator can do in Proxmox VE, Proxmox Backup Serve
 
 ## Summary
 
-986 functions: works 226, partial 369, broken 19, missing 354, not-applicable 18, unproven 0.
+986 functions: works 226, partial 370, broken 19, missing 353, not-applicable 18, unproven 0.
 
 Weight 4-5 (345 functions): works 124, partial 149, broken 8, missing 63, not-applicable 1, unproven 0.
 
@@ -123,7 +123,7 @@ Weight 4-5 (345 functions): works 124, partial 149, broken 8, missing 63, not-ap
 | vm-hw | 36 | 15 | 8 | 3 | 10 | 0 |
 | vm-lifecycle | 21 | 6 | 12 | 0 | 3 | 0 |
 | vm-migration | 10 | 3 | 6 | 0 | 1 | 0 |
-| vm-net | 11 | 5 | 3 | 0 | 3 | 0 |
+| vm-net | 11 | 5 | 4 | 0 | 2 | 0 |
 | vm-options | 22 | 8 | 4 | 0 | 10 | 0 |
 | vm-snapshot | 5 | 2 | 3 | 0 | 0 | 0 |
 
@@ -1536,7 +1536,7 @@ Sorted by weight within each area.
 | Per-NIC firewall enable | PVE | partial | 4 | no per-NIC firewall enable flag (all taps of the VM are covered) |
 | NIC MAC address set/regenerate | PVE | works | 4 |  |
 | NIC disconnect (link_down) | PVE | missing | 3 | no link_down field in VmNic (importer drops it) |
-| NIC MTU (virtio) | PVE | missing | 3 | no mtu field in VmNic |
+| NIC MTU (virtio) | PVE | partial | 3 | explicit MTU 68-1500 on bridged virtio NICs only (QEMU host_mtu, applied at cold start, never above the bridge MTU, host links never changed): no jumbo frames, no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field |
 | NIC multiqueue | PVE | missing | 3 | VmNic fields: model,bridge,attach,mac,vlan,rate_mbps,macvtap_multicast,pci_slot,pci_bus - no queues; argv has no mq/vectors |
 | NIC rate limit (MB/s) | PVE | works | 3 | unit Mbit/s |
 

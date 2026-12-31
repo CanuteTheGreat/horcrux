@@ -650,6 +650,7 @@ mod tests {
                 mac: Some("02:00:00:aa:bb:cc".into()),
                 vlan: Some(20),
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,

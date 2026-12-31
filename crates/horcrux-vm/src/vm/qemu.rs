@@ -1030,6 +1030,13 @@ fn network_args(
         if let Some(mac) = &nic.mac {
             dev.push_str(&format!(",mac={mac}"));
         }
+        // Only a bridged virtio card with an explicit MTU (validated at save
+        // time) is told its MTU; every other argv stays as it was.
+        if let (Some(mtu), horcrux_common::NicModel::Virtio, horcrux_common::NicAttach::Bridge) =
+            (nic.mtu, nic.model, nic.attach)
+        {
+            dev.push_str(&format!(",host_mtu={mtu}"));
+        }
         dev.push_str(&pos_at(&plan.nets, i));
         if let Some(n) = boot.nic(i) {
             dev.push_str(&format!(",bootindex={n}"));
@@ -1644,6 +1651,39 @@ impl HostNet {
         )
     }
 
+    /// The MTU of a host network device (`/sys/class/net/<name>/mtu`), read
+    /// only: Horcrux never writes a host link's MTU.
+    pub fn link_mtu(&self, name: &str) -> Option<u16> {
+        if !horcrux_common::valid_ifname(name) {
+            return None;
+        }
+        std::fs::read_to_string(self.sys_class_net.join(name).join("mtu"))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// Refuse a NIC MTU the backing bridge can't carry (the guest-side bounds
+    /// are `VmHardware::validate`'s). `net{i}` names the card in the message.
+    pub fn check_nic_mtu(
+        &self,
+        i: usize,
+        nic: &horcrux_common::VmNic,
+    ) -> std::result::Result<(), String> {
+        let Some(mtu) = nic.mtu else { return Ok(()) };
+        let link = self
+            .link_mtu(&nic.bridge)
+            .ok_or_else(|| format!("net{i}: can't read the MTU of bridge {}", nic.bridge))?;
+        if mtu > link {
+            return Err(format!(
+                "net{i}: MTU {mtu} is above the MTU {link} of bridge {} (Horcrux never changes a host link's MTU)",
+                nic.bridge
+            ));
+        }
+        Ok(())
+    }
+
     /// Create the tap device of each NIC and plug it into its bridge (with
     /// the VLAN tag as the port's PVID) before QEMU starts. On failure
     /// every tap made so far is removed again.
@@ -1678,6 +1718,8 @@ impl HostNet {
                 nic.bridge
             )));
         }
+        self.check_nic_mtu(i, nic)
+            .map_err(horcrux_common::Error::Validation)?;
         let tap = tap_name(&vm.id, i);
         if horcrux_helper::client::is_remote() {
             // The API does not run as root: the helper makes the tap (named, owned and plugged in by it).
@@ -3331,6 +3373,7 @@ mod tests {
                 mac: None,
                 vlan: None,
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3357,6 +3400,7 @@ mod tests {
             mac: Some("02:00:00:00:00:01".into()),
             vlan: None,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: slot,
             pci_bus: None,
@@ -3466,6 +3510,7 @@ mod tests {
                 mac: Some(m.to_string()),
                 vlan: None,
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3533,6 +3578,7 @@ mod tests {
                     mac: Some(m.to_string()),
                     vlan: None,
                     rate_mbps: None,
+                    mtu: None,
                     macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
@@ -3595,6 +3641,7 @@ mod tests {
                 mac: Some("02:00:00:00:00:01".into()),
                 vlan: Some(20),
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3606,6 +3653,7 @@ mod tests {
                 mac: Some("02:00:00:00:00:02".into()),
                 vlan: None,
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3629,6 +3677,69 @@ mod tests {
         );
         // A VM with NICs has no "-nic none" and still no user-mode NIC.
         assert!(!a.contains("-nic none") && !a.contains("user"), "{a}");
+    }
+
+    /// `host_mtu` is added to the one bridged virtio card that has an
+    /// explicit MTU; the argv of every VM without one is byte-for-byte the
+    /// old one.
+    #[test]
+    fn an_explicit_nic_mtu_adds_host_mtu_to_that_card_only() {
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        let mk = |mac: &str, mtu: Option<u16>| {
+            let mut n = nic("br0", None);
+            n.mac = Some(mac.into());
+            n.model = horcrux_common::NicModel::Virtio;
+            n.mtu = mtu;
+            n
+        };
+        v.hardware.nets = vec![mk("02:00:00:00:00:01", None), mk("02:00:00:00:00:02", None)];
+        let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let legacy = qemu_command(&v, &rt, true, None).1;
+        assert!(!legacy.join(" ").contains("host_mtu"), "{legacy:?}");
+        // The legacy JSON of the NIC (no `mtu` key) reads back as no MTU and writes no key.
+        let j = serde_json::to_value(&v.hardware.nets[0]).unwrap();
+        assert!(j.get("mtu").is_none(), "{j}");
+
+        v.hardware.nets[1].mtu = Some(1400);
+        let a = qemu_command(&v, &rt, true, None).1;
+        let diff: Vec<_> = a.iter().zip(&legacy).filter(|(x, y)| x != y).collect();
+        assert_eq!(a.len(), legacy.len());
+        assert_eq!(diff.len(), 1, "{diff:?}");
+        assert_eq!(
+            diff[0].0,
+            "virtio-net-pci,netdev=net1,id=nic1,mac=02:00:00:00:00:02,host_mtu=1400"
+        );
+    }
+
+    #[test]
+    fn a_nic_mtu_is_checked_against_the_bridge_without_touching_it() {
+        let f = FakeNet::new();
+        f.add_bridge("vmbr0", Some("0"));
+        std::fs::write(f.net().join("vmbr0/mtu"), "1500\n").unwrap();
+        f.add_bridge("vmbr1", Some("0")); // no readable mtu
+        let mut n = nic("vmbr0", None);
+        assert!(f.host.check_nic_mtu(0, &n).is_ok(), "unset is always fine");
+        n.mtu = Some(1500);
+        assert!(f.host.check_nic_mtu(0, &n).is_ok());
+        n.mtu = Some(1400);
+        assert!(f.host.check_nic_mtu(0, &n).is_ok());
+        std::fs::write(f.net().join("vmbr0/mtu"), "1400\n").unwrap();
+        n.mtu = Some(1500);
+        let e = f.host.check_nic_mtu(2, &n).unwrap_err();
+        assert!(
+            e.contains("net2") && e.contains("1500") && e.contains("1400"),
+            "{e}"
+        );
+        n.bridge = "vmbr1".into();
+        assert!(f
+            .host
+            .check_nic_mtu(0, &n)
+            .unwrap_err()
+            .contains("can't read"));
+        n.bridge = "nope".into();
+        assert!(f.host.check_nic_mtu(0, &n).is_err());
+        assert_eq!(f.host.link_mtu("../x"), None);
+        assert!(f.calls().is_empty(), "read-only: {:?}", f.calls());
     }
 
     #[test]
@@ -4556,6 +4667,7 @@ esac
             mac: None,
             vlan,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
@@ -5592,6 +5704,7 @@ esac
                             mac: Some("02:00:00:00:00:01".into()),
                             vlan: Some(5),
                             rate_mbps: Some(100),
+                            mtu: None,
                             macvtap_multicast: Default::default(),
                             pci_slot: None,
                             pci_bus: None,

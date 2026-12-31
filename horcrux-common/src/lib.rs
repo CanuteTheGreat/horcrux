@@ -383,6 +383,13 @@ pub struct VmNic {
     /// (`tc`) when the VM starts; unset = unlimited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rate_mbps: Option<u32>,
+    /// Explicit MTU the guest's card is told to use (QEMU `host_mtu`, the
+    /// virtio-net MTU feature); unset = the guest's own default. Bridged
+    /// virtio cards only, `NIC_MTU_MIN`-`NIC_MTU_MAX`, and never above the
+    /// bridge's own MTU or the tap default of 1500 (Horcrux never changes a
+    /// host link's MTU). Applies at the next cold start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
     /// macvtap only: how the device's multicast filter is kept (follow the
     /// guest's receive filter, or pass all multicast).
     #[serde(default, skip_serializing_if = "MacvtapMulticast::is_default")]
@@ -531,6 +538,14 @@ pub fn proxmox_nic_pci_addr(n: u32) -> Option<(u8, u8)> {
 
 /// Highest NIC rate limit accepted (Mbit/s).
 pub const MAX_NIC_RATE_MBPS: u32 = 400_000;
+/// Guest-side bounds of an explicit NIC MTU: the IPv4 minimum (68; the Linux
+/// virtio-net driver ignores a smaller device MTU) and the 16-bit field of
+/// QEMU's `host_mtu`.
+pub const NIC_MTU_MIN: u16 = 68;
+pub const NIC_MTU_MAX: u16 = 65535;
+/// MTU of a freshly created tap device (the kernel default). Horcrux does not
+/// change a tap's or a bridge's MTU, so this is the ceiling of a NIC MTU.
+pub const NIC_TAP_MTU: u16 = 1500;
 
 /// A boot device class, in `VmHardware::boot` order.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1501,6 +1516,29 @@ impl VmHardware {
                     return Err(format!(
                         "net{i}: a VLAN tag needs a VLAN-aware bridge; a macvtap card takes \
                          the VLAN interface itself (e.g. eth0.20) as its host interface"
+                    ));
+                }
+            }
+            if let Some(mtu) = n.mtu {
+                if n.model != NicModel::Virtio {
+                    return Err(format!(
+                        "net{i}: an explicit MTU needs the virtio model (this card is {})",
+                        n.model.qemu_device()
+                    ));
+                }
+                if n.attach != NicAttach::Bridge {
+                    return Err(format!(
+                        "net{i}: an explicit MTU is only supported on a bridged card, not macvtap"
+                    ));
+                }
+                if !(NIC_MTU_MIN..=NIC_MTU_MAX).contains(&mtu) {
+                    return Err(format!(
+                        "net{i}: MTU must be {NIC_MTU_MIN}-{NIC_MTU_MAX} (leave it empty for the guest default)"
+                    ));
+                }
+                if mtu > NIC_TAP_MTU {
+                    return Err(format!(
+                        "net{i}: MTU above {NIC_TAP_MTU} is not supported yet (Horcrux does not change a host link's MTU, and a new tap starts at {NIC_TAP_MTU})"
                     ));
                 }
             }
@@ -2553,6 +2591,56 @@ mod tests {
     }
 
     #[test]
+    fn nic_mtu_is_optional_bridged_virtio_only_and_bounded() {
+        // Old JSON (no `mtu` key) reads as unset and is written back without it.
+        let old: VmNic = serde_json::from_str(r#"{"bridge":"vmbr0"}"#).unwrap();
+        assert_eq!(old.mtu, None);
+        assert!(serde_json::to_value(&old).unwrap().get("mtu").is_none());
+        // Two NICs, one with an MTU: the JSON round-trips and only that card carries the key.
+        let hw: VmHardware = serde_json::from_str(
+            r#"{"nets":[{"bridge":"vmbr0"},{"bridge":"vmbr0","mac":"02:00:00:00:00:02","mtu":1400}]}"#,
+        )
+        .unwrap();
+        assert!(hw.validate().is_ok());
+        let back: VmHardware = serde_json::from_str(&serde_json::to_string(&hw).unwrap()).unwrap();
+        assert_eq!(back.nets, hw.nets);
+        assert_eq!([back.nets[0].mtu, back.nets[1].mtu], [None, Some(1400)]);
+        let j = serde_json::to_value(&hw).unwrap();
+        assert!(j["nets"][0].get("mtu").is_none());
+        // The bounds, per card.
+        let with = |f: &dyn Fn(&mut VmNic)| {
+            let mut h = hw.clone();
+            f(&mut h.nets[1]);
+            h.validate()
+        };
+        for ok in [NIC_MTU_MIN, 1280, 1500] {
+            assert!(with(&|n| n.mtu = Some(ok)).is_ok(), "{ok}");
+        }
+        for bad in [0, 1, NIC_MTU_MIN - 1, 1501, 9000, NIC_MTU_MAX] {
+            let e = with(&|n| n.mtu = Some(bad)).unwrap_err();
+            assert!(e.starts_with("net1:") && e.contains("MTU"), "{bad}: {e}");
+        }
+        // Not virtio, or not a bridge.
+        for m in [
+            NicModel::E1000,
+            NicModel::E1000e,
+            NicModel::Rtl8139,
+            NicModel::Vmxnet3,
+        ] {
+            let e = with(&|n| n.model = m).unwrap_err();
+            assert!(e.starts_with("net1:") && e.contains("virtio"), "{e}");
+            // the same card without an MTU is as valid as before
+            assert!(with(&|n| {
+                n.model = m;
+                n.mtu = None
+            })
+            .is_ok());
+        }
+        let e = with(&|n| n.attach = NicAttach::Macvtap).unwrap_err();
+        assert!(e.contains("macvtap"), "{e}");
+    }
+
+    #[test]
     fn vm_hardware_validation() {
         let nic = |bridge: &str| VmNic {
             model: NicModel::Virtio,
@@ -2561,6 +2649,7 @@ mod tests {
             mac: None,
             vlan: None,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,

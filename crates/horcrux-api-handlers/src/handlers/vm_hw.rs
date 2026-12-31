@@ -705,6 +705,9 @@ pub async fn check_host_hardware(state: &AppState, hw: &VmHardware) -> Result<()
                 )));
             }
         }
+        crate::vm::qemu::HostNet::system()
+            .check_nic_mtu(i, nic)
+            .map_err(ApiError::BadRequest)?;
         if nic.attach == horcrux_common::NicAttach::Macvtap {
             if let Some(p) = crate::vm::qemu::HostNet::system().macvtap_problem(&nic.bridge) {
                 return Err(ApiError::BadRequest(format!(

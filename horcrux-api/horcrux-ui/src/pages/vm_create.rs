@@ -132,6 +132,7 @@ pub fn VmCreate() -> impl IntoView {
                                     mac: None,
                                     vlan: None,
                                     rate_mbps: None,
+                                    mtu: None,
                                     macvtap_multicast: Default::default(),
                                     pci_slot: None,
                                     pci_bus: None,

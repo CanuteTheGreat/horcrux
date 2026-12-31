@@ -988,6 +988,7 @@ mod tests {
             mac: mac.map(Into::into),
             vlan: None,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
@@ -1018,6 +1019,53 @@ mod tests {
             .collect();
         assert_eq!(macs[0], "02:aa:00:00:00:01");
         assert!(macs[1] != macs[2] && macs[1] != macs[0]);
+    }
+
+    /// A two-NIC config with one explicit MTU goes through the save path
+    /// (`prepare_hardware`), the stored JSON and the in-memory VM and comes
+    /// back the same; the invalid forms are refused by that same path.
+    #[test]
+    fn a_nic_mtu_survives_the_config_path_and_bad_ones_are_refused() {
+        let mut c = cfg(VmHypervisor::Qemu);
+        let (mut a, mut b) = (
+            nic(Some("02:aa:00:00:00:01")),
+            nic(Some("02:aa:00:00:00:02")),
+        );
+        a.mtu = None;
+        b.mtu = Some(1400);
+        c.hardware.nets = vec![a, b];
+        prepare_hardware(&mut c).expect("valid");
+        let json = serde_json::to_string(&c).unwrap();
+        let stored: VmConfig = serde_json::from_str(&json).unwrap();
+        assert_eq!(stored.hardware.nets, c.hardware.nets);
+        let vm = VmManager::new().qemu.vm_from_config(&stored);
+        let back = vm.to_config();
+        assert_eq!(
+            back.hardware.nets.iter().map(|n| n.mtu).collect::<Vec<_>>(),
+            [None, Some(1400)]
+        );
+        // the one that carries no MTU has no key in the stored JSON
+        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert!(v["hardware"]["nets"][0].get("mtu").is_none());
+        assert_eq!(v["hardware"]["nets"][1]["mtu"], 1400);
+
+        for (what, f) in [
+            (
+                "too small",
+                Box::new(|n: &mut VmNic| n.mtu = Some(67)) as Box<dyn Fn(&mut VmNic)>,
+            ),
+            ("too big", Box::new(|n: &mut VmNic| n.mtu = Some(9000))),
+            ("e1000", Box::new(|n: &mut VmNic| n.model = NicModel::E1000)),
+            (
+                "macvtap",
+                Box::new(|n: &mut VmNic| n.attach = horcrux_common::NicAttach::Macvtap),
+            ),
+        ] {
+            let mut bad = stored.clone();
+            f(&mut bad.hardware.nets[1]);
+            let e = prepare_hardware(&mut bad).expect_err(what).to_string();
+            assert!(e.contains("net1"), "{what}: {e}");
+        }
     }
 
     #[test]

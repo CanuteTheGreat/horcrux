@@ -1145,6 +1145,7 @@ mod tests {
             mac: Some("52:54:00:00:00:01".into()),
             vlan: None,
             rate_mbps: None,
+            mtu: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,

@@ -720,6 +720,7 @@ pub fn compose(
                 mac: None,
                 vlan: None,
                 rate_mbps: None,
+                mtu: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,

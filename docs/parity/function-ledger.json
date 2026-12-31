@@ -4173,9 +4173,9 @@
    "rivals": [
     "pve"
    ],
-   "status": "missing",
+   "status": "partial",
    "weight": 3,
-   "gap": "no mtu field in VmNic"
+   "gap": "explicit MTU 68-1500 on bridged virtio NICs only (QEMU host_mtu, applied at cold start, never above the bridge MTU, host links never changed): no jumbo frames, no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field"
   },
   {
    "id": "vm-net-link-down",
