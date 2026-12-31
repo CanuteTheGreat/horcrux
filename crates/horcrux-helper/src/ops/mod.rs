@@ -4,8 +4,8 @@
 pub mod backup;
 pub mod btrfs;
 pub mod ceph;
-pub mod directory;
 pub mod cephadm;
+pub mod directory;
 pub mod dnsmasq;
 pub mod fence;
 pub mod ifcfg;
