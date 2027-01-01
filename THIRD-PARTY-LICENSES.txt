@@ -2445,13 +2445,13 @@ yoke 0.8.4
 yoke-derive 0.8.4
     license: Unicode-3.0
     source:  https://github.com/unicode-org/icu4x
-zbus 6.10.0
+zbus 6.12.0
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
-zbus_macros 6.10.0
+zbus_macros 6.12.0
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
-zbus_utils 6.2.1
+zbus_utils 6.3.0
     license: MIT
     source:  https://github.com/z-galaxy/zbus/
 zcheapstr 1.4.0
@@ -2487,7 +2487,7 @@ zlib-rs 0.6.8
 zmij 1.0.23
     license: MIT
     source:  https://github.com/dtolnay/zmij
-zocket 0.2.2
+zocket 0.3.0
     license: MIT
     source:  https://github.com/z-galaxy/zocket
 zruntime 0.3.1
@@ -24541,7 +24541,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[387] used by: zbus 6.10.0, zbus_macros 6.10.0, zbus_utils 6.2.1
+[387] used by: zbus 6.12.0, zbus_macros 6.12.0, zbus_utils 6.3.0
 
 Copyright (c) 2024 Zeeshan Ali Khan & zbus contributors
 
@@ -24920,7 +24920,7 @@ freely, subject to the following restrictions:
 
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-[394] used by: zocket 0.2.2
+[394] used by: zocket 0.3.0
 
 Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
 
