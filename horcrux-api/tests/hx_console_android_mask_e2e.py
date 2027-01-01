@@ -352,6 +352,13 @@ def toggle(desc, pred, first=None):
 
 
 pw2 = toggle("Show password", lambda t: t == SECRET, first=btn)
+if pw2 is None or pw2.get("text") != SECRET:
+    # run 75003: after Show the field was blank (the app never saves the password, so an activity that was recreated
+    # would look like this). Say which: the activity lifecycle and the app's own log lines around the tap.
+    failure_evidence("show")
+    lc = [l[:220] for l in adb("logcat", "-d", "-t", "4000", timeout=120).splitlines()
+          if re.search(r"solutions\.errant\.horcrux|ActivityTaskManager.*(START|Destroy|Relaunch|config)|Configuration|am_destroy|am_create", l)][-40:]
+    print("DIAG show: shown text=%r\nDIAG show: lifecycle=\n%s" % (pw2 and pw2.get("text"), "\n".join(lc)), flush=True)
 p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
 check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
