@@ -98,6 +98,7 @@ fn tmp_of(dir: &Path, file: &Path) -> PathBuf {
         file.file_name()
             .and_then(|f| f.to_str())
             .unwrap_or("keytab"),
+        // temp-name-ok: lives beside the keytab in the helper's own root-only directory and is renamed over it; nobody else can create names there
         std::process::id()
     ))
 }
