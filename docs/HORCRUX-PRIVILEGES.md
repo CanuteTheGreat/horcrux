@@ -870,7 +870,7 @@ Policy table `[nas]` (`roots`, `accounts`, `id_min`, `config`); defaults: no roo
   outside the NAS roots), written beside the file and renamed, then the service's checker runs (`testparm -s`, `nginx -t`, `proftpd -t`,
   `sshd -t`, `exportfs -ra`); a refusal puts the old file back. Samba, Netatalk and rsyncd main files get one `include` line, once.
   A parameter outside the closed list (for example arbitrary `extra_parameters`) is refused, not passed on.
-Tests: `crates/horcrux-helper/tests/nas_hostile.rs` (fake tools, log empty on every refusal).
+Tests: `crates/horcrux-helper/tests/nas_ops_hostile.rs` (fake tools, log empty on every refusal).
 
 NAS crate conversion (`crates/horcrux-nas/src/nas/privops.rs` is the only place that calls the helper): smb, nfs, afp, ftp, webdav,
 rsync, time machine, the auth module, ACLs and the scheduler now call typed ops; the share include files live at
