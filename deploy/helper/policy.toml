@@ -108,3 +108,10 @@ api_user = "horcrux"
 # crypt_mountpoints = ["/var/lib/horcrux/saved-state/data"]
 # crypt_datasets    = ["*/horcrux/saved-state"]
 # crypt_key_files   = ["/etc/horcrux/helper/saved-state.key", "/etc/horcrux/saved-state.key"]
+
+# Container engines (Docker, Podman, Incus, LXD): the helper owns their sockets; the API asks for typed calls. Defaults shown.
+# [engine]
+# bind_roots    = ["/srv", "/mnt", "/var/lib/horcrux/container-data", "/var/lib/horcrux/volumes"]   # host directories a container may mount
+# legacy_label  = true          # a container with only the older horcrux.id label counts as Horcrux's
+# instances     = []            # Incus/LXD instances an administrator made that may be started and stopped, e.g. ["web*"]
+# docker_socket = "/var/run/docker.sock"

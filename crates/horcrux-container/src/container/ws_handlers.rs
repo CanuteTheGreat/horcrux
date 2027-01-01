@@ -12,15 +12,12 @@ use axum::{
     },
     response::Response,
 };
-use bollard::container::LogsOptions;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-use bollard::system::EventsOptions;
 use bollard::Docker;
 use futures::{SinkExt, StreamExt};
 use horcrux_common::ContainerRuntime;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 use tracing::{debug, error, info};
 
 use super::ws::{ContainerWsKind, ContainerWsManager};
@@ -271,84 +268,22 @@ async fn handle_logs(ws_socket: WebSocket, container_id: String, runtime: Contai
         ContainerRuntime::Lxc => {
             stream_lxc_console_log(&mut ws_sender, &container_id).await;
         }
-        ContainerRuntime::Docker => {
-            let docker = match Docker::connect_with_local_defaults() {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = ws_sender
-                        .send(Message::Text(format!("[error] docker connect: {e}\n")))
-                        .await;
-                    return;
-                }
+        ContainerRuntime::Docker | ContainerRuntime::Podman => {
+            // the engine's socket is the helper's, so the feed is a poll of the typed log call (one second apart), not a
+            // long-lived stream on a socket this process does not hold
+            let engine = if runtime == ContainerRuntime::Podman {
+                super::engine::Engine::PODMAN
+            } else {
+                super::engine::Engine::DOCKER
             };
-            let options = Some(LogsOptions::<String> {
-                follow: true,
-                stdout: true,
-                stderr: true,
-                tail: "100".to_string(),
-                timestamps: true,
-                ..Default::default()
-            });
-            let mut stream = docker.logs(&container_id, options);
-            while let Some(chunk) = stream.next().await {
-                match chunk {
-                    Ok(log) => {
-                        if ws_sender
-                            .send(Message::Text(log.to_string()))
-                            .await
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        let _ = ws_sender
-                            .send(Message::Text(format!("[error] {e}\n")))
-                            .await;
-                        break;
-                    }
-                }
-            }
+            follow_logs(&mut ws_sender, engine, &container_id).await;
         }
         _ => {
-            // Podman (and Docker-without-API-access fallback): stream
-            // `podman logs -f` / `docker logs -f` stdout line by line. This
-            // is one-way only (no stdin), which is the documented CLI-path
-            // limitation versus the bollard-attached Docker stream above.
-            let bin = if runtime == ContainerRuntime::Podman {
-                "podman"
-            } else {
-                "docker"
-            };
-            let mut child = match Command::new(bin)
-                .args(["logs", "-f", "--tail", "100", &container_id])
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = ws_sender
-                        .send(Message::Text(format!("[error] spawn {bin} logs: {e}\n")))
-                        .await;
-                    return;
-                }
-            };
-            let mut stdout = child.stdout.take().unwrap();
-            let mut buf = vec![0u8; 4096];
-            loop {
-                match stdout.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                        if ws_sender.send(Message::Text(text)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            let _ = child.kill().await;
+            let _ = ws_sender
+                .send(Message::Text(format!(
+                    "[error] no log feed for {runtime:?}\n"
+                )))
+                .await;
         }
     }
     debug!("Container logs WebSocket closed for {}", container_id);
@@ -373,6 +308,22 @@ async fn handle_exec(
     #[cfg(any(feature = "lxd", feature = "incus"))]
     if let Some(backend) = instance_backend(&runtime) {
         return instance_session(ws_socket, backend, container_id, Some(cmd)).await;
+    }
+    // A terminal needs a long-lived, two-way stream on the engine's socket. With the helper owning that socket (the API is not
+    // root) the helper's calls are one request and one answer, so there is no terminal for Docker and Podman in that mode; the
+    // one-shot exec of the engine client (`Engine::exec`) works. Documented in docs/HORCRUX-PRIVILEGES.md.
+    if matches!(runtime, ContainerRuntime::Docker | ContainerRuntime::Podman)
+        && horcrux_helper::client::is_remote()
+    {
+        let (mut tx, _rx) = ws_socket.split();
+        let _ = tx
+            .send(Message::Text(
+                "[error] a terminal in a Docker or Podman container is not available while the API runs without root; \
+                 run a single command with the exec call instead\r\n"
+                    .to_string(),
+            ))
+            .await;
+        return;
     }
     match runtime {
         ContainerRuntime::Docker => handle_exec_docker(ws_socket, container_id, cmd).await,
@@ -769,66 +720,97 @@ async fn handle_events(ws_socket: WebSocket, runtime: ContainerRuntime) {
     let (mut ws_sender, mut ws_receiver) = ws_socket.split();
     tokio::spawn(async move { while ws_receiver.next().await.is_some() {} });
 
-    match runtime {
-        ContainerRuntime::Docker => {
-            let docker = match Docker::connect_with_local_defaults() {
-                Ok(d) => d,
-                Err(e) => {
-                    let _ = ws_sender
-                        .send(Message::Text(format!("[error] docker connect: {e}\n")))
-                        .await;
-                    return;
-                }
-            };
-            let mut stream = docker.events(Some(EventsOptions::<String>::default()));
-            while let Some(evt) = stream.next().await {
-                match evt {
-                    Ok(e) => {
-                        let json = serde_json::to_string(&e).unwrap_or_default();
-                        if ws_sender.send(Message::Text(json)).await.is_err() {
-                            break;
-                        }
+    let engine = match runtime {
+        ContainerRuntime::Docker => super::engine::Engine::DOCKER,
+        _ => super::engine::Engine::PODMAN,
+    };
+    // Polled every two seconds: the typed events call answers a window that ends now.
+    let mut since = now_secs();
+    let mut seen: std::collections::HashSet<String> = Default::default();
+    loop {
+        match engine.events(since).await {
+            Ok(list) => {
+                for e in list {
+                    let key = format!("{}|{}|{}|{}", e.time, e.kind, e.action, e.id);
+                    if !seen.insert(key) {
+                        continue;
                     }
-                    Err(e) => {
-                        let _ = ws_sender
-                            .send(Message::Text(format!("[error] {e}\n")))
-                            .await;
-                        break;
+                    let json = serde_json::json!({
+                        "Type": e.kind, "Action": e.action, "time": e.time,
+                        "Actor": {"ID": e.id, "Attributes": {"name": e.name}},
+                    })
+                    .to_string();
+                    if ws_sender.send(Message::Text(json)).await.is_err() {
+                        return;
                     }
                 }
+                // keys of seconds before the window are never seen again
+                seen.retain(|k| {
+                    k.split('|')
+                        .next()
+                        .and_then(|t| t.parse::<u64>().ok())
+                        .is_some_and(|t| t + 2 >= since)
+                });
+                since = now_secs().saturating_sub(2);
+            }
+            Err(e) => {
+                let _ = ws_sender
+                    .send(Message::Text(format!("[error] {e}\n")))
+                    .await;
+                return;
             }
         }
-        _ => {
-            // Podman: `podman events --format json --stream` emits one JSON
-            // object per line, forwarded verbatim as text frames.
-            let mut child = match Command::new("podman")
-                .args(["events", "--format", "json", "--stream"])
-                .stdout(std::process::Stdio::piped())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = ws_sender
-                        .send(Message::Text(format!("[error] spawn podman events: {e}\n")))
-                        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    }
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Follow a container's log: the last 100 lines, then every second the lines newer than the last one sent (lines carry their
+/// RFC 3339 time, fixed width, so the text order is the time order).
+async fn follow_logs(
+    ws_sender: &mut futures::stream::SplitSink<WebSocket, Message>,
+    engine: super::engine::Engine,
+    name: &str,
+) {
+    let mut last = String::new();
+    let mut first = true;
+    loop {
+        let since = if first {
+            None
+        } else {
+            Some(now_secs().saturating_sub(2))
+        };
+        let tail = if first { Some(100) } else { Some(2000) };
+        match engine.logs(name, tail, since, true).await {
+            Ok(t) => {
+                let mut out = String::new();
+                for line in t.text.lines() {
+                    let ts = line.split(' ').next().unwrap_or("");
+                    if ts.len() < 20 || !ts.contains('T') || ts <= last.as_str() {
+                        continue;
+                    }
+                    last = ts.to_string();
+                    out.push_str(line);
+                    out.push('\n');
+                }
+                if !out.is_empty() && ws_sender.send(Message::Text(out)).await.is_err() {
                     return;
                 }
-            };
-            let mut stdout = child.stdout.take().unwrap();
-            let mut buf = vec![0u8; 4096];
-            loop {
-                match stdout.read(&mut buf).await {
-                    Ok(0) => break,
-                    Ok(n) => {
-                        let text = String::from_utf8_lossy(&buf[..n]).to_string();
-                        if ws_sender.send(Message::Text(text)).await.is_err() {
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
             }
-            let _ = child.kill().await;
+            Err(e) => {
+                let _ = ws_sender
+                    .send(Message::Text(format!("[error] {e}\n")))
+                    .await;
+                return;
+            }
         }
+        first = false;
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
 }

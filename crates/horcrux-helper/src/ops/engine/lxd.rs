@@ -176,6 +176,25 @@ pub fn run(ctx: &Ctx, api: &Api, kind: EngineKind, call: &EngineCall) -> OpResul
             })
             .map_err(|e| OpError::failed(e.to_string()))
         }
+        EngineCall::InstanceHostName { name, host_name } => {
+            let i = instance(ctx, api, name, Need::State)?;
+            // a device of the instance itself is changed; one that comes from a profile is overridden with the same settings
+            let body = if i["devices"]["eth0"].is_object() {
+                json!({"devices": {"eth0": {"host_name": host_name.as_str()}}})
+            } else if let Some(mut d) = i["expanded_devices"]["eth0"].as_object().cloned() {
+                d.insert("host_name".into(), json!(host_name.as_str()));
+                json!({"devices": {"eth0": d}})
+            } else {
+                return Ok(json!({"named": false}));
+            };
+            api.json(
+                "PATCH",
+                &format!("/1.0/instances/{}", enc(name.as_str(), false)),
+                Some(&body),
+                30,
+            )?;
+            Ok(json!({"named": true}))
+        }
         other => Err(OpError::failed(format!(
             "{}: {} is not an operation of this engine",
             kind.name(),

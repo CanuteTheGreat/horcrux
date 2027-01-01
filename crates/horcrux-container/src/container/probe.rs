@@ -242,8 +242,50 @@ pub fn classify(
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The programs a probe may start (unprivileged, read-only). Docker, Podman, Incus and LXD are not probed with their command line
+/// clients any more: the engine client asks the engine's API (`probe_engine`). Plain LXC has no API, so `lxc-start --version` stays.
+const PROBE_PROGRAMS: [&str; 1] = ["lxc-start"];
+
+/// Is `bin` a file in one of the directories of `$PATH`? (a lookup, no process)
+fn in_path(bin: &str) -> bool {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .chain(["/usr/sbin", "/sbin", "/usr/local/bin"].map(std::path::PathBuf::from))
+        .any(|d| d.join(bin).is_file())
+}
+
+/// The cheapest real round trip to a container engine: the engine answers its version call.
+pub async fn probe_engine(rt: &ContainerRuntime) -> ProbeOutcome {
+    use super::engine::Engine;
+    let engine = match rt {
+        ContainerRuntime::Podman => Engine::PODMAN,
+        ContainerRuntime::Docker => Engine::DOCKER,
+        ContainerRuntime::Incus => Engine::INCUS,
+        ContainerRuntime::Lxd => Engine::LXD,
+        ContainerRuntime::Lxc => return ProbeOutcome::Missing,
+    };
+    match tokio::time::timeout(PROBE_TIMEOUT, engine.version()).await {
+        Err(_) => ProbeOutcome::TimedOut,
+        Ok(Ok(v)) => ProbeOutcome::Ok(v.version),
+        Ok(Err(e)) => {
+            let msg = e.to_string();
+            let (bin, _) = probe_command(rt);
+            if msg.contains("socket on this host") && !in_path(bin) {
+                ProbeOutcome::Missing
+            } else {
+                ProbeOutcome::Failed(msg)
+            }
+        }
+    }
+}
+
 /// Run one probe command (with a timeout; the child is killed on timeout).
 pub async fn run_probe(bin: &str, args: &[&str]) -> ProbeOutcome {
+    #[cfg(not(test))]
+    if !PROBE_PROGRAMS.contains(&bin) {
+        return ProbeOutcome::Failed(format!("{bin} is not a probe program"));
+    }
     let mut cmd = Command::new(bin);
     cmd.args(args)
         .stdin(std::process::Stdio::null())
@@ -273,8 +315,12 @@ pub async fn probe_all() -> Vec<RuntimeProbe> {
     let futs = RUNTIME_ORDER.iter().map(|rt| async move {
         let compiled = horcrux_core::features::is_enabled(runtime_key(rt));
         let outcome = if compiled {
-            let (bin, args) = probe_command(rt);
-            Some(run_probe(bin, &args).await)
+            if *rt == ContainerRuntime::Lxc {
+                let (bin, args) = probe_command(rt);
+                Some(run_probe(bin, &args).await)
+            } else {
+                Some(probe_engine(rt).await)
+            }
         } else {
             None
         };

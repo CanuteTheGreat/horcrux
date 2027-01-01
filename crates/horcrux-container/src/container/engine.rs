@@ -143,11 +143,18 @@ impl Engine {
         .await
         .map(drop)
     }
-    pub async fn logs(self, name: &str, tail: Option<u32>, since: Option<u64>) -> Result<LogText> {
+    pub async fn logs(
+        self,
+        name: &str,
+        tail: Option<u32>,
+        since: Option<u64>,
+        timestamps: bool,
+    ) -> Result<LogText> {
         self.call(EngineCall::Logs {
             name: Self::name(name)?,
             tail,
             since,
+            timestamps,
         })
         .await
     }
@@ -199,6 +206,31 @@ impl Engine {
         self.call::<serde_json::Value>(EngineCall::InstanceStateful {
             name: Self::name(name)?,
             on,
+        })
+        .await
+        .map(drop)
+    }
+    /// Docker and Podman: rename the host side of the container's interfaces to the stable names of `ct_id`; the names in place.
+    pub async fn nic_names(self, name: &str, ct_id: &str) -> Result<Vec<String>> {
+        #[derive(serde::Deserialize)]
+        struct L {
+            named: Vec<String>,
+        }
+        Ok(self
+            .call::<L>(EngineCall::NicNames {
+                name: Self::name(name)?,
+                ct_id: Self::name(ct_id)?,
+            })
+            .await?
+            .named)
+    }
+    /// Incus and LXD: the host-side name of the instance's `eth0`.
+    pub async fn instance_host_name(self, name: &str, host_name: &str) -> Result<()> {
+        let host_name = horcrux_helper::proto::IfName::new(host_name)
+            .map_err(|e| Error::Validation(e.to_string()))?;
+        self.call::<serde_json::Value>(EngineCall::InstanceHostName {
+            name: Self::name(name)?,
+            host_name,
         })
         .await
         .map(drop)
@@ -315,6 +347,56 @@ impl Engine {
             events: Vec<EngineEvent>,
         }
         Ok(self.call::<L>(EngineCall::Events { since }).await?.events)
+    }
+}
+
+impl Engine {
+    /// `docker create` pulled a missing image by itself; the API does not: create, and pull once on "no such image".
+    pub async fn create_pulling(self, spec: ContainerSpec) -> Result<Created> {
+        let image = spec.image.as_str().to_string();
+        match self.create(spec.clone()).await {
+            Err(e) if is_not_found(&e) && image_missing(&e) => {
+                self.pull(&image).await?;
+                self.create(spec).await
+            }
+            r => r,
+        }
+    }
+
+    /// The run state of a container as the product knows it.
+    pub async fn status(self, name: &str) -> Result<horcrux_common::ContainerStatus> {
+        match self.inspect(name).await {
+            Ok(i) => Ok(status_of(&i.state)),
+            Err(e) if is_not_found(&e) => Err(Error::ContainerNotFound(name.to_string())),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// `docker exec NAME CMD...`: the standard output; a command that fails is an error that carries its standard error.
+    pub async fn exec_text(self, name: &str, command: &[String]) -> Result<String> {
+        let r = self.exec(name, command, Some(120)).await?;
+        if r.exit_code != 0 {
+            return Err(Error::System(format!("Command failed: {}", r.stderr)));
+        }
+        Ok(r.stdout)
+    }
+}
+
+fn image_missing(e: &Error) -> bool {
+    let m = e.to_string().to_ascii_lowercase();
+    m.contains("no such image")
+        || m.contains("image not known")
+        || m.contains("failed to find image")
+}
+
+/// Docker and Podman state words -> the product's status.
+pub fn status_of(state: &str) -> horcrux_common::ContainerStatus {
+    use horcrux_common::ContainerStatus as S;
+    match state {
+        "running" | "restarting" => S::Running,
+        "paused" => S::Paused,
+        "exited" | "stopped" | "created" | "dead" | "configured" => S::Stopped,
+        _ => S::Unknown,
     }
 }
 
