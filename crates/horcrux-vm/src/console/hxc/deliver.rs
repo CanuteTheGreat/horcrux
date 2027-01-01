@@ -89,7 +89,7 @@ echo installed
 "#;
 
 /// Result of one install, for the API and the session's `ctl` channel.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct InstallReport {
     /// `guest-get-osinfo` id (mswindows, debian, alpine, ...).
     pub os: String,
@@ -102,9 +102,9 @@ pub struct InstallReport {
 
 /// The latest install per VM (automatic or requested), for
 /// `GET /api/vms/:id/console/guest-tools`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, serde::Deserialize)]
 pub struct InstallState {
-    /// `installing`, `installed` or `failed`.
+    /// `waiting`, `installing`, `stopped`, `installed` or `failed`.
     pub state: String,
     /// `auto` (a viewer opened) or the user who asked.
     pub by: String,
@@ -112,12 +112,42 @@ pub struct InstallState {
     pub finished: Option<chrono::DateTime<chrono::Utc>>,
     pub report: Option<InstallReport>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub version: Option<String>,
+}
+
+pub fn summary(
+    state: Option<&InstallState>,
+    live: Option<&str>,
+    running: bool,
+    blocked: Option<&str>,
+) -> String {
+    if !running {
+        return "Waiting for the guest to start".into();
+    }
+    if let Some(version) = live {
+        return format!("Guest tools installed · {version}");
+    }
+    match state {
+        Some(s) if s.state == "installed" => match &s.version {
+            Some(version) => format!("Guest tools installed · {version}"),
+            None => "Guest tools installed · waiting for the version from the guest".into(),
+        },
+        Some(s) if s.state == "installing" => {
+            format!("Installing the Horcrux guest tools ({})...", s.by)
+        }
+        Some(s) if s.state == "failed" => format!(
+            "Guest tools install failed: {}",
+            s.error.as_deref().unwrap_or_default()
+        ),
+        Some(_) => "Waiting for the guest · retrying automatically".into(),
+        None => blocked.unwrap_or("Guest tools are not connected").into(),
+    }
 }
 
 static STATES: Mutex<Option<HashMap<String, InstallState>>> = Mutex::new(None);
 
-/// The latest install of this VM's guest tools, if any ran since the node
-/// started.
+/// The latest install, including a request restored from disk.
 pub fn last_install(vm: &str) -> Option<InstallState> {
     STATES
         .lock()
@@ -125,10 +155,30 @@ pub fn last_install(vm: &str) -> Option<InstallState> {
         .and_then(|g| g.as_ref().and_then(|m| m.get(vm).cloned()))
 }
 
-fn set_state(vm: &str, st: InstallState) {
+/// Keep the version from the authenticated console handshake after disconnect.
+pub fn remember_version(vm: &str, qga: &Path, version: String) {
+    let mut states = STATES.lock().unwrap();
+    let Some(st) = states.as_mut().and_then(|m| m.get_mut(vm)) else {
+        return;
+    };
+    if st.version.as_ref() == Some(&version) {
+        return;
+    }
+    st.version = Some(version);
+    if st.state == "installed" {
+        if let Err(e) = save(qga, st) {
+            tracing::warn!("{e}");
+        }
+    }
+}
+
+fn set_state(vm: &str, mut st: InstallState) {
     if let Ok(mut g) = STATES.lock() {
-        g.get_or_insert_with(HashMap::new)
-            .insert(vm.to_string(), st);
+        let map = g.get_or_insert_with(HashMap::new);
+        if let Some(prev) = map.get(vm).filter(|p| p.started == st.started) {
+            st.version.clone_from(&prev.version);
+        }
+        map.insert(vm.to_string(), st);
     }
 }
 
@@ -137,7 +187,6 @@ fn set_state(vm: &str, st: InstallState) {
 #[derive(Debug)]
 pub struct InstallTicket {
     vm: String,
-    by: String,
     started: chrono::DateTime<chrono::Utc>,
 }
 
@@ -153,7 +202,7 @@ pub fn begin_install(vm: &str, by: &str) -> Result<InstallTicket, String> {
     let map = g.get_or_insert_with(HashMap::new);
     if map
         .get(vm)
-        .map(|s| s.state == "installing")
+        .map(|s| s.finished.is_none() || by == "auto")
         .unwrap_or(false)
     {
         return Err("an install of the guest tools is already running in this VM".into());
@@ -168,11 +217,11 @@ pub fn begin_install(vm: &str, by: &str) -> Result<InstallTicket, String> {
             finished: None,
             report: None,
             error: None,
+            version: None,
         },
     );
     Ok(InstallTicket {
         vm: vm.to_string(),
-        by: by.to_string(),
         started,
     })
 }
@@ -188,34 +237,138 @@ pub async fn install_recorded(
     run_install(begin_install(vm, by)?, qga, timeout_secs).await
 }
 
-/// Run the install a [`begin_install`] ticket recorded and store its outcome.
+fn journal(qga: &Path) -> PathBuf {
+    crate::vm::sidecar::api_file(qga, "install.json")
+        .unwrap_or_else(|| qga.with_extension("install.json"))
+}
+
+fn save(qga: &Path, state: &InstallState) -> Result<(), String> {
+    let path = journal(qga);
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))
+        .map_err(|e| e.to_string())?;
+    let data = serde_json::to_vec(state).map_err(|e| e.to_string())?;
+    use std::io::Write;
+    tmp.write_all(&data)
+        .and_then(|()| tmp.persist(path).map(|_| ()).map_err(|e| e.error))
+        .map_err(|e| format!("Cannot save guest tools request: {e}"))
+}
+
+static WAKE: std::sync::LazyLock<Mutex<HashMap<String, std::sync::Arc<tokio::sync::Notify>>>> =
+    std::sync::LazyLock::new(Mutex::default);
+
+pub fn try_now(vm: &str) -> bool {
+    if let Some(wake) = WAKE.lock().unwrap().get(vm) {
+        wake.notify_one();
+        true
+    } else {
+        false
+    }
+}
+
+/// Restore the original request before accepting new work on boot or API restart.
+pub fn resume(vm: &str, qga: PathBuf, timeout: u64) {
+    let Ok(data) = std::fs::read(journal(&qga)) else {
+        return;
+    };
+    let Ok(st) = serde_json::from_slice::<InstallState>(&data) else {
+        return;
+    };
+    let mut states = STATES.lock().unwrap();
+    let map = states.get_or_insert_with(HashMap::new);
+    if map
+        .get(vm)
+        .is_some_and(|s| s.finished.is_none() && s.state != "stopped")
+    {
+        return;
+    }
+    map.insert(vm.into(), st.clone());
+    if st.finished.is_some() {
+        return;
+    }
+    if !guest_running(vm, &qga) {
+        map.get_mut(vm).unwrap().state = "stopped".into();
+        return;
+    }
+    let ticket = InstallTicket {
+        vm: vm.into(),
+        started: st.started,
+    };
+    map.get_mut(vm).unwrap().state = "waiting".into();
+    tokio::spawn(async move {
+        let _ = run_install(ticket, &qga, timeout).await;
+    });
+}
+
+fn guest_running(vm: &str, qga: &Path) -> bool {
+    if cfg!(test) {
+        return qga.exists();
+    }
+    crate::vm::qemu::QemuManager::process_running(vm)
+}
+
+pub fn record_request(ticket: &InstallTicket, qga: &Path) -> Result<(), String> {
+    let mut st = last_install(&ticket.vm).ok_or("Missing install request")?;
+    if let Err(e) = save(qga, &st) {
+        st.state = "failed".into();
+        st.finished = Some(chrono::Utc::now());
+        st.error = Some(e.clone());
+        set_state(&ticket.vm, st);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub async fn run_install(
     ticket: InstallTicket,
     qga: &Path,
     timeout_secs: u64,
 ) -> Result<InstallReport, String> {
-    let InstallTicket { vm, by, started } = ticket;
-    let (vm, by) = (vm.as_str(), by.as_str());
-    let r = install(qga, timeout_secs).await;
-    let (state, report, error) = match &r {
-        Ok(rep) if rep.ok => ("installed", Some(rep.clone()), None),
-        Ok(rep) => ("failed", Some(rep.clone()), Some(rep.message.clone())),
-        Err(e) => ("failed", None, Some(e.clone())),
+    record_request(&ticket, qga)?;
+    let InstallTicket { vm, started, .. } = ticket;
+    let mut st = last_install(&vm).ok_or("Missing install request")?;
+    let wake = std::sync::Arc::new(tokio::sync::Notify::new());
+    WAKE.lock().unwrap().insert(vm.clone(), wake.clone());
+    let mut delay = 1;
+    let key = started.timestamp_nanos_opt().unwrap().to_string();
+    let result = loop {
+        if !guest_running(&vm, qga) {
+            st.state = "stopped".into();
+            break Err("Waiting for the guest to start".into());
+        }
+        match attempt(qga, timeout_secs, &key, &vm, &wake).await {
+            Ok(rep) => {
+                st.state = if rep.ok { "installed" } else { "failed" }.into();
+                if !rep.ok {
+                    st.error = Some(format!(
+                        "{} {}. Check the tools CD, disk space and installer log, then choose Try now.",
+                        rep.message, rep.output.trim()
+                    ));
+                }
+                st.finished = Some(chrono::Utc::now());
+                st.report = Some(rep.clone());
+                break Ok(rep);
+            }
+            Err(e) => {
+                tracing::debug!("Waiting for guest tools on {vm}: {e}");
+                st.state = "waiting".into();
+                set_state(&vm, st.clone());
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(delay)) => delay=(delay*2).min(60),
+                    _ = wake.notified() => delay=1,
+                }
+            }
+        }
     };
-    set_state(
-        vm,
-        InstallState {
-            state: state.into(),
-            by: by.into(),
-            started,
-            finished: Some(chrono::Utc::now()),
-            report,
-            error,
-        },
-    );
-    r
+    WAKE.lock().unwrap().remove(&vm);
+    let mut states = STATES.lock().unwrap();
+    let map = states.get_or_insert_with(HashMap::new);
+    st.version = map.get(&vm).and_then(|s| s.version.clone());
+    if let Err(e) = save(qga, &st) {
+        tracing::warn!("{e}");
+    }
+    map.insert(vm, st);
+    result
 }
-
 static LAST: Mutex<Option<HashMap<String, Instant>>> = Mutex::new(None);
 
 fn due(vm: &str, retry: Duration) -> bool {
@@ -230,15 +383,14 @@ fn due(vm: &str, retry: Duration) -> bool {
     }
 }
 
-/// Start an automatic install in the background. `None` when one ran
-/// recently or the VM has no guest agent channel.
+/// Start automatic delivery once. Subsequent viewers observe the same request.
 pub fn spawn_install(
     vm_id: String,
     qga: PathBuf,
     timeout_secs: u64,
     retry_secs: u64,
 ) -> Option<tokio::task::JoinHandle<Result<String, String>>> {
-    if !qga.exists() || !due(&vm_id, Duration::from_secs(retry_secs)) {
+    if last_install(&vm_id).is_some() || !due(&vm_id, Duration::from_secs(retry_secs)) {
         return None;
     }
     Some(tokio::spawn(async move {
@@ -313,8 +465,55 @@ fn tail(b64: Option<&Value>) -> String {
     t[start..].to_string()
 }
 
-/// Install the tools through the guest agent and wait for the installer.
-pub async fn install(qga: &Path, timeout_secs: u64) -> Result<InstallReport, String> {
+/// QGA may have run guest-exec even if its reply (or the final status) was
+/// lost. Serialize in the guest and replay the exit code for this request.
+/// Kernel locks are released on process death, including a guest reboot.
+fn guarded_command(id: &str, key: &str) -> (&'static str, Vec<String>) {
+    let (path, mut args) = install_command(id);
+    let script = if id == "mswindows" {
+        let body = WINDOWS_INSTALL.replace("exit $p.ExitCode", "$rc=$p.ExitCode");
+        format!(
+            r#"$ErrorActionPreference='Stop';
+$d=$env:ProgramFiles+'\Horcrux\InstallState';
+[IO.Directory]::CreateDirectory($d) | Out-Null;
+$f=$d+'\{key}.exit';
+while($true){{try{{$lock=[IO.File]::Open($d+'\lock','OpenOrCreate','ReadWrite','None');break}}catch [IO.IOException]{{Start-Sleep 2}}}};
+try{{
+if(Test-Path $f){{exit ([int][IO.File]::ReadAllText($f))}};
+try{{{body}}}catch{{[Console]::Error.WriteLine($_.Exception.Message);$rc=1}};
+[IO.File]::WriteAllText($f+'.tmp',[string]$rc);
+[IO.File]::Move($f+'.tmp',$f);
+exit $rc
+}}finally{{$lock.Dispose()}}"#
+        )
+    } else {
+        format!(
+            r#"umask 077
+d=/var/lib/horcrux-install
+mkdir -p "$d" || exit 1
+exec 9>"$d/lock"
+flock 9 || exit 1
+f="$d/{key}.exit"
+if [ -f "$f" ]; then exit "$(cat "$f")"; fi
+(
+{LINUX_INSTALL}
+) 9>&-
+rc=$?
+echo "$rc" > "$f.tmp" && mv "$f.tmp" "$f" || exit 1
+exit "$rc""#
+        )
+    };
+    *args.last_mut().unwrap() = script;
+    (path, args)
+}
+
+async fn attempt(
+    qga: &Path,
+    timeout_secs: u64,
+    key: &str,
+    vm: &str,
+    wake: &tokio::sync::Notify,
+) -> Result<InstallReport, String> {
     let os = qga_exec(qga, "guest-get-osinfo", json!({}), 10)
         .await
         .map_err(|e| e.to_string())?;
@@ -323,7 +522,20 @@ pub async fn install(qga: &Path, timeout_secs: u64) -> Result<InstallReport, Str
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    let (path, args) = install_command(&id);
+    if matches!(
+        id.as_str(),
+        "freebsd" | "openbsd" | "netbsd" | "darwin" | "solaris"
+    ) || id.is_empty()
+    {
+        return Ok(InstallReport {
+            os: id,
+            ok: false,
+            exit_code: None,
+            message: "Unsupported guest OS. Use Windows or a supported Linux distribution".into(),
+            output: String::new(),
+        });
+    }
+    let (path, args) = guarded_command(&id, key);
     let r = qga_exec(
         qga,
         "guest-exec",
@@ -336,19 +548,45 @@ pub async fn install(qga: &Path, timeout_secs: u64) -> Result<InstallReport, Str
         .get("pid")
         .and_then(Value::as_i64)
         .ok_or("guest-exec gave no pid")?;
+    if let Some(mut st) = last_install(vm) {
+        st.state = "installing".into();
+        set_state(vm, st);
+    }
     // The guest agent can stop answering for a while during an install
     // (Windows: an MSI that adds a driver); keep asking until the deadline.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(timeout_secs);
     let mut last_err = String::new();
+    let mut interval = 1;
     while tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        tokio::select! {
+            _ = tokio::time::sleep(Duration::from_secs(interval)) => (),
+            _ = wake.notified() => interval=1,
+        }
+        if !guest_running(vm, qga) {
+            return Err("guest stopped".into());
+        }
         let st = match qga_exec(qga, "guest-exec-status", json!({"pid": pid}), 10).await {
-            Ok(st) => st,
+            Ok(st) => {
+                interval = 1;
+                st
+            }
             Err(e) => {
+                interval = (interval * 2).min(60);
                 last_err = e.to_string();
+                if last_err.contains("does not exist") || last_err.contains("not found") {
+                    break;
+                }
+                if let Some(mut st) = last_install(vm) {
+                    st.state = "waiting".into();
+                    set_state(vm, st);
+                }
                 continue;
             }
         };
+        if let Some(mut progress) = last_install(vm).filter(|s| s.state == "waiting") {
+            progress.state = "installing".into();
+            set_state(vm, progress);
+        }
         if st.get("exited").and_then(Value::as_bool) == Some(true) {
             let code = st.get("exitcode").and_then(Value::as_i64).unwrap_or(-1);
             let (ok, message) = message(&id, code);
@@ -449,11 +687,12 @@ mod tests {
             "vm-begin",
             InstallState {
                 state: "failed".into(),
-                by: t.by.clone(),
+                by: st.by.clone(),
                 started: t.started,
                 finished: Some(chrono::Utc::now()),
                 report: None,
                 error: Some("x".into()),
+                version: None,
             },
         );
         assert!(begin_install("vm-begin", "admin").is_ok());
@@ -470,3 +709,6 @@ mod tests {
         assert!(due("vm-c", Duration::ZERO));
     }
 }
+
+#[cfg(test)]
+mod recovery;

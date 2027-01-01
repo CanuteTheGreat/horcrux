@@ -607,6 +607,8 @@ pub fn VmConsole() -> impl IntoView {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 pub(crate) struct GuestToolsStatus {
     #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
     pub running: bool,
     #[serde(default)]
     pub tools_cd: bool,
@@ -655,6 +657,12 @@ pub(crate) fn tools_line(s: &GuestToolsStatus, silent_polls: u32) -> Option<Tool
         })
     };
     if let Some(l) = &s.last_install {
+        if !s.summary.is_empty() {
+            return line(
+                s.summary.clone(),
+                matches!(l.state.as_str(), "waiting" | "failed").then_some("Try now"),
+            );
+        }
         match l.state.as_str() {
             "installing" => {
                 return line(
@@ -767,6 +775,7 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
     };
     let line = create_memo(move |_| st.get().and_then(|s| tools_line(&s, silent.get())));
     view! {
+        {move || st.get().filter(|s|s.in_use.is_some()).map(|s|view!{<small class="muted">{s.summary}</small>})}
         {move || {
             let n = note.get();
             let install = install.clone();
@@ -1116,6 +1125,40 @@ mod tests {
             tools_cd,
             blocked: blocked.map(str::to_string),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn tools_bar_uses_node_wording() {
+        for (state, text, retry) in [
+            (
+                "waiting",
+                "Waiting for the guest · retrying automatically",
+                true,
+            ),
+            (
+                "installing",
+                "Installing the Horcrux guest tools (auto)...",
+                false,
+            ),
+            (
+                "installed",
+                "Guest tools installed · Windows (agent 1.2)",
+                false,
+            ),
+            (
+                "failed",
+                "Guest tools install failed: no space. Try now",
+                true,
+            ),
+        ] {
+            let s: GuestToolsStatus = serde_json::from_value(serde_json::json!({
+                "running":true,"tools_cd":true,"summary":text,"last_install":{"state":state}
+            }))
+            .unwrap();
+            let line = tools_line(&s, 0).unwrap();
+            assert_eq!(line.text, text);
+            assert_eq!(line.button, retry.then_some("Try now"));
         }
     }
 

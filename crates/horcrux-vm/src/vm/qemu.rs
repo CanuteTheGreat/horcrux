@@ -2691,6 +2691,12 @@ impl QemuManager {
         }
 
         runtime.save(&vm.disk_path).await?;
+        #[cfg(feature = "qemu")]
+        crate::console::hxc::deliver::resume(
+            &vm.id,
+            super::display::DisplayRuntime::qga_socket(&vm.disk_path),
+            c.guest_tools_install_timeout_secs.into(),
+        );
         super::rxfilter::spawn_watcher(&vm.id, &vm.disk_path, &vm.hardware.nets);
         // Without a password nobody can attach to VNC/SPICE; set this run's.
         // If that fails, don't leave a VM running whose console nobody can

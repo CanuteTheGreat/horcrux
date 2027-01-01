@@ -651,6 +651,16 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
         }
         _ => None,
     };
+    if let (Some(link), Some(qga)) = (&link, &req.qga_socket) {
+        super::deliver::remember_version(
+            &req.vm_id,
+            qga,
+            format!(
+                "{} {} (agent {})",
+                link.hello.os, link.hello.os_version, link.hello.agent_version
+            ),
+        );
+    }
     let install = if link.is_none() && req.guest_tools_cd && req.settings.guest_tools_auto_install {
         req.qga_socket.clone().and_then(|qga| {
             super::deliver::spawn_install(
@@ -721,6 +731,7 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
     }
     if let Some(job) = install {
         let to_rtc = to_rtc_tx.clone();
+        let vm = ctx.req.vm_id.clone();
         tokio::spawn(async move {
             let _ = to_rtc
                 .send(ToRtc::Ctl(
@@ -729,6 +740,11 @@ pub async fn start(req: SessionRequest) -> Result<(SessionHandle, String), Strin
                 .await;
             let (state, detail) = match job.await {
                 Ok(Ok(m)) => ("installed", m),
+                Ok(Err(e))
+                    if super::deliver::last_install(&vm).is_some_and(|s| s.state == "stopped") =>
+                {
+                    ("waiting", e)
+                }
                 Ok(Err(e)) => ("install_failed", e),
                 Err(e) => ("install_failed", e.to_string()),
             };
@@ -940,6 +956,16 @@ async fn link_watch(
             link.hello.os_version,
             link.hello.agent_version
         );
+        if let Some(qga) = &ctx.req.qga_socket {
+            super::deliver::remember_version(
+                &ctx.req.vm_id,
+                qga,
+                format!(
+                    "{} {} (agent {})",
+                    link.hello.os, link.hello.os_version, link.hello.agent_version
+                ),
+            );
+        }
         if let Ok(mut s) = ctx.stats.lock() {
             s.guest_tools = Some(format!(
                 "{} {} (agent {})",

@@ -510,6 +510,17 @@ pub async fn run() -> anyhow::Result<()> {
     // arrives on the HTTPS port(s) and is handed to it.
     #[cfg(feature = "qemu")]
     {
+        for vm in state.vm_manager.list_vms().await {
+            if let Ok(disk) = crate::console::runtime_disk(&vm) {
+                crate::console::hxc::deliver::resume(
+                    &vm.id,
+                    crate::vm::display::DisplayRuntime::qga_socket(&disk),
+                    crate::console::hxc_settings::get()
+                        .guest_tools_install_timeout_secs
+                        .into(),
+                );
+            }
+        }
         crate::console::hxc::relay::apply_spawn(&crate::console::hxc_settings::get());
         horcrux_auth::tls::server::set_turn_handoff(std::sync::Arc::new(|io, peer| {
             crate::console::hxc::relay::tls_handoff(io, peer)

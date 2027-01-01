@@ -9,6 +9,12 @@ use tabled::Tabled;
 
 #[derive(clap::Subcommand)]
 pub enum VmCommands {
+    /// Show guest tools status or request an immediate attempt
+    GuestTools {
+        id: String,
+        #[arg(long)]
+        try_now: bool,
+    },
     /// List all VMs
     List,
     /// Show VM details
@@ -305,12 +311,38 @@ impl From<VmConfig> for VmRow {
     }
 }
 
+fn guest_tools_text(status: &serde_json::Value) -> Result<&str> {
+    status["summary"]
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("Missing guest tools status"))
+}
+
+#[test]
+fn guest_tools_uses_node_wording() {
+    for text in ["Waiting for the guest · retrying automatically", "Installing the Horcrux guest tools (auto)...", "Guest tools installed · Windows (agent 1.2)", "Guest tools install failed: no space. Try now"] {
+        assert_eq!(guest_tools_text(&serde_json::json!({"summary":text})).unwrap(), text);
+    }
+}
+
 pub async fn handle_vm_command(
     command: VmCommands,
     api: &ApiClient,
     output_format: &str,
 ) -> Result<()> {
     match command {
+        VmCommands::GuestTools { id, try_now } => {
+            let path = format!("/api/vms/{}/console/guest-tools", urlencoding::encode(&id));
+            let status: serde_json::Value = if try_now {
+                api.post(&format!("{path}/install"), &serde_json::json!({}))
+                    .await?
+            } else {
+                api.get(&path).await?
+            };
+            match OutputFormat::from_str(output_format) {
+                OutputFormat::Table => println!("{}", guest_tools_text(&status)?),
+                format => output::print_single(&status, format)?,
+            }
+        }
         VmCommands::List => {
             let vms: Vec<VmConfig> = api.get("/api/vms").await?;
             let format = OutputFormat::from_str(output_format);

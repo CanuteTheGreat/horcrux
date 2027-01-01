@@ -1216,6 +1216,7 @@ pub(super) mod qemu {
 
     #[derive(serde::Serialize)]
     pub struct GuestToolsStatus {
+        summary: String,
         vm: String,
         running: bool,
         /// The VM has the QEMU guest agent channel and the agent answers.
@@ -1237,6 +1238,7 @@ pub(super) mod qemu {
         let vm = state.vm_manager.get_vm(vm_id).await?;
         let settings = hxc_settings::get();
         let mut st = GuestToolsStatus {
+            summary: "Guest tools require a QEMU VM".into(),
             vm: vm_id.to_string(),
             running: false,
             guest_agent: false,
@@ -1262,7 +1264,13 @@ pub(super) mod qemu {
             st.tools_cd = rt.guest_tools_iso.is_some();
             st.tools_port = rt.guest_tools_socket.is_some();
             let qga = crate::vm::display::DisplayRuntime::qga_socket(d);
-            if st.running && qga.exists() {
+            if st.running
+                && qga.exists()
+                && !st
+                    .last_install
+                    .as_ref()
+                    .is_some_and(|s| s.finished.is_none())
+            {
                 if let Ok(os) =
                     crate::vm::devices::qga_exec(&qga, "guest-get-osinfo", serde_json::json!({}), 5)
                         .await
@@ -1285,7 +1293,12 @@ pub(super) mod qemu {
             Some("the VM is not running".into())
         } else if !st.tools_cd {
             Some("no guest tools image found on this node".into())
-        } else if !st.guest_agent {
+        } else if !st.guest_agent
+            && st.last_install.is_none()
+            && !disk
+                .as_ref()
+                .is_some_and(|d| crate::vm::display::DisplayRuntime::qga_socket(d).exists())
+        {
             Some("the QEMU guest agent does not answer (enable \"QEMU guest agent\" in the VM's hardware and install qemu-guest-agent / the virtio-win guest agent in the guest)".into())
         } else if st
             .last_install
@@ -1297,6 +1310,12 @@ pub(super) mod qemu {
         } else {
             None
         };
+        st.summary = hxc::deliver::summary(
+            st.last_install.as_ref(),
+            st.in_use.as_deref(),
+            st.running,
+            st.blocked.as_deref(),
+        );
         Ok(st)
     }
 
@@ -1314,6 +1333,15 @@ pub(super) mod qemu {
     ) -> Result<(axum::http::StatusCode, Json<GuestToolsStatus>), ApiError> {
         let Extension(user) = user.ok_or(ApiError::AuthenticationFailed)?;
         let st = tools_status(&state, &vm_id).await?;
+        if st.running
+            && st
+                .last_install
+                .as_ref()
+                .is_some_and(|s| s.state == "waiting")
+            && hxc::deliver::try_now(&vm_id)
+        {
+            return Ok((axum::http::StatusCode::ACCEPTED, Json(st)));
+        }
         if let Some(reason) = &st.blocked {
             return Err(ApiError::Conflict(reason.clone()));
         }
@@ -1325,6 +1353,7 @@ pub(super) mod qemu {
         // and a refused second request is not audited as requested.
         let ticket =
             hxc::deliver::begin_install(&vm_id, &user.username).map_err(ApiError::Conflict)?;
+        hxc::deliver::record_request(&ticket, &qga).map_err(ApiError::Conflict)?;
         let audit = state.audit_logger.clone();
         audit
             .log(event(
@@ -1354,7 +1383,9 @@ pub(super) mod qemu {
                     ok,
                     &name,
                     &vm2,
-                    if ok {
+                    if hxc::deliver::last_install(&vm2).is_some_and(|s| s.state == "stopped") {
+                        "guest tools install paused".into()
+                    } else if ok {
                         "guest tools installed".into()
                     } else {
                         "guest tools install failed".into()

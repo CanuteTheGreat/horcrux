@@ -415,6 +415,8 @@ struct HxcStatus {
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 struct GuestToolsStatus {
     #[serde(default)]
+    summary: String,
+    #[serde(default)]
     running: bool,
     #[serde(default)]
     tools_cd: bool,
@@ -1060,7 +1062,9 @@ fn GuestTools(vm_id: String) -> impl IntoView {
                 .try_get_untracked()
                 .flatten()
                 .and_then(|s| s.last_install)
-                .is_some_and(|l| l.state == "installing");
+                .is_some_and(|l| {
+                    matches!(l.state.as_str(), "installing" | "waiting" | "installed")
+                });
             if busy {
                 poll();
             }
@@ -1089,6 +1093,7 @@ fn GuestTools(vm_id: String) -> impl IntoView {
         <span class="row" data-testid="guest-tools">
             {move || {
                 let Some(s) = st.get() else { return "Horcrux guest tools: checking".to_string() };
+                if !s.summary.is_empty(){return s.summary;}
                 let base = match (&s.in_use, &s.last_install) {
                     (Some(t), _) => format!("Horcrux guest tools: in use ({t})"),
                     (None, Some(l)) if l.state == "installing" => format!("Horcrux guest tools: installing ({})", l.by),
@@ -1109,7 +1114,7 @@ fn GuestTools(vm_id: String) -> impl IntoView {
                 view! {
                     <button class="btn sm" type="button" data-testid="install-guest-tools" disabled=blocked.is_some()
                         title=blocked.clone().unwrap_or_else(|| "Installs the Horcrux guest tools through the QEMU guest agent (Windows MSI, Linux package)".into())
-                        on:click=install.clone()>"Install guest tools"</button>
+                        on:click=install.clone()>"Try now"</button>
                     {no_iso.then(|| view! {
                         <span class="muted">"No guest tools image is set up on this node. "
                             <a href="/system/console#guest-tools-iso-field" rel=links::rel("/system/console")>"Set it up in Console settings"</a></span>

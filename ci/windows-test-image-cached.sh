@@ -39,6 +39,9 @@ echo "image key $KEY"
 if docker run --rm -v hxc-win-img:/c:ro debian:bookworm test -s "/c/win-$KEY.qcow2"; then
   docker run --rm --log-driver none -v hxc-win-img:/c:ro debian:bookworm cat "/c/win-$KEY.qcow2" > "$OUT"
   echo "cached image win-$KEY.qcow2"
+elif [[ ${HX_WINDOWS_CACHE_ONLY:-0} == 1 ]]; then
+  echo "Missing saved Windows image win-$KEY.qcow2 in hxc-win-img. Populate the cache before rerunning." >&2
+  exit 1
 else
   python3 -u "$HERE/windows-test-image.py" build "$TMP/win11-eval.iso" "$TMP/virtio-win.iso" "$OUT"
   # a unique part name: another workflow on this runner may be storing the
