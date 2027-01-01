@@ -5,9 +5,15 @@
 # audio VM (L2) through the unprivileged launcher, and plays the owner with the real CLI.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 exec 2>&1
-mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts /run /tmp /sys/fs/cgroup /var/log/horcrux /var/lib/horcrux
-mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp; mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
-mount -t securityfs none /sys/kernel/security 2>/dev/null
+# Two hosts, one script. openrc leg: this script is PID 1 and starts the supervisor itself. systemd leg (hx_init=systemd on the kernel command line): real systemd is PID 1 and runs this script
+# from l1-lab.service (make-l1.sh); the supervisor is the PACKAGED unit horcrux-svcvm.service (`systemctl start`), nothing is mounted here.
+if [ $$ = 1 ]; then
+	mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /dev/pts /run /tmp /sys/fs/cgroup /var/log/horcrux /var/lib/horcrux
+	mount -t devpts devpts /dev/pts; mount -t tmpfs tmpfs /run; mount -t tmpfs tmpfs /tmp; mount -t cgroup2 none /sys/fs/cgroup 2>/dev/null
+	mount -t securityfs none /sys/kernel/security 2>/dev/null
+fi
+mkdir -p /var/log/horcrux /var/lib/horcrux
+HX_INIT=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_init=//p'); HX_INIT=${HX_INIT:-openrc}
 say() { echo "OCC1|$1|$2"; }
 STEP=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^hx_steps=//p'); STEP=${STEP:-all}
 want() { [ "$STEP" = all ] || case ",$STEP," in *",$1,"*) return 0;; *) return 1;; esac; }
@@ -24,7 +30,10 @@ audioup() { [ -f $RUN/audiovm.up ]; }
 ucon() { cat $LOG/usbvm-console.log 2>/dev/null | tr -d '\r'; }
 last_state() { ucon | grep 'OCCU|state|' | tail -1; }
 nauth() { last_state | tr ';' '\n' | grep -c 'serial=\(KBD\|DISK\|FAKE\)[A-Z0-9]* auth=1'; }
+BAD=/var/lib/hxlab/bad   # not /tmp: the packaged unit has PrivateTmp=yes, the supervisor would not see a lab file there
+mkdir -p /var/lib/hxlab
 say kernel "$(uname -r)"
+say host-init "$HX_INIT"
 say lockdown "$(cat /sys/kernel/security/lockdown 2>/dev/null)"
 # the host has no USB and no sound: nothing is built in, nothing is loaded, no bus, no card
 say host-usb-sound-config "$(zcat /proc/config.gz | grep -c '^CONFIG_USB=y\|^CONFIG_USB_XHCI_HCD=y\|^CONFIG_SND=y\|^CONFIG_SOUND=y\|^CONFIG_SND_HDA_INTEL=y\|^CONFIG_USB_STORAGE=y\|^CONFIG_USB_HID=y')"
@@ -97,9 +106,17 @@ restart = { max_per_hour = 3, backoff_secs = [1, 2, 3] }
 EOT
 }
 SUP=""
-start_sup() { horcrux svcvm run > $LOG/svcvmd.log 2>&1 & SUP=$!; }
+if [ "$HX_INIT" = systemd ]; then
+	start_sup() { systemctl reset-failed horcrux-svcvm 2>/dev/null; systemctl start horcrux-svcvm; }
+	suplog() { journalctl -u horcrux-svcvm --no-pager 2>&1 | tail -n 200; }
+	stop_sup() { journalctl -u horcrux-svcvm --no-pager > $LOG/svcvmd.log 2>&1; systemctl stop horcrux-svcvm 2>/dev/null; }
+else
+	start_sup() { horcrux svcvm run > $LOG/svcvmd.log 2>&1 & SUP=$!; }
+	suplog() { cat $LOG/svcvmd.log; }
+	stop_sup() { kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null; }
+fi
 stop_all() {
-	horcrux svcvm stop >/dev/null 2>&1; sleep 2; kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null
+	horcrux svcvm stop >/dev/null 2>&1; sleep 2; stop_sup
 	for f in usbvm.up audiovm.up usbvm-status.json audiovm-status.json usb-devices.json svcvmd.pid usbvm.pid audiovm.pid; do rm -f "/run/horcrux/occlumency/$f"; done
 	for vmn_ in hx-usbvm hx-audiovm; do pkill -x $vmn_ 2>/dev/null; pkill -f "process=$vmn_" 2>/dev/null; done
 	sleep 1; : > $LOG/usbvm-console.log; : > $LOG/audiovm-console.log
@@ -112,8 +129,16 @@ cat > $RUN/domains.json <<'EOT'
 EOT
 cfg ""; horcrux svcvm check-config > /tmp/cc.txt 2>&1; say config-check "$(cat /tmp/cc.txt)"
 start_sup
-if wait_for 200 usbup; then say usbvm-up yes; else say usbvm-up no; echo '--- diag'; cat $LOG/svcvmd.log; ls -la $RUN $LOG; tail -20 $LOG/usbvm-qemu.log; tail -30 $LOG/usbvm-console.log; fi
-if wait_for 120 audioup; then say audiovm-up yes; else say audiovm-up no; echo '--- diag'; cat $LOG/svcvmd.log; tail -20 $LOG/audiovm-qemu.log; tail -30 $LOG/audiovm-console.log; fi
+if wait_for 200 usbup; then say usbvm-up yes; else say usbvm-up no; echo '--- diag'; suplog; ls -la $RUN $LOG; tail -20 $LOG/usbvm-qemu.log; tail -30 $LOG/usbvm-console.log; fi
+if wait_for 120 audioup; then say audiovm-up yes; else say audiovm-up no; echo '--- diag'; suplog; tail -20 $LOG/audiovm-qemu.log; tail -30 $LOG/audiovm-console.log; fi
+# who runs the supervisor (judged as leg.* checks in l1-run.py; the 99 checks of both legs are the same)
+say pid1 "$(cat /proc/1/comm)"
+if [ "$HX_INIT" = systemd ]; then
+	MP=$(systemctl show horcrux-svcvm -p MainPID --value 2>/dev/null)
+	say unit "$(systemctl show horcrux-svcvm -p ActiveState -p FragmentPath -p UnitFileState | tr '\n' ' ')"
+	say unit-main-pid-cgroup "$(cat /proc/${MP:-0}/cgroup 2>/dev/null | tr '\n' ' ')"
+	say unit-main-pid-capbnd "$(sed -n 's/^CapBnd:\s*//p' /proc/${MP:-0}/status 2>/dev/null)"
+fi
 UQ=$(cat $RUN/usbvm.pid 2>/dev/null); AQ=$(cat $RUN/audiovm.pid 2>/dev/null)
 say usbvm-uid "$(ps -o uid= -p $UQ | tr -d ' ')"
 say usbvm-seccomp "$(awk '/^Seccomp:/{print $2}' /proc/$UQ/status)"
@@ -291,7 +316,7 @@ import sys
 p = sys.argv[1]; b = bytearray(open(p, "rb").read()); b[len(b) // 2] ^= 1; open(p, "wb").write(b)
 P
 }
-badcopy() { rm -rf /tmp/bad/$1; mkdir -p /tmp/bad/$1; cp -r $PK/$2 /tmp/bad/$1/$2; }
+badcopy() { rm -rf $BAD/$1; mkdir -p $BAD/$1; cp -r $PK/$2 $BAD/$1/$2; }
 img_case() { # img_case NAME VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: the VM must NOT start, and the owner must be told why
 	local cn=$1 vm=$2 vmn=${2}vm
 	stop_all; reset_state; rm -rf "$4"
@@ -307,21 +332,21 @@ img_case() { # img_case NAME VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: the 
 	say img-$cn-cli "$(horcrux svcvm status | grep '^  !' | tr '\n' ' ' | cut -c1-500)"
 	say img-$cn-verify "$(horcrux svcvm image verify $vm "$3" --key "$5" 2>&1 | tr '\n' ' ' | cut -c1-300)"
 }
-badcopy changed usbvm; flip /tmp/bad/changed/usbvm/initrd.img
-img_case usb-changed usb /tmp/bad/changed/usbvm /tmp/bad/store1 /usr/share/openpgp-keys/errantsolutions.asc
-badcopy kernel usbvm; flip /tmp/bad/kernel/usbvm/vmlinuz
-img_case usb-changed-kernel usb /tmp/bad/kernel/usbvm /tmp/bad/store2 /usr/share/openpgp-keys/errantsolutions.asc
-badcopy unsigned usbvm; rm -f /tmp/bad/unsigned/usbvm/manifest.json.asc
-img_case usb-unsigned usb /tmp/bad/unsigned/usbvm /tmp/bad/store3 /usr/share/openpgp-keys/errantsolutions.asc
-img_case usb-wrongkey usb $PK/usbvm /tmp/bad/store4 /opt/l2/other-key.asc
-mkdir -p /tmp/bad/store5; echo '{"newest": 99999999999}' > /tmp/bad/store5/state.json   # a host that already accepted a newer image meets this older (replayed) one
-stop_all; reset_state; cfg_img usb $PK/usbvm /tmp/bad/store5 /usr/share/openpgp-keys/errantsolutions.asc; start_sup
+badcopy changed usbvm; flip $BAD/changed/usbvm/initrd.img
+img_case usb-changed usb $BAD/changed/usbvm $BAD/store1 /usr/share/openpgp-keys/errantsolutions.asc
+badcopy kernel usbvm; flip $BAD/kernel/usbvm/vmlinuz
+img_case usb-changed-kernel usb $BAD/kernel/usbvm $BAD/store2 /usr/share/openpgp-keys/errantsolutions.asc
+badcopy unsigned usbvm; rm -f $BAD/unsigned/usbvm/manifest.json.asc
+img_case usb-unsigned usb $BAD/unsigned/usbvm $BAD/store3 /usr/share/openpgp-keys/errantsolutions.asc
+img_case usb-wrongkey usb $PK/usbvm $BAD/store4 /opt/l2/other-key.asc
+mkdir -p $BAD/store5; echo '{"newest": 99999999999}' > $BAD/store5/state.json   # a host that already accepted a newer image meets this older (replayed) one
+stop_all; reset_state; cfg_img usb $PK/usbvm $BAD/store5 /usr/share/openpgp-keys/errantsolutions.asc; start_sup
 wait_for 60 bash -c "grep -Eq '\"state\": ?\"(backoff|failed)\"' $RUN/usbvm-status.json 2>/dev/null"; sleep 2
 say img-usb-older-up "$([ -f $RUN/usbvm.up ] && echo yes || echo no)"
 say img-usb-older-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['usb']['message'])")"
-img_case usb-wrongkind usb $PK/audiovm /tmp/bad/store6 /usr/share/openpgp-keys/errantsolutions.asc
-badcopy achanged audiovm; flip /tmp/bad/achanged/audiovm/initrd.img
-img_case audio-changed audio /tmp/bad/achanged/audiovm /tmp/bad/store7 /usr/share/openpgp-keys/errantsolutions.asc
+img_case usb-wrongkind usb $PK/audiovm $BAD/store6 /usr/share/openpgp-keys/errantsolutions.asc
+badcopy achanged audiovm; flip $BAD/achanged/audiovm/initrd.img
+img_case audio-changed audio $BAD/achanged/audiovm $BAD/store7 /usr/share/openpgp-keys/errantsolutions.asc
 # the way back: the real packages and a restart give both VMs back
 stop_all; reset_state; cfg ""; start_sup
 wait_for 150 usbup; wait_for 120 audioup
@@ -370,6 +395,30 @@ say audio-crash-domain-untouched "$(domains_same && echo yes || echo no)"
 fi
 say final-audit-lines "$(wc -l < $ST/audit.jsonl)"
 stop_all
+# ------------------------------------------------------------- no login: the packaged images booted by hand on a serial line that takes input; what is typed into it must be answered by nothing
+# (the supervisor's own console is output only; this shows the IMAGE has no getty and no shell on its console, which is what would matter on any console). A control image with a shell on the
+# console is booted the same way and MUST answer: the judge is shown to see an answer.
+if want nologin; then
+say phase nologin
+nl() { # nl NAME CID KERNEL INITRD MARKER: boot it with the serial line on a pair of FIFOs, type at it, report what came back after what we typed
+	local n=$1 f=/run/nl-$1 mark
+	rm -f $f.in $f.out $f.log; mkfifo $f.in $f.out
+	qemu-system-x86_64 -name nl-$n -machine q35,accel=kvm -cpu host -m 256 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
+		-kernel "$3" -initrd "$4" -append "console=ttyS0 panic=-1 loglevel=4 hx_lab=1 $L2K" -serial pipe:$f -device vhost-vsock-pci,guest-cid=$2 -pidfile $f.pid -daemonize
+	cat $f.out > $f.log 2>/dev/null & local rd=$!
+	if wait_for 150 grep -q "$5" $f.log; then say nologin-$n-up "yes"; else say nologin-$n-up "no: $(tail -c 300 $f.log | tr -d '\r' | tr '\n' '|')"; fi
+	sleep 4; say nologin-$n-alive "$(kill -0 $(cat $f.pid 2>/dev/null) 2>/dev/null && echo yes || echo no) exited=$(grep -c 'agent|exited' $f.log)"
+	mark=$(wc -c < $f.log)
+	# what a person at a terminal would try: Enter, a user name, a command whose ANSWER (7006652) is not in what we type, Ctrl-C, Ctrl-D, Esc
+	printf '\r\nroot\r\nid\r\necho $((1234*5678))\r\n\003\004\033\r\n' > $f.in &
+	sleep 6
+	say nologin-$n-after "$(tail -c +$((mark+1)) $f.log | tr -d '\000' | tr '\r\n' '  ' | cut -c1-600)"
+	kill $(cat $f.pid 2>/dev/null) 2>/dev/null; kill $rd 2>/dev/null; wait 2>/dev/null; rm -f $f.in $f.out
+}
+nl usb 1301 $PK/usbvm/vmlinuz $PK/usbvm/initrd.img 'OCCU|boot'
+nl audio 1302 $PK/audiovm/vmlinuz $PK/audiovm/initrd.img 'OCCA|snd'
+nl control 1303 $PK/usbvm/vmlinuz /opt/l2/initrd-shell-control.gz 'OCCU|boot|control'
+fi
 say done all
 sync
 poweroff -f

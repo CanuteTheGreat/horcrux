@@ -1,0 +1,96 @@
+name: Occlumency USB VM and audio VM packages, installed from the PUBLIC binhost and overlay on an installed host (OpenRC and systemd)
+
+# What a user does on an installed Horcrux host, on both inits (tools/vmtest/scenarios/occlumency_public_install.py): `emaint sync` (the public overlay, github.com/CanuteTheGreat/horcrux-overlay),
+# the ordinary binary-only update, then the documented `emerge --getbinpkg --usepkgonly sys-apps/horcrux-svcvm` from the public binhost lane of the host's init, which brings
+# sys-apps/horcrux-usbvm-image, sys-apps/horcrux-audiovm-image and the release key package. No CI artifact, no key of ours, no throw-away key. tools/svcvm/public-install-judge.sh then judges on the host:
+# the packages are the newest of the lane, the overlay carries the installed supervisor version, the key the host pins is the RELEASE key (the repo's, the site's and the installed one agree),
+# both signed manifests verify against that key alone, every file matches its manifest.
+# The host is STAGE A of the prepared images (tools/vmtest/vmtest/imgstore.py), the SAME lineage and recipe as occlumency-move-card.yml, so an image that workflow saved on the runner is taken as it is
+# (nothing is installed twice); each run takes a throw-away overlay.
+# It tests what is published NOW, so a branch run tests main's packages. It does NOT prove: that the images boot (occlumency-svcvm.yml does, from the same packages), real hardware.
+# When: a change of its files, every Monday (after the weekly image rebuild), on demand. One leg after the other.
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'tools/svcvm/public-install-judge.sh'
+      - 'tools/vmtest/scenarios/occlumency_public_install.py'
+      - 'keys/release-signing.asc'
+      - 'gentoo/sys-apps/horcrux-svcvm/**'
+      - 'gentoo/sec-keys/openpgp-keys-errantsolutions/**'
+      - '.forgejo/workflows/occlumency-public-install.yml'
+  schedule:
+    - cron: '17 5 * * 1'
+  workflow_dispatch: {}
+
+concurrency:
+  group: "${{ github.event_name == 'push' && 'replace' || 'manual' }}:${{ github.workflow }}@${{ github.ref }}"
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  public-install:
+    # Main follows the path list. Branch pushes exercise edits to this workflow only.
+    if: >-
+      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-public-install.yml"')
+    name: Public install (${{ matrix.init }})
+    runs-on: kvm-x86_64
+    container: catthehacker/ubuntu:act-26.04
+    timeout-minutes: 480
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - {init: openrc,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
+          - {init: systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-systemd-daily-x86_64.iso", sha: ""}
+    env:
+      W: /tmp/pi
+    steps:
+      - uses: actions/checkout@v4
+      - name: Job stall guard (no output, CPU or file change for 60 min ends the job, naming the last step)
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
+        env:
+          JOB_STALL_MIN: "60"
+      - name: Host deps
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
+          ls -l /dev/kvm || { echo "::error::no /dev/kvm: the lab needs KVM"; exit 1; }
+      - name: Prepared image, stage A (a published image installed, first boot finished), built once per image on this runner, else the saved one (same lineage as move-card)
+        env:
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
+        run: |
+          cd tools/vmtest
+          python3 -B -u -m vmtest.imgstore ensure --stage A --lineage 'move-card-${{ matrix.init }}' --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' \
+            --recipe 'vmtest/recipes.py,scenarios/migrate_move_card.py::define_base' --out $W/stage-a --env-prefix MC_BASE --files qcow2,key -- \
+            bash -c 'bash "$1/ci/vmt-fetch-iso.sh" "$2" "$3" /tmp/image.iso && python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg mode=base --arg iso=/tmp/image.iso --arg out_base="$4" --arg out_key="$5" --out "$6"; rc=$?; rm -f /tmp/image.iso; exit $rc' \
+            _ "$GITHUB_WORKSPACE" '${{ matrix.url }}' '${{ matrix.sha }}' @DISK@ @KEY@ $W/out-base
+      - name: Install from the public binhost and overlay, then judge
+        run: |
+          cd tools/vmtest
+          python3 -B -u -m vmtest run scenarios/occlumency_public_install.py --arg init=${{ matrix.init }} --arg base=$MC_BASE_DISK --arg key=$MC_BASE_KEY \
+            --arg judge=$GITHUB_WORKSPACE/tools/svcvm/public-install-judge.sh --arg relkey=$GITHUB_WORKSPACE/keys/release-signing.asc --out $W/out
+      - name: Evidence (always)
+        if: always()
+        run: |
+          cat $W/out/public-install.json 2>/dev/null || true; echo
+          [ -f $W/out/judge.json ] && python3 -I -c "import json;d=json.load(open('$W/out/judge.json'));print('ok' if d['ok'] else 'FAILED');[print(('PASS ' if c['ok'] else 'FAIL ')+c['name'], c['detail']) for c in d['checks']]" || true
+          tail -c 3000 $W/out/install.log 2>/dev/null || true
+      - name: Job stall guard report
+        if: always()
+        run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
+      - uses: actions/upload-artifact@v3
+        if: always()
+        with:
+          name: public-install-${{ matrix.init }}
+          retention-days: 7
+          path: |
+            /tmp/pi/out/result.json
+            /tmp/pi/out/judge.json
+            /tmp/pi/out/public-install.json
+            /tmp/pi/out/*.log
