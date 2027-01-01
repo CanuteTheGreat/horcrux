@@ -318,6 +318,7 @@ impl Host {
         if paths.is_empty() {
             return out;
         }
+        // temp-name-ok: our own pid is only skipped when looking through /proc for holders; nothing is named with it
         let me = std::process::id();
         let Ok(rd) = std::fs::read_dir(&self.proc_) else {
             return out;

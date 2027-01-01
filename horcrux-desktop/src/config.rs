@@ -344,7 +344,10 @@ pub fn default_download_dir() -> std::path::PathBuf {
     }
     match home {
         Some(h) => h.join("Downloads"),
-        None => std::env::temp_dir().join("horcrux-console-downloads"),
+        // no home: a private folder of ours (a folder in the shared temporary folder under a fixed name could be
+        // made, or be replaced by a link, by any other user); if even that cannot be made, the current folder
+        None => horcrux_private_tmp::named_scratch_dir("console-downloads")
+            .unwrap_or_else(|_| PathBuf::from(".")),
     }
 }
 

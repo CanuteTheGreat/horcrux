@@ -227,6 +227,7 @@ fn lock_holder_version() -> u32 {
 
 /// Pids of other processes named `hx-ha-fence`.
 fn other_agent_pids() -> Vec<u32> {
+    // temp-name-ok: our own pid is only left out of the list of OTHER agent processes; nothing is named with it
     let me = std::process::id();
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return vec![];
@@ -295,6 +296,7 @@ pub async fn agent_main() -> i32 {
         use std::io::{Seek, Write};
         let _ = lock.set_len(0);
         let _ = lock.rewind();
+        // temp-name-ok: the pid is written as CONTENT of the agent lock file, not used in a name
         let _ = writeln!(&mut *lock, "{} {}", std::process::id(), AGENT_VERSION);
     }
     tokio::spawn(serve_attest(started));
@@ -550,11 +552,9 @@ async fn serve_attest(started: std::time::Instant) {
 /// a wrong nonce (not our reply) or an agent older than the endpoint.
 pub(crate) async fn fetch_attestation(host: &str) -> Option<Attestation> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let nonce = format!(
-        "{:x}{:x}",
-        chrono::Utc::now().timestamp_micros(),
-        std::process::id()
-    );
+    // the freshness proof of a fencing attestation: 256 random bits from the kernel. It was the microsecond clock and the
+    // pid, which anybody who can see the request time can reproduce.
+    let nonce = horcrux_private_tmp::secret_hex().ok()?;
     let port = attest_port();
     let work = async {
         let mut s = tokio::net::TcpStream::connect((host, port)).await.ok()?;

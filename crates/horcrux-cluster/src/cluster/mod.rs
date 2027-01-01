@@ -68,14 +68,10 @@ fn new_node_id() -> String {
     std::fs::read_to_string("/proc/sys/kernel/random/uuid")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| {
-            format!(
-                "{:x}-{:x}",
-                std::process::id(),
-                std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.as_nanos())
-                    .unwrap_or(0)
-            )
+            // the kernel's uuid file is missing: 128 random bits from getrandom (never a pid + clock guess)
+            horcrux_private_tmp::secret_hex()
+                .map(|h| h[..32].to_string())
+                .expect("the kernel gave no random bytes for a node id")
         })
 }
 

@@ -505,26 +505,34 @@ async fn run_detached(
     timeout: Duration,
     watch: Option<(PathBuf, &str)>,
 ) -> Result<String> {
-    let dir = std::env::temp_dir();
-    let tag = format!(
-        "hx-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
-    let (out_p, err_p) = (
-        dir.join(format!("{tag}.out")),
-        dir.join(format!("{tag}.err")),
-    );
-    let open = |p: &Path| {
-        std::fs::File::create(p).map_err(|e| Error::System(format!("{}: {e}", p.display())))
-    };
+    let dir = horcrux_private_tmp::scratch_dir()
+        .map_err(|e| Error::System(format!("scratch folder for {what}: {e}")))?;
+    run_detached_in(&dir, cmd, what, timeout, watch).await
+}
+
+/// `run_detached` with the scratch folder given (it is checked: a real folder of ours, no access for others).
+async fn run_detached_in(
+    dir: &Path,
+    cmd: &mut Command,
+    what: &str,
+    timeout: Duration,
+    watch: Option<(PathBuf, &str)>,
+) -> Result<String> {
+    horcrux_private_tmp::ensure_private_dir(dir)
+        .map_err(|e| Error::System(format!("scratch folder for {what}: {e}")))?;
+    // the two files are made new (O_EXCL, no link followed, 0600) in our own scratch folder, with a name nobody can
+    // predict or share: see horcrux-private-tmp. Whatever leaves this function, the files go with it.
+    let scratch_err = |e: std::io::Error| Error::System(format!("scratch file for {what}: {e}"));
+    let (out_f, out_p) =
+        horcrux_private_tmp::create_file_in(dir, "hx-run", ".out").map_err(scratch_err)?;
+    let _out_guard = horcrux_private_tmp::TempPath(out_p.clone());
+    let (err_f, err_p) =
+        horcrux_private_tmp::create_file_in(dir, "hx-run", ".err").map_err(scratch_err)?;
+    let _err_guard = horcrux_private_tmp::TempPath(err_p.clone());
     let mut child = cmd
         .stdin(Stdio::null())
-        .stdout(open(&out_p)?)
-        .stderr(open(&err_p)?)
+        .stdout(out_f)
+        .stderr(err_f)
         .kill_on_drop(true)
         .spawn()
         .map_err(|e| Error::System(format!("failed to run {what}: {e}")))?;
@@ -550,8 +558,6 @@ async fn run_detached(
     };
     let out = std::fs::read_to_string(&out_p).unwrap_or_default();
     let err = std::fs::read_to_string(&err_p).unwrap_or_default();
-    let _ = std::fs::remove_file(&out_p);
-    let _ = std::fs::remove_file(&err_p);
     match status {
         None => {
             let msg =
@@ -1357,7 +1363,12 @@ async fn name_generated_apparmor_profile(
 /// installed while the spec is generated, before the command even executes,
 /// so it does not matter that the entrypoint may not exist in the image).
 pub(super) async fn ensure_podman_apparmor_profile(image: &str) {
-    let probe = format!("hx-aa-probe-{}", std::process::id());
+    // a name of its own for every call: two calls at once shared "hx-aa-probe-<pid>", and the cleanup below
+    // then removed the other call's probe. Only the container made here is ever removed.
+    let Ok(tok) = horcrux_private_tmp::token() else {
+        return;
+    };
+    let probe = format!("hx-aa-probe-{}", tok.replace('.', "-"));
     let _ = tokio::time::timeout(
         Duration::from_secs(60),
         Command::new("podman")
@@ -1426,20 +1437,22 @@ async fn install_docker_checkpoint(name: &str, dir: &Path) -> Result<()> {
     // and its blob has not been garbage-collected yet (intermittent in the
     // guest-power CI run). A unique marker file makes every upload's digest
     // different; CRIU ignores files it does not know.
-    let marker = target.join(resume_marker_name());
-    tokio::fs::write(&marker, b"horcrux resume marker\n")
-        .await
-        .map_err(|e| Error::System(format!("cannot write {}: {e}", marker.display())))?;
+    write_resume_marker(&target)?;
     Ok(())
 }
 
-/// A name that is different on every call (nanosecond clock + pid).
-fn resume_marker_name() -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    format!(".horcrux-resume-{}-{nanos}", std::process::id())
+/// A marker file of its own name in `target` (made new: no link followed, 0600, never a name that exists).
+fn write_resume_marker(target: &Path) -> Result<PathBuf> {
+    let (mut f, marker) = horcrux_private_tmp::create_file_in(target, ".horcrux-resume", "")
+        .map_err(|e| {
+            Error::System(format!(
+                "cannot write a resume marker in {}: {e}",
+                target.display()
+            ))
+        })?;
+    std::io::Write::write_all(&mut f, b"horcrux resume marker\n")
+        .map_err(|e| Error::System(format!("cannot write {}: {e}", marker.display())))?;
+    Ok(marker)
 }
 
 async fn prepare_dir(dir: &Path) -> Result<()> {
@@ -1545,12 +1558,100 @@ mod tests {
     }
 
     #[test]
-    fn resume_marker_names_are_unique() {
-        let a = resume_marker_name();
-        std::thread::sleep(std::time::Duration::from_micros(5));
-        let b = resume_marker_name();
-        assert_ne!(a, b);
-        assert!(a.starts_with(".horcrux-resume-"));
+    fn sixteen_threads_make_sixteen_different_resume_markers() {
+        let d = tempfile::tempdir().unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let t = d.path().to_path_buf();
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|_| write_resume_marker(&t).unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: std::collections::HashSet<_> =
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert_eq!(all.len(), 16 * 50);
+        assert!(all.iter().all(|p| p
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with(".horcrux-resume.")));
+    }
+
+    #[tokio::test]
+    async fn sixteen_detached_runs_at_once_keep_their_own_output_and_leave_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let scratch = d.path().join("scratch");
+        let mut hs = Vec::new();
+        for n in 0..16 {
+            let s = scratch.clone();
+            hs.push(tokio::spawn(async move {
+                let mut c = Command::new("sh");
+                c.args([
+                    "-c",
+                    &format!("echo out-{n}; echo err-{n} >&2; sleep 0.2; echo out-{n}"),
+                ]);
+                run_detached_in(&s, &mut c, "test", Duration::from_secs(20), None).await
+            }));
+        }
+        for (n, h) in hs.into_iter().enumerate() {
+            assert_eq!(h.await.unwrap().unwrap(), format!("out-{n}\nout-{n}\n"));
+        }
+        assert_eq!(
+            std::fs::read_dir(&scratch).unwrap().count(),
+            0,
+            "files left behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_planted_link_or_open_scratch_folder_is_refused_and_nothing_is_written_through_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim");
+        std::fs::create_dir(&victim).unwrap();
+        std::fs::write(victim.join("precious"), "keep").unwrap();
+        // somebody made the scratch folder a link to a folder of theirs/ours
+        let link = d.path().join("scratch-link");
+        std::os::unix::fs::symlink(&victim, &link).unwrap();
+        let mut c = Command::new("true");
+        assert!(
+            run_detached_in(&link, &mut c, "test", Duration::from_secs(5), None)
+                .await
+                .is_err()
+        );
+        // somebody else's open folder
+        let open = d.path().join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let mut c = Command::new("true");
+        assert!(
+            run_detached_in(&open, &mut c, "test", Duration::from_secs(5), None)
+                .await
+                .is_err()
+        );
+        // a link planted at a name inside a good folder is never followed (create_new)
+        let good = d.path().join("good");
+        horcrux_private_tmp::ensure_private_dir(&good).unwrap();
+        std::os::unix::fs::symlink(
+            victim.join("precious"),
+            good.join("hx-run.0.0000000000000000.out"),
+        )
+        .unwrap();
+        let mut c = Command::new("sh");
+        c.args(["-c", "echo hi"]);
+        assert_eq!(
+            run_detached_in(&good, &mut c, "test", Duration::from_secs(5), None)
+                .await
+                .unwrap(),
+            "hi\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(victim.join("precious")).unwrap(),
+            "keep"
+        );
     }
 
     use super::*;

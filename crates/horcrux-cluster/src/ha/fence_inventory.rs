@@ -8,8 +8,7 @@
 //! administrator (no marker line) is never overwritten.
 use super::fencing::{FencingAgentType, FencingDevice};
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -111,16 +110,9 @@ fn q(node: &str) -> String {
 }
 
 fn write_private(path: &Path, body: &str) -> std::io::Result<()> {
-    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
-    let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&tmp)?;
-    f.write_all(body.as_bytes())?;
-    f.sync_all()?;
-    std::fs::rename(&tmp, path)
+    // new private file of its own name in the same folder (no shared "<file>.tmp<pid>": two threads of this process
+    // wrote the SAME temporary file), fsync, rename
+    horcrux_private_tmp::write_atomic(path, body.as_bytes(), Some(0o600))
 }
 
 /// Render `<root>/fence.toml` and the credential files below it from the device records. Returns the nodes written.
@@ -294,5 +286,37 @@ mod tests {
         assert!(std::fs::read_to_string(root.join("fence.toml"))
             .unwrap()
             .contains("[mine]"));
+    }
+
+    #[test]
+    fn sixteen_threads_writing_one_file_leave_one_whole_private_file() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("fence.toml");
+        let hs: Vec<_> = (0..16)
+            .map(|t| {
+                let f = f.clone();
+                std::thread::spawn(move || {
+                    let body = char::from(b'a' + t as u8).to_string().repeat(50_000);
+                    for _ in 0..20 {
+                        write_private(&f, &body).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let got = std::fs::read_to_string(&f).unwrap();
+        assert_eq!(got.len(), 50_000);
+        assert!(got.bytes().all(|b| b == got.as_bytes()[0]), "torn file");
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "temporary files left"
+        );
     }
 }

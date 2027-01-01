@@ -63,22 +63,10 @@ pub struct NetvmJson {
 
 /// Atomic write (temp + rename in the same directory), 0644: nothing secret in here.
 pub fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(
-        ".{}.tmp{}",
-        path.file_name().unwrap().to_string_lossy(),
-        std::process::id()
-    ));
-    {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o644))?;
-    std::fs::rename(&tmp, path)
+    // a temporary file of its own (created new, 0600 while it is written), fsync, 0644, rename
+    horcrux_private_tmp::write_atomic(path, data, Some(0o644))
 }
 
 pub fn publish_status(dir: &Path, s: &Status) -> std::io::Result<()> {

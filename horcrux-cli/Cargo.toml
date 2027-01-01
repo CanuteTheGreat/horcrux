@@ -5,6 +5,7 @@ license.workspace = true
 edition = "2021"
 
 [dependencies]
+horcrux-private-tmp = { path = "../crates/horcrux-private-tmp" }
 clap = { version = "4.5", features = ["derive", "cargo", "env", "wrap_help"] }
 clap_complete = "4.5"
 strsim = "0.11"

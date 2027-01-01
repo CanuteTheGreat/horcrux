@@ -11,6 +11,7 @@ name = "horcrux-guest-agent"
 path = "src/main.rs"
 
 [dependencies]
+horcrux-private-tmp = { path = "../horcrux-private-tmp" }
 horcrux-guest-proto = { path = "../horcrux-guest-proto" }
 serde = { workspace = true }
 serde_json = { workspace = true }

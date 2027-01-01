@@ -1,0 +1,13 @@
+[package]
+name = "horcrux-private-tmp"
+description = "Temporary files and folders that are unique, private and ours: create_new + O_NOFOLLOW, mode 0600/0700, counter + random name, in our own directory (never a bare /tmp name)"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -81,6 +81,7 @@ impl FileStamp {
             .ok()?
             .duration_since(std::time::UNIX_EPOCH)
             .ok()?
+            // temp-name-ok: a file modification time recorded to notice a changed disk, not a name
             .as_nanos() as u64;
         Some(FileStamp {
             path: path.to_string_lossy().into_owned(),
@@ -243,6 +244,7 @@ pub struct VmSaveOutcome {
 /// Nanoseconds since the Unix epoch for `guest-set-time`.
 pub fn clock_ns(now: std::time::SystemTime) -> i64 {
     now.duration_since(std::time::UNIX_EPOCH)
+        // temp-name-ok: the guest clock value for guest-set-time, not a name
         .map(|d| d.as_nanos() as i64)
         .unwrap_or(0)
 }

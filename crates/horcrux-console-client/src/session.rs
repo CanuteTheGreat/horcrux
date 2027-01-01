@@ -442,7 +442,9 @@ async fn supervise(
     let timeout = Duration::from_millis(s.connect_timeout_ms);
     let print_dir: crate::files::PrintDir =
         std::sync::Arc::new(std::sync::Mutex::new(if s.print_dir.is_empty() {
-            std::env::temp_dir().join("horcrux-console-print")
+            // a private folder of ours (checked: a real folder, ours, 0700), never a fixed name in the shared
+            // temporary folder that another user could have made or replaced by a link
+            horcrux_private_tmp::named_scratch_dir("console-print").unwrap_or_default()
         } else {
             std::path::PathBuf::from(&s.print_dir)
         }));

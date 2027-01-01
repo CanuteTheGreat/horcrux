@@ -1103,6 +1103,7 @@ pub async fn guest_agent_answers(disk: &Path) -> bool {
     let sock = super::display::DisplayRuntime::qga_socket(disk);
     let fut = async {
         let mut s = tokio::net::UnixStream::connect(&sock).await.ok()?;
+        // temp-name-ok: the id of one guest-sync round trip on its own connection (only echoed back), not a name
         let id = std::process::id() as u64 * 1000 + (chrono::Utc::now().timestamp() as u64 % 1000);
         s.write_all(
             format!("{{\"execute\":\"guest-sync\",\"arguments\":{{\"id\":{id}}}}}\n").as_bytes(),

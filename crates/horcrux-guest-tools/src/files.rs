@@ -94,6 +94,14 @@ pub struct Files {
     next_guest_id: Arc<AtomicU32>,
 }
 
+/// The part-file name of one incoming upload: `.<id>-<counter>.<random>.hxpart`.
+fn incoming_part_leaf(id: &str) -> std::io::Result<String> {
+    Ok(part_name(&format!(
+        "{id}-{}",
+        horcrux_private_tmp::token()?
+    )))
+}
+
 fn part_name(name: &str) -> String {
     format!(".{name}.hxpart")
 }
@@ -721,12 +729,14 @@ impl Files {
         // a short name of ours (a long file name plus the suffix would not fit in a file name, and a name made of the sender's
         // text has no business on disk before the file is complete)
         let part_leaf = if incoming {
-            // unique per attempt: a part file left behind by a crash must not block the next upload from this domain
-            let n = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0);
-            part_name(&format!("{}-{:x}-{}", o.id, n, std::process::id()))
+            // unique per attempt (counter + random, never the clock): a part file left behind by a crash must not block the
+            // next upload from this domain, and two uploads can never meet on one name
+            match incoming_part_leaf(&o.id.to_string()) {
+                Ok(l) => l,
+                Err(e) => {
+                    return Self::refuse(out, o.id, format!("no unique name for the upload: {e}"))
+                }
+            }
         } else {
             part_name(&format!("{}-{}", o.id, o.name))
         };
@@ -1762,5 +1772,24 @@ mod tests {
         assert_eq!(m.uid(), me.uid());
         assert_eq!(m.permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(home);
+    }
+
+    #[test]
+    fn sixteen_threads_never_get_the_same_upload_part_name() {
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..200)
+                        .map(|_| incoming_part_leaf("7").unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: std::collections::HashSet<String> =
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert_eq!(all.len(), 16 * 200);
+        assert!(all
+            .iter()
+            .all(|n| n.starts_with(".7-") && n.ends_with(".hxpart") && !n.contains('/')));
     }
 }

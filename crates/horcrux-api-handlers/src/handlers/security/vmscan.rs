@@ -293,13 +293,6 @@ pub async fn import_mount(disk: &Path, _direct: PathBuf) -> Result<Mount, String
     helper_mount(disk).await
 }
 
-fn rand_suffix() -> u32 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos())
-        .unwrap_or(0)
-}
-
 /// Removes a temp file on drop.
 pub struct TempFile {
     pub path: PathBuf,
@@ -309,11 +302,10 @@ impl TempFile {
     fn new(prefix: &str, ext: &str) -> Result<Self, String> {
         let base = data_dir().join("security").join("tmp");
         std::fs::create_dir_all(&base).map_err(|e| format!("{}: {e}", base.display()))?;
-        let path = base.join(format!(
-            "{prefix}-{}-{}.{ext}",
-            std::process::id(),
-            rand_suffix()
-        ));
+        // made new (O_EXCL, no link followed, 0600) under a name nobody can predict or share: two scans at once used to
+        // be able to pick the same "<prefix>-<pid>-<nanoseconds>" name
+        let (_f, path) = horcrux_private_tmp::create_file_in(&base, prefix, &format!(".{ext}"))
+            .map_err(|e| format!("{}: {e}", base.display()))?;
         Ok(Self { path })
     }
 }
@@ -332,6 +324,35 @@ pub struct Mount {
 impl Drop for Mount {
     fn drop(&mut self) {
         let _ = unmount(&self.mountpoint);
+    }
+}
+
+#[cfg(test)]
+mod temp_file_tests {
+    #[test]
+    fn sixteen_threads_get_their_own_temp_files_and_a_planted_link_is_not_followed() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim");
+        std::fs::write(&victim, "keep").unwrap();
+        let (_f, _p) = horcrux_private_tmp::create_file_in(d.path(), "sbom", ".json").unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let dir = d.path().to_path_buf();
+                std::thread::spawn(move || {
+                    (0..50)
+                        .map(|_| {
+                            horcrux_private_tmp::create_file_in(&dir, "sbom", ".json")
+                                .unwrap()
+                                .1
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: std::collections::HashSet<_> =
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert_eq!(all.len(), 800);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
     }
 }
 

@@ -816,16 +816,12 @@ pub fn write_atomic(dest: &Path, bytes: &[u8], like: Option<&Path>) -> Result<()
         format!("creating {}", dir.display()),
         fs::create_dir_all(dir),
     )?;
-    let tmp = dir.join(format!(
-        ".{}.merge-{}",
-        dest.file_name().unwrap_or_default().to_string_lossy(),
-        std::process::id()
-    ));
+    // a temporary file of its own, made new (no shared ".<file>.merge-<pid>": two threads of one process wrote the same one)
+    let (mut f, tmp) = io(
+        format!("creating a temporary file in {}", dir.display()),
+        horcrux_private_tmp::atomic_file(dest),
+    )?;
     let r = (|| -> Result<(), MergeError> {
-        let mut f = io(
-            format!("creating {}", tmp.display()),
-            fs::File::create(&tmp),
-        )?;
         io("writing", f.write_all(bytes))?;
         let meta = like
             .and_then(|l| fs::metadata(l).ok())
@@ -867,6 +863,7 @@ impl Lock {
         for _ in 0..2 {
             match fs::OpenOptions::new().write(true).create_new(true).open(&p) {
                 Ok(mut f) => {
+                    // temp-name-ok: the pid is the CONTENT of the lock file (checked against /proc later), not part of its name
                     let _ = write!(f, "{}", std::process::id());
                     return Ok(Lock(p));
                 }
@@ -1525,5 +1522,48 @@ enabled = false
         put(&s.shipped, "x = 1\n");
         assert!(!snapshot_base(&s).unwrap());
         assert_eq!(fs::read_to_string(s.base_dir.join("t.toml")).unwrap(), BASE);
+    }
+
+    #[test]
+    fn sixteen_threads_writing_one_config_leave_one_whole_file() {
+        let d = tempfile::tempdir().unwrap();
+        let dest = d.path().join("app.toml");
+        let hs: Vec<_> = (0..16)
+            .map(|t| {
+                let dest = dest.clone();
+                std::thread::spawn(move || {
+                    let body = format!(
+                        "v = \"{}\"\n",
+                        char::from(b'a' + t as u8).to_string().repeat(40_000)
+                    );
+                    for _ in 0..20 {
+                        write_atomic(&dest, body.as_bytes(), None).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        let got = fs::read_to_string(&dest).unwrap();
+        assert_eq!(got.len(), 40_000 + 7);
+        let c = got.as_bytes()[5];
+        assert!(got[5..got.len() - 2].bytes().all(|b| b == c), "torn file");
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "temporary files left"
+        );
+    }
+
+    #[test]
+    fn a_link_at_the_destination_is_replaced_not_written_through() {
+        let d = tempfile::tempdir().unwrap();
+        let victim = d.path().join("victim");
+        fs::write(&victim, "keep").unwrap();
+        let dest = d.path().join("app.toml");
+        std::os::unix::fs::symlink(&victim, &dest).unwrap();
+        write_atomic(&dest, b"x = 1\n", None).unwrap();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep");
     }
 }
