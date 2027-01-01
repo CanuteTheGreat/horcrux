@@ -327,9 +327,9 @@ async fn execute(state: &Arc<AppState>, name: &str) -> DiagnosticTestResult {
             ),
         },
         "data-dir-writable" => {
-            let p = data_dir().join(format!(".diag-{}", std::process::id()));
-            let ok = std::fs::write(&p, b"x").is_ok();
-            let _ = std::fs::remove_file(&p);
+            // a probe file of its own name, made new (two checks at once shared ".diag-<pid>", and the
+            // second one's remove deleted the first one's file); only the file made here is removed
+            let ok = dir_is_writable(&data_dir());
             res(
                 ok,
                 if ok {
@@ -563,6 +563,38 @@ pub fn render(
         }
     }
     o
+}
+
+/// Can a file be made (and removed) in `dir`? The probe has a name of its own and only that file is removed.
+fn dir_is_writable(dir: &std::path::Path) -> bool {
+    match horcrux_private_tmp::create_file_in(dir, ".diag", "") {
+        Ok((mut f, p)) => {
+            let ok = std::io::Write::write_all(&mut f, b"x").is_ok();
+            drop(f);
+            let _ = std::fs::remove_file(&p);
+            ok
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod probe_tests {
+    use super::dir_is_writable;
+
+    #[test]
+    fn sixteen_threads_probing_one_folder_all_succeed_and_leave_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("other"), "keep").unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let p = d.path().to_path_buf();
+                std::thread::spawn(move || (0..50).all(|_| dir_is_writable(&p)))
+            })
+            .collect();
+        assert!(hs.into_iter().all(|h| h.join().unwrap()));
+        assert_eq!(std::fs::read_dir(d.path()).unwrap().count(), 1);
+    }
 }
 
 #[cfg(test)]

@@ -152,6 +152,7 @@ fn rand_suffix() -> u64 {
     static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
+        // temp-name-ok: a history key (seconds-counter) kept in the database, unique inside the one API process by the counter; not a file name
         .map(|d| d.subsec_nanos() as u64)
         .unwrap_or(0);
     (nanos << 16) | (N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) & 0xffff)

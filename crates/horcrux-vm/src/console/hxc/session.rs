@@ -2673,6 +2673,7 @@ async fn transport(
                         if let Some((mid, pt, VideoCodec::H264)) = video {
                             let now = Instant::now();
                             let rtp = MediaTime::new(
+                                // temp-name-ok: an elapsed time turned into a media timestamp (90 kHz / 48 kHz), not a name
                                 (now - start).as_micros() as u64 * 90 / 1000,
                                 str0m::media::Frequency::NINETY_KHZ,
                             );
@@ -2692,6 +2693,7 @@ async fn transport(
                         if let Some((mid, pt)) = audio {
                             let now = Instant::now();
                             let t = MediaTime::new(
+                                // temp-name-ok: an elapsed time turned into a media timestamp (90 kHz / 48 kHz), not a name
                                 (now - start).as_micros() as u64 * 48 / 1000,
                                 str0m::media::Frequency::FORTY_EIGHT_KHZ,
                             );
@@ -2732,6 +2734,7 @@ async fn transport(
                             }
                             let now = Instant::now();
                             let rtp = MediaTime::new(
+                                // temp-name-ok: an elapsed time turned into a media timestamp (90 kHz / 48 kHz), not a name
                                 (now - start).as_micros() as u64 * 90 / 1000,
                                 str0m::media::Frequency::NINETY_KHZ,
                             );

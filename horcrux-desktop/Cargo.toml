@@ -11,6 +11,7 @@ name = "horcrux-console"
 path = "src/main.rs"
 
 [dependencies]
+horcrux-private-tmp = { path = "../crates/horcrux-private-tmp" }
 cpal = "=0.16.0"
 opus = "0.4"
 horcrux-media = { path = "../crates/horcrux-media" }

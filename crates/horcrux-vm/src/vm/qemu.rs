@@ -351,6 +351,7 @@ fn qemu_pids_where(pred: impl Fn(&[&[u8]]) -> bool) -> Vec<u32> {
     let Ok(rd) = std::fs::read_dir("/proc") else {
         return Vec::new();
     };
+    // temp-name-ok: our own pid is only skipped when looking through /proc for holders; nothing is named with it
     let me = std::process::id();
     let mut out = Vec::new();
     for e in rd.flatten() {

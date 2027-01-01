@@ -195,7 +195,9 @@ fn new_upid(task_type: &str, target: &str, user: &str) -> String {
     let node = hostname::get()
         .map(|h| h.to_string_lossy().to_string())
         .unwrap_or_else(|_| "node".into());
-    let n = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0);
+    // the process-wide unique, growing nanosecond stamp: two tasks of one type/target/user started in the same nanosecond
+    // used to get the same UPID (and so the same task record and log)
+    let n = horcrux_private_tmp::unique_nanos();
     format!(
         "UPID:{}:{:012X}:{}:{}:{}:",
         clean(&node),

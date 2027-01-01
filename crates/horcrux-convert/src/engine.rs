@@ -81,6 +81,7 @@ fn new_id(product: &str) -> String {
     format!(
         "{product}-{}-{:x}-{}",
         state::now(),
+        // temp-name-ok: a job key: the counter makes it unique inside the process, the process id and second separate processes; the state dir is the engine's own
         std::process::id(),
         SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     )

@@ -626,19 +626,13 @@ impl MembershipManager {
 
     /// Generate a secure cluster token
     fn generate_token(&self) -> String {
-        use std::time::{SystemTime, UNIX_EPOCH};
-
-        let timestamp = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-
-        // Simple token generation (in production, use cryptographic random)
-        format!(
-            "hx-{:x}-{:x}",
-            timestamp,
-            std::process::id() as u128 ^ timestamp
-        )
+        // 256 random bits from the kernel. It used to be the nanosecond clock and the process id, which another
+        // local user (or anybody who knows when the cluster was made) can reproduce.
+        match horcrux_private_tmp::secret_hex() {
+            Ok(h) => format!("hx-{h}"),
+            // no randomness means no token: a guessable join secret is worse than a refused cluster
+            Err(e) => panic!("the kernel gave no random bytes for the cluster token: {e}"),
+        }
     }
 
     /// Set whether join requests require manual approval
@@ -769,5 +763,13 @@ mod tests {
 
         assert!(manager.get_cluster_name().await.is_none());
         assert_eq!(manager.get_members().await.len(), 0);
+    }
+
+    #[test]
+    fn cluster_tokens_are_random_and_long() {
+        let m = MembershipManager::new();
+        let a: std::collections::HashSet<String> = (0..64).map(|_| m.generate_token()).collect();
+        assert_eq!(a.len(), 64);
+        assert!(a.iter().all(|t| t.starts_with("hx-") && t.len() == 3 + 64));
     }
 }

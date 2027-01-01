@@ -78,6 +78,7 @@ fn real(card: &str) -> PathBuf {
 
 /// Does another process (not us, not our ffmpeg) have the card open?
 pub fn display_server_holds(card: &str) -> bool {
+    // temp-name-ok: our own pid only tells "not us" apart from the other holders of the card; nothing is named with it
     !holders_in(Path::new("/proc"), &real(card), std::process::id()).is_empty()
 }
 

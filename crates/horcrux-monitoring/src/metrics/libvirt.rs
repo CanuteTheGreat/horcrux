@@ -155,6 +155,7 @@ impl LibvirtManager {
         let prev_metrics = self.previous_metrics.read().await;
 
         if let Some(prev) = prev_metrics.get(vm_id) {
+            // temp-name-ok: an interval between two samples for a rate calculation, not a name
             let time_delta = prev.timestamp.elapsed().as_nanos() as u64;
             if time_delta == 0 {
                 return 0.0;

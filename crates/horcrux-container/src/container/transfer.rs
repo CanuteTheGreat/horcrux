@@ -881,7 +881,11 @@ impl ContainerManager {
     ) -> Result<String> {
         let cli = cli_of(runtime);
         ensure_listening(cli, cluster_ip).await?;
-        let name = format!("hx-{}-{}", for_node.to_lowercase(), std::process::id());
+        // one name per call (counter + random): two prepares for the same node at once shared "hx-<node>-<pid>"
+        let tok = horcrux_private_tmp::token()
+            .map_err(|e| Error::System(format!("no unique trust name: {e}")))?
+            .replace('.', "-");
+        let name = format!("hx-{}-{tok}", for_node.to_lowercase());
         let text = out_of(
             Command::new(cli).args(["config", "trust", "add", &name]),
             "create trust token",

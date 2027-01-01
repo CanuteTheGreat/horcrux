@@ -33,6 +33,7 @@ fn tmp_base() -> PathBuf {
             return PathBuf::from(d);
         }
     }
+    // temp-name-ok: last resort only: the folder below is made by tempfile::Builder (random name, mode 0700, create-new), never a fixed name
     std::env::temp_dir()
 }
 

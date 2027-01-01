@@ -334,6 +334,7 @@ fn run(cfg: Config, p: StreamParams, mut enc: opus::Encoder, out: Out, stop: Arc
     let mut dropped = 0u64;
     while !stop.load(Ordering::SeqCst) {
         let now = Instant::now();
+        // temp-name-ok: an elapsed time turned into audio frames, not a name
         let now_frames = now.duration_since(t0).as_micros() as u64 * p.rate as u64 / 1_000_000;
         if let (None, Some(en)) = (&ep, &en) {
             if now >= next_open {
@@ -402,6 +403,7 @@ fn run(cfg: Config, p: StreamParams, mut enc: opus::Encoder, out: Out, stop: Arc
         // Idle: wake exactly when silence completes the next frame, so idle
         // packets keep an even cadence; otherwise poll the endpoint.
         let mut wait = poll;
+        // temp-name-ok: an elapsed time turned into audio frames, not a name
         let now_frames = t0.elapsed().as_micros() as u64 * p.rate as u64 / 1_000_000;
         if let Some(due) = stream.idle_frame_due(now_frames) {
             let us = due.saturating_sub(now_frames) * 1_000_000 / p.rate as u64;

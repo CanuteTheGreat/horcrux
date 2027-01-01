@@ -206,6 +206,10 @@ jobs:
           python3 ci/check-downloads.py "$base"
       - name: Leak guard (files)
         run: python3 ci/check-public-leaks.py
+      - name: Temporary names come from horcrux-private-tmp, not from the pid, the clock or /tmp (ci/check-temp-names.py)
+        run: |
+          python3 -I ci/check-temp-names.py --self-test
+          python3 -I ci/check-temp-names.py
       - name: Web listener units bind the standard ports (443/80) and pin no port
         run: sh ci/check-web-listen-units.sh
       - name: No database is opened below synchronous=FULL without a written reason (ci/check-db-durability.py; run 74920)
