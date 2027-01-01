@@ -329,6 +329,9 @@ impl HistoryStore {
     /// Write every queued minute that is complete (`all`: also the current
     /// one) in one transaction. Returns the number of points written.
     pub async fn flush(&self, all: bool) -> Result<usize, sqlx::Error> {
+        // A final flush must join a background transaction even when that
+        // writer has already drained the entire pending map.
+        let _g = self.write_lock.lock().await;
         let cutoff = if all {
             i64::MAX
         } else {
@@ -347,7 +350,6 @@ impl HistoryStore {
         if drained.is_empty() {
             return Ok(0);
         }
-        let _g = self.write_lock.lock().await;
         let refs: Vec<(&str, i64, f64)> = drained.iter().map(|(k, t, v)| (&**k, *t, *v)).collect();
         match self.write_points(&refs).await {
             Ok(n) => {
@@ -1047,6 +1049,17 @@ mod tests {
         assert!(big.last.unwrap() >= now - 60);
         assert!(big.first.unwrap() > now - 14 * 86_400 + 3600);
         s.close().await;
+    }
+
+    #[tokio::test]
+    async fn final_flush_joins_a_writer_that_already_drained_the_queue() {
+        let d = tempfile::tempdir().unwrap();
+        let s = open(d.path(), HistoryConfig::default()).await;
+        let writer = s.write_lock.lock().await;
+        let mut flush = Box::pin(s.flush(true));
+        assert!(futures::poll!(&mut flush).is_pending());
+        drop(writer);
+        assert_eq!(flush.await.unwrap(), 0);
     }
 
     #[tokio::test]

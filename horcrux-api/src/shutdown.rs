@@ -212,14 +212,16 @@ impl GracefulShutdown {
 
     /// Create a shutdown signal for axum
     pub fn signal(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let mut rx = self.coordinator.subscribe();
+        let coordinator = self.coordinator.clone();
+        let mut rx = coordinator.subscribe();
 
         async move {
-            // Wait for the shutdown signal
-            while !*rx.borrow() {
-                if rx.changed().await.is_err() {
-                    break;
-                }
+            // The server awaits this future directly. Without an OS listener,
+            // SIGTERM exits immediately, bypassing connection drain and the
+            // final metrics transaction. Also honor a programmatic shutdown.
+            tokio::select! {
+                _ = coordinator.wait_for_signal() => {},
+                _ = rx.wait_for(|stopping| *stopping) => {},
             }
         }
     }
@@ -387,6 +389,36 @@ mod tests {
         assert!(coordinator.is_shutting_down());
         rx.changed().await.unwrap();
         assert!(*rx.borrow());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn sigterm_reaches_server_shutdown() {
+        // Signal only an isolated test process. Polling once installs the
+        // handlers before sending SIGTERM, without a startup delay.
+        const CHILD: &str = "HORCRUX_SIGTERM_TEST_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "shutdown::tests::sigterm_reaches_server_shutdown",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("shutdown observed"));
+            return;
+        }
+        let coordinator = ShutdownCoordinator::new();
+        let graceful = GracefulShutdown::new(coordinator.clone());
+        let mut signal = Box::pin(graceful.signal());
+        assert!(futures::poll!(&mut signal).is_pending());
+        nix::sys::signal::kill(nix::unistd::getpid(), nix::sys::signal::Signal::SIGTERM).unwrap();
+        timeout(Duration::from_secs(5), signal).await.unwrap();
+        assert!(coordinator.is_shutting_down());
+        println!("shutdown observed");
     }
 
     #[tokio::test]
