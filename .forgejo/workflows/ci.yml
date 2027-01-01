@@ -34,6 +34,8 @@ env:
   RW_CACHE_PIN: ${{ vars.RW_CACHE_PIN }}
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # dedup kill -9 test (horcrux-backup): 3 children killed mid-write and 3 backups finished in CI, 5 and 5 in the nightly
+  HX_KILL_TEST_GOAL: ${{ github.event_name == 'schedule' && '5' || '3' }}
   # Build memory (target: every job <= 6 GB). CI builds are throwaway:
   # no incremental state; line-tables-only keeps file:line in backtraces
   # but drops the full DWARF that dominated rustc/linker memory; mold

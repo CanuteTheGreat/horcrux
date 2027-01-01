@@ -720,26 +720,39 @@ mod tests {
                 assert_eq!(nix::libc::setrlimit(nix::libc::RLIMIT_FSIZE, &l), 0);
             }
         }
+        use std::io::Write;
+        let log = |line: String| {
+            // one small append: atomic, so the parent reads whole lines even after a kill
+            let mut f = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&oklog)
+                .unwrap();
+            f.write_all(line.as_bytes()).unwrap();
+        };
         for i in 0u32.. {
-            let seed = i % 4;
             let name = format!("b{}-{i}.hxidx", std::process::id());
-            let r = write_dedup(
-                &srcs.join(format!("s{seed}")),
-                &["disk.img".into()],
-                &storage.join(&name),
-            );
+            let (seed, dir) = if mode == "run" {
+                // a backup of its own content every time (one shared chunk, one new chunk), so every cycle really writes
+                let seed = 1000 + (std::process::id() % 10_000) * 100 + i % 100;
+                let dir = srcs.join(format!("c{}-{i}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                std::fs::write(dir.join("disk.img"), body_of(seed)).unwrap();
+                (seed, dir)
+            } else {
+                let seed = i % 4;
+                (seed, srcs.join(format!("s{seed}")))
+            };
+            // "S" just before the write, "K" just after it said ok: what is between them is a write in progress
+            log(format!("S {name} {seed}\n"));
+            let r = write_dedup(&dir, &["disk.img".into()], &storage.join(&name));
             match r {
-                Ok(_) => {
-                    use std::io::Write;
-                    let mut f = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&oklog)
-                        .unwrap();
-                    f.write_all(format!("{name} {seed}\n").as_bytes()).unwrap();
-                }
+                Ok(_) => log(format!("K {name} {seed}\n")),
                 Err(_) if mode == "fsize" => return, // the failure is the point
                 Err(e) => panic!("{e}"),
+            }
+            if mode == "run" {
+                let _ = std::fs::remove_dir_all(&dir); // ours: made above
             }
             if mode == "fsize" && i > 50 {
                 panic!("the write limit never hit");
@@ -770,37 +783,111 @@ mod tests {
             .unwrap()
     }
 
-    /// Every backup the child reported ok restores byte for byte; what it was doing when it died may not.
-    fn check_ok_backups(storage: &Path, oklog: &Path, bodies: &[Vec<u8>]) -> usize {
+    /// The bytes of the source of seed `seed`: 0..4 are the `source()` files; a larger seed is 1 MiB of its own (one chunk that is
+    /// new every time, and small: under a slow host the time of this test is the time of generating, gzipping and syncing it).
+    fn body_of(seed: u32) -> Vec<u8> {
+        if seed < 4 {
+            let mut b = data(CHUNK_SIZE, 0);
+            b.extend(data(CHUNK_SIZE + seed as usize * 1000, 100 + seed));
+            b
+        } else {
+            data(1 << 20, seed)
+        }
+    }
+
+    /// Every backup the child reported ok ("K" lines from line `from` on) restores byte for byte; what it was doing when it
+    /// died may not. Returns the number of lines in the log.
+    fn check_ok_backups(storage: &Path, oklog: &Path, from: usize) -> usize {
         let text = std::fs::read_to_string(oklog).unwrap_or_default();
         let mut n = 0;
         for line in text.lines() {
-            let (name, seed) = line.split_once(' ').unwrap();
-            assert_restores(&storage.join(name), &bodies[seed.parse::<usize>().unwrap()]);
             n += 1;
+            if n <= from {
+                continue;
+            }
+            let mut it = line.split(' ');
+            if it.next() != Some("K") {
+                continue;
+            }
+            let (name, seed) = (it.next().unwrap(), it.next().unwrap());
+            assert_restores(&storage.join(name), &body_of(seed.parse().unwrap()));
         }
         n
     }
 
+    /// State-driven, not lucky: cycles go on until at least `want` (3; `HX_KILL_TEST_GOAL`) children were killed IN THE MIDDLE of a backup
+    /// ("S" logged, no "K" yet) and at least `want` backups finished ok, whatever the speed of the host. The moment of the kill adapts: 3 cycles in a row where
+    /// nothing finished -> wait twice as long; 3 in a row where the child was not caught writing -> half as long. A loud end after
+    /// `MAX_CYCLES`, with the numbers.
     #[test]
     fn kill_minus_nine_in_the_middle_of_writes_leaves_no_damaged_chunk_and_every_ok_backup_restores(
     ) {
+        const MAX_CYCLES: u32 = 300;
+        // 3 killed and 3 finished in CI (a loaded shard took 15 minutes for 5 and 5); the nightly sets HX_KILL_TEST_GOAL=5
+        let want: usize = std::env::var("HX_KILL_TEST_GOAL")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .filter(|n| *n >= 1)
+            .unwrap_or(3);
         let storage = tempfile::tempdir().unwrap();
         let srcs = tempfile::tempdir().unwrap();
-        let bodies: Vec<Vec<u8>> = (0..4).map(|s| source(srcs.path(), s).1).collect();
         let oklog = storage.path().join("ok.log");
-        let mut ok = 0;
-        for cycle in 0..12u64 {
+        let lines = |p: &Path| {
+            std::fs::read_to_string(p)
+                .map(|t| t.lines().count())
+                .unwrap_or(0)
+        };
+        let mut wait = std::time::Duration::from_millis(300);
+        let (mut mid, mut done, mut cycles) = (0usize, 0usize, 0u32);
+        let (mut none_streak, mut caught_none_streak) = (0, 0);
+        let mut checked = 0;
+        while (mid < want || done < want) && cycles < MAX_CYCLES {
+            cycles += 1;
+            let before = lines(&oklog);
             let mut c = child("run", storage.path(), srcs.path(), &oklog);
-            // a different moment every cycle: the writes take a few hundred milliseconds each
-            std::thread::sleep(std::time::Duration::from_millis(400 + (cycle * 331) % 1800));
+            // the child is writing from its first "S" line on
+            let t = std::time::Instant::now();
+            while lines(&oklog) <= before {
+                assert!(
+                    t.elapsed() < std::time::Duration::from_secs(300),
+                    "the child never started a backup in 300 s (cycle {cycles})"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            std::thread::sleep(wait);
             c.kill().unwrap(); // SIGKILL
             c.wait().unwrap();
-            ok = check_ok_backups(storage.path(), &oklog, &bodies);
+            let text = std::fs::read_to_string(&oklog).unwrap();
+            let this: Vec<&str> = text.lines().skip(before).collect();
+            let finished = this.iter().filter(|l| l.starts_with("K ")).count();
+            let caught = this.last().is_some_and(|l| l.starts_with("S "));
+            done += finished;
+            mid += usize::from(caught);
+            checked = check_ok_backups(storage.path(), &oklog, checked);
+            if finished == 0 {
+                none_streak += 1;
+                caught_none_streak = 0;
+            } else if !caught {
+                caught_none_streak += 1;
+                none_streak = 0;
+            } else {
+                none_streak = 0;
+                caught_none_streak = 0;
+            }
+            if none_streak >= 3 {
+                wait = (wait * 2).min(std::time::Duration::from_secs(120));
+                none_streak = 0;
+            }
+            if caught_none_streak >= 3 {
+                wait = (wait / 2).max(std::time::Duration::from_millis(2));
+                caught_none_streak = 0;
+            }
         }
+        eprintln!("kill test: {cycles} cycles, {mid} killed mid-write, {done} finished ok, last wait {wait:?}");
         assert!(
-            ok > 0,
-            "no backup finished in 12 cycles: the test did not run"
+            mid >= want && done >= want,
+            "after {cycles} cycles only {mid} children were killed in the middle of a backup and only {done} backups finished \
+             (want {want} of each): the test could not do its job on this host"
         );
         // whatever the killed writers left: only our own .tmp files, and every chunk under a final name is whole
         assert_store_is_clean(storage.path());
@@ -819,14 +906,16 @@ mod tests {
     fn a_write_that_fails_half_way_leaves_no_partial_chunk_and_no_false_ok() {
         let storage = tempfile::tempdir().unwrap();
         let srcs = tempfile::tempdir().unwrap();
-        let bodies: Vec<Vec<u8>> = (0..4).map(|s| source(srcs.path(), s).1).collect();
+        for s in 0..4 {
+            source(srcs.path(), s);
+        }
         let oklog = storage.path().join("ok.log");
         let mut c = child("fsize", storage.path(), srcs.path(), &oklog);
         assert!(
             c.wait().unwrap().success(),
             "the child must see the write fail, not finish or crash"
         );
-        check_ok_backups(storage.path(), &oklog, &bodies);
+        check_ok_backups(storage.path(), &oklog, 0);
         assert_store_is_clean(storage.path());
         assert!(!storage.path().join("b-failed.hxidx").exists());
         // no index is left for the failed backup either
@@ -836,7 +925,7 @@ mod tests {
                 assert!(
                     std::fs::read_to_string(storage.path().join("ok.log"))
                         .unwrap_or_default()
-                        .contains(&n),
+                        .contains(&format!("K {n} ")),
                     "index {n} of a backup that did not say ok"
                 );
             }
