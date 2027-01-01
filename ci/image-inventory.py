@@ -4,8 +4,11 @@ ROLE: netvm | usbvm | audiovm. Reads initrd.img (gzip'ed newc cpio, parsed here:
 the sizes of the parts, and fails when the image has something its VM does not need: a login of any kind (login, getty, sshd, ssh, passwd/shadow with a real account),
 kernel modules, and for the USB VM and the audio VM any network tool or network configuration (ip, udhcpc, wget, nc, telnet ...), any disk tool, and the other VM's
 programs (no sound program in the USB VM, no USB program in the audio VM). The kernel's own configuration is checked by tools/kernel/check-fragment.py in the build.
-Run: python3 -I ci/image-inventory.py usbvm /tmp/img"""
-import gzip, json, os, re, struct, sys
+With --busybox-exact (the image build workflow): the busybox BINARY itself must contain exactly the applets the image links and nothing else (`busybox --list`; the shell's second name
+`ash` is allowed when `sh` is linked). A stage3's full busybox has ~400 applets (getty, login, wget, nc ...) that work as `busybox getty` although nothing links them; that is what this refuses.
+Without the flag (the lab, which installs the PUBLISHED packages, some of which are older than the rule) the number of applets in the binary is only printed.
+Run: python3 -I ci/image-inventory.py usbvm /tmp/img [--busybox-exact]"""
+import gzip, json, os, re, struct, subprocess, sys, tempfile
 
 ALLOWED = {  # executables of OUR making (and the only ones that may be named hx-*)
     "netvm": {"hx-netvm-agent"},
@@ -36,6 +39,21 @@ def newc(data):
         out.append((name.lstrip("./") or ".", mode, size, body))
 
 
+def busybox_applets(ents):
+    """the applets compiled into the image's bin/busybox: run it with --list (it is a static x86-64 program; the build and the lab run on x86-64). None when it cannot be run."""
+    for n, m, s, b in ents:
+        if n in ("bin/busybox", "usr/bin/busybox") and (m & 0o170000) == 0o100000:
+            with tempfile.TemporaryDirectory() as t:
+                f = os.path.join(t, "busybox")
+                open(f, "wb").write(b)
+                os.chmod(f, 0o700)
+                try:
+                    return set(subprocess.run([f, "--list"], capture_output=True, text=True, timeout=30, check=True).stdout.split())
+                except (OSError, subprocess.SubprocessError):
+                    return None
+    return None
+
+
 def main():
     a = [x for x in sys.argv[1:] if not x.startswith("--")]
     role, d = a[0], a[1]
@@ -60,6 +78,17 @@ def main():
                     bad.append(f"etc/passwd: account {u[0]} has a shell ({u[6]})")
                 if len(u) > 1 and u[1] not in ("x", "*", "!"):
                     bad.append(f"etc/passwd: account {u[0]} has a password field")
+    linked = {os.path.basename(n) for n, t in links if t == "busybox"}
+    binary = busybox_applets(ents)
+    if "--busybox-exact" in sys.argv and role != "netvm":
+        if binary is None:
+            bad.append("bin/busybox cannot be run with --list: the applets in it are not known")
+        else:
+            extra = binary - linked - ({"ash"} if "sh" in linked else set())
+            if extra:
+                bad.append(f"the busybox binary carries {len(extra)} applets that nothing links and the VM does not use (build it with only the applets it needs): {' '.join(sorted(extra)[:12])}{' ...' if len(extra) > 12 else ''}")
+            if linked - binary:
+                bad.append(f"linked applets missing in the busybox binary: {' '.join(sorted(linked - binary))}")
     own = {n for n in names if n.startswith("hx-")}
     if own - ALLOWED[role]:
         bad.append(f"programs of ours that do not belong to the {role} image: {sorted(own - ALLOWED[role])}")
@@ -78,12 +107,13 @@ def main():
     print(f"{role} image: initrd.img {initrd} bytes (unpacked {sum(s for _, _, s in files)}), vmlinuz {kernel} bytes, {len(files)} files, {len(links)} links")
     for n, m, s in sorted(files, key=lambda x: -x[2])[:int(os.environ.get("INVENTORY_TOP", "400"))]:
         print(f"  {s:>10}  {n}{'  (executable)' if m & 0o111 else ''}")
-    print("  applets of busybox: " + " ".join(sorted(os.path.basename(n) for n, t in links if t == "busybox")))
+    print("  applets of busybox: " + " ".join(sorted(linked)))
+    print(f"  applets in the busybox binary: {len(binary) if binary is not None else 'unknown'}" + ("" if binary is None or not (binary - linked - {"ash"}) else "  (more than are linked: the image was built with a full busybox)"))
     if "--json" in sys.argv:
         out = sys.argv[sys.argv.index("--json") + 1]
         json.dump({"role": role, "initrd_bytes": initrd, "kernel_bytes": kernel, "unpacked_bytes": sum(s for _, _, s in files), "files": len(files),
                    "executables": sorted(os.path.basename(n) for n, m, s in files if m & 0o111 and not n.startswith(("lib", "usr/lib"))),
-                   "applets": sorted(os.path.basename(n) for n, t in links if t == "busybox")}, open(out, "w"), indent=1)
+                   "applets": sorted(linked), "busybox_binary_applets": sorted(binary) if binary is not None else None}, open(out, "w"), indent=1)
     if bad:
         print("INVENTORY FAIL:\n  " + "\n  ".join(bad))
         sys.exit(1)

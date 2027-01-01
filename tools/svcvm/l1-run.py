@@ -10,12 +10,14 @@ import array, json, math, os, re, subprocess, sys, time
 
 kernel, l1img, art, out = sys.argv[1:5]
 steps = sys.argv[5] if len(sys.argv) > 5 else "all"
+init = os.environ.get("HX_L1_INIT", "openrc")  # the host leg: openrc (the lab's init is PID 1) or systemd (real systemd, the packaged unit)
+assert init in ("openrc", "systemd"), init
 os.makedirs(out, exist_ok=True)
 log = os.path.join(out, "l1-serial.log"); wav = os.path.join(out, "hda.wav"); disk = os.path.join(out, "usbdisk.img")
 with open(disk, "wb") as f: f.truncate(16 * 1024 * 1024)
 cmd = ["qemu-system-x86_64", "-machine", "q35,accel=kvm,kernel-irqchip=split", "-cpu", "host", "-smp", "4", "-m", "3072", "-nographic", "-no-reboot",
        "-device", "intel-iommu,intremap=on,caching-mode=on",
-       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw init=/l1-init intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_steps={steps}",
+       "-kernel", kernel, "-append", f"console=ttyS0 root=/dev/vda rw {'init=/lib/systemd/systemd systemd.show_status=no systemd.log_level=warning' if init == 'systemd' else 'init=/l1-init'} hx_init={init} intel_iommu=on iommu.strict=1 iommu.passthrough=0 panic=-1 hx_steps={steps}",
        "-drive", f"file={l1img},if=none,id=d0,format=raw,snapshot=on", "-device", "virtio-blk-pci,drive=d0",
        "-device", "qemu-xhci,id=xhci",
        "-device", "usb-hub,bus=xhci.0,port=3",
@@ -163,8 +165,35 @@ if phase("image"):
         chk(f"image_refused.{n}.verify-command-gives-the-same-reason", re.search(why, g(f"img-{n}-verify") or "", re.I) is not None, g(f"img-{n}-verify"))
     chk("image_refused.usb-older.not-started-and-says-older", g("img-usb-older-up") == "no" and re.search(r"older", g("img-usb-older-message") or "", re.I) is not None, f"{g('img-usb-older-up')} {g('img-usb-older-message')}")
     chk("image_refused.good-packages-run-again-after-the-cases", g("img-restored") == "usb=yes audio=yes", g("img-restored"))
+# hardening.* : the packaged images have no login. Each is booted by hand on a serial line that takes input; what is typed at it (Enter, a user name, a command whose answer is not in what
+# was typed, Ctrl-C, Ctrl-D, Esc) must be answered by nothing but the terminal's own echo of the keys. A control image with a shell on its console is treated the same way and must be seen to answer.
+def leftover(after):
+    t = after
+    for w in ("echo $((1234*5678))", "root", "id", "^C", "^D", "^["):
+        t = t.replace(w, "")
+    return re.sub(r"[^A-Za-z0-9]", "", t)
+if phase("nologin"):
+    for n in ("usb", "audio"):
+        a = g(f"nologin-{n}-after") or ""
+        chk(f"hardening.no_login.{n}.booted-on-a-serial-line-and-its-agent-is-running", g(f"nologin-{n}-up") == "yes" and (g(f"nologin-{n}-alive") or "").startswith("yes exited=0"), f"{g(f'nologin-{n}-up')} {g(f'nologin-{n}-alive')}")
+        chk(f"hardening.no_login.{n}.input-on-the-serial-line-is-answered-by-nothing", g(f"nologin-{n}-after") is not None and leftover(a) == "" and not re.search(r"7006652|login|password|uid=|#|\$ ", a, re.I), a[:200])
+    c = g("nologin-control-after") or ""
+    chk("hardening.no_login.control-a-console-shell-is-answered-and-seen", "7006652" in c and leftover(c) != "", c[:200])
+# leg.* : what only the systemd leg can say: real systemd is PID 1 and the supervisor is the unit the PACKAGE installs (its capability bound is in force). They come ON TOP of
+# the parity checks above, which are the same 99 on both legs and are counted separately.
+if init == "systemd":
+    chk("leg.pid1-is-systemd", g("pid1") == "systemd", g("pid1"))
+    chk("leg.supervisor-is-the-packaged-unit-and-running", "ActiveState=active" in (g("unit") or "") and "FragmentPath=/usr/lib/systemd/system/horcrux-svcvm.service" in (g("unit") or "")
+        and "horcrux-svcvm.service" in (g("unit-main-pid-cgroup") or ""), f"{g('unit')} {g('unit-main-pid-cgroup')}")
+    try: caps = bin(int(g("unit-main-pid-capbnd") or "x", 16)).count("1")
+    except ValueError: caps = -1
+    chk("leg.supervisor-capability-bound-of-the-unit-is-in-force", caps == 7, f"CapBnd={g('unit-main-pid-capbnd')} ({caps} capabilities, the unit names 7)")
+else:
+    chk("leg.pid1-is-the-lab-init-and-the-supervisor-its-child", g("pid1") == "l1-init", g("pid1"))
+par = [c for c in checks if not c["name"].startswith(("leg.", "hardening."))]
 ok = all(c["ok"] for c in checks)
-json.dump({"ok": ok, "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs, "audio": ASUM}, open(os.path.join(out, "result.json"), "w"), indent=1)
+json.dump({"ok": ok, "init": init, "parity_checks": len(par), "parity_passed": sum(c["ok"] for c in par), "steps": steps, "secs": round(time.time() - t0), "checks": checks, "report": rep, "tones": {str(k): v for k, v in peak.items()}, "wav_secs": secs, "audio": ASUM}, open(os.path.join(out, "result.json"), "w"), indent=1)
 for c in checks: print(("PASS " if c["ok"] else "FAIL ") + c["name"] + (f"  [{c['detail']}]" if not c["ok"] or len(sys.argv) > 6 else ""))
-print("RESULT", "PASS" if ok else "FAIL", f"({sum(c['ok'] for c in checks)}/{len(checks)})")
+nleg = [c for c in checks if c["name"].startswith("leg.")]; nhard = [c for c in checks if c["name"].startswith("hardening.")]
+print("RESULT", "PASS" if ok else "FAIL", f"({sum(c['ok'] for c in par)}/{len(par)})", f"init={init}", f"leg-checks={sum(c['ok'] for c in nleg)}/{len(nleg)}", f"hardening-checks={sum(c['ok'] for c in nhard)}/{len(nhard)}")
 sys.exit(0 if ok else 1)

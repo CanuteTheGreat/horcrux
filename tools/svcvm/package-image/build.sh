@@ -2,7 +2,7 @@
 # build.sh usbvm|audiovm OUTDIR VERSION   -- run INSIDE a gentoo/stage3 container (amd64 openrc): the USB VM's or the audio VM's image from PUBLISHED packages.
 #   The same assembly as the net VM's (tools/image/lib.sh): binary packages from the ctg binhost, nothing compiled but our own agent (one C file), the VM's own kernel
 #   (HX_KERNEL, built from its profile in tools/kernel). What each VM has, and nothing else:
-#     usbvm:   busybox (only the applets /init uses) + hx-usb-agent. No sound, no network device, no disk, no login, no ssh, no key.
+#     usbvm:   busybox built from the Gentoo source with ONLY the applets /init uses compiled in (`busybox --list` is exactly them; no getty, login, wget, nc in the binary) + hx-usb-agent. No sound, no network device, no disk, no login, no ssh, no key.
 #     audiovm: busybox + alsa-utils' aplay and amixer (and alsa-lib's configuration) + hx-audio-agent. No USB, no network device, no disk, no login.
 #   Both: RAM only, no getty, no shell on a console. Lab telemetry lines are printed only when the host puts hx_lab=1 on the kernel command line.
 set -euo pipefail
@@ -14,13 +14,12 @@ hx_begin "${2:?outdir}" "${3:?version}" "$ROLE-image"
 hx_binhost
 case "$ROLE" in
 usbvm)
-	hx_install sys-apps/busybox
-	hx_applets sh mount cat echo tr sed head sleep ls grep readlink basename poweroff
+	hx_busybox_only sh mount cat echo tr sed head sleep ls grep readlink basename poweroff
 	hx_ownbin hx-usb-agent "$HX_SRC/tools/svcvm/usb-agent.c"
 	cp "$HX_SRC/tools/svcvm/init-usbvm.sh" "$R/init" ;;
 audiovm)
-	hx_install sys-apps/busybox media-sound/alsa-utils
-	hx_applets sh mount cat echo tr sed head sleep grep poweroff
+	hx_install media-sound/alsa-utils
+	hx_busybox_only sh mount cat echo tr sed head sleep grep poweroff
 	hx_copybin aplay amixer
 	mkdir -p "$R/usr/share"; cp -rL /usr/share/alsa "$R/usr/share/alsa"
 	# the configuration of ALSA playback to an HDA codec (alsa.conf, cards, pcm): not the USB-audio use-case profiles (ucm2), the DSP firmware topologies, or the init/test samples

@@ -112,15 +112,41 @@ def _ent(name, mode, body=b"", _n=[1]):
 class Inventory(unittest.TestCase):
     """ci/image-inventory.py: what may be inside the USB VM and the audio VM image (a fabricated cpio: no build needed)."""
 
-    def run_inv(self, role, files, links=()):
+    def run_inv(self, role, files, links=(), flags=()):
         import gzip
         import tempfile
         d = tempfile.mkdtemp()
         open(d + "/vmlinuz", "wb").write(b"k")
         raw = b"".join(_ent(f[0], f[2] if len(f) > 2 else 0o100755, f[1]) for f in files) + b"".join(_ent(n, 0o120777, t.encode()) for n, t in links) + _ent("TRAILER!!!", 0)
         open(d + "/initrd.img", "wb").write(gzip.compress(raw))
-        p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "ci/image-inventory.py"), role, d], capture_output=True, text=True)
+        p = subprocess.run([sys.executable, "-I", os.path.join(ROOT, "ci/image-inventory.py"), role, d, *flags], capture_output=True, text=True)
         return p.returncode, p.stdout
+
+    def test_busybox_binary_has_only_the_linked_applets(self):
+        # a fake busybox: a script that answers --list (the real one is a static binary, run the same way)
+        def bb(applets):
+            return b"#!/bin/sh\nprintf '%s\\n' " + " ".join(applets).encode() + b"\n"
+        links = [("bin/sh", "busybox"), ("bin/cat", "busybox")]
+        agent = ("bin/hx-usb-agent", b"x")
+        base = [("init", b"#!/bin/sh")]
+        rc, out = self.run_inv("usbvm", base + [agent, ("bin/busybox", bb(["sh", "ash", "cat"]))], links, ["--busybox-exact"])
+        self.assertEqual(rc, 0, out)
+        # the full busybox of a stage3: getty and login are in the binary although nothing links them
+        rc, out = self.run_inv("usbvm", base + [agent, ("bin/busybox", bb(["sh", "ash", "cat", "getty", "login", "wget"]))], links, ["--busybox-exact"])
+        self.assertEqual(rc, 1)
+        self.assertIn("3 applets that nothing links", out)
+        self.assertIn("getty", out)
+        # without the flag (the lab, older published packages) it is only counted
+        rc, out = self.run_inv("usbvm", base + [agent, ("bin/busybox", bb(["sh", "ash", "cat", "getty"]))], links)
+        self.assertEqual(rc, 0, out)
+        self.assertIn("applets in the busybox binary: 4", out)
+        # a linked applet the binary lacks, and a binary that cannot be run
+        rc, out = self.run_inv("usbvm", base + [agent, ("bin/busybox", bb(["sh", "ash"]))], links, ["--busybox-exact"])
+        self.assertEqual(rc, 1)
+        self.assertIn("missing in the busybox binary: cat", out)
+        rc, out = self.run_inv("usbvm", base + [agent, ("bin/busybox", b"b")], links, ["--busybox-exact"])
+        self.assertEqual(rc, 1)
+        self.assertIn("cannot be run", out)
 
     def test_rules(self):
         base = [("init", b"#!/bin/sh"), ("bin/busybox", b"b")]
