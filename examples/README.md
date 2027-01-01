@@ -83,7 +83,6 @@ Script to configure automated backup schedules:
 - Daily incremental backups
 - Weekly full backups
 - Hourly backups for critical VMs
-- Monthly off-site backups to S3
 
 **Usage:**
 ```bash

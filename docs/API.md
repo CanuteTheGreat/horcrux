@@ -1258,7 +1258,8 @@ Content-Type: application/json
 - `ceph` - Ceph RBD
 - `glusterfs` - GlusterFS
 - `cephfs` - a mounted CephFS (shared file storage; the pool path is the mount point, which must be a `ceph` / `ceph-fuse` mount: `mount -t ceph mon1,mon2:/ /mnt/cephfs -o name=hx,secretfile=...`)
-- `btrfs`, `s3` (backups/objects only)
+- `btrfs`
+- `s3` (a pool can be registered, but it is NOT a backup target: backups are refused on it; offsite backup does not exist yet)
 
 **Response**:
 ```json

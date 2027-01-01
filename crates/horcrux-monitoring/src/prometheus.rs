@@ -279,6 +279,33 @@ impl PrometheusManager {
         );
         self.registry.register(backup_size.clone()).await;
 
+        for (name, help) in [
+            (
+                "horcrux_backup_oldest_verified_age_seconds",
+                "Age of the least recently verified backup (a never-verified one counts from the time it was taken)",
+            ),
+            (
+                "horcrux_backup_verify_failed",
+                "Backups whose last verify failed",
+            ),
+            (
+                "horcrux_backup_never_verified",
+                "Backups that were never verified",
+            ),
+            (
+                "horcrux_backup_verify_last_run_timestamp_seconds",
+                "End of the last scheduled backup verify run (unix time, 0 = never)",
+            ),
+        ] {
+            self.registry
+                .register(Metric::new(
+                    name.to_string(),
+                    MetricType::Gauge,
+                    help.to_string(),
+                ))
+                .await;
+        }
+
         // Cluster metrics
         let cluster_nodes = Metric::new(
             "horcrux_cluster_nodes_total".to_string(),

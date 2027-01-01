@@ -93,6 +93,65 @@ pub struct VerifyResult {
     pub error: Option<String>,
 }
 
+/// `GET/PUT /api/backups/verify-schedule`: the nightly check of the backups (on by default).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifySchedule {
+    pub enabled: bool,
+    pub window_start: String,
+    pub window_end: String,
+    pub byte_budget_gb: u64,
+    pub after_job_check: bool,
+    pub repeat_alarm_days: u32,
+    #[serde(default)]
+    pub storages: std::collections::BTreeMap<String, StorageVerify>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StorageVerify {
+    pub enabled: bool,
+    #[serde(default)]
+    pub byte_budget_gb: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifyLastRun {
+    pub started_at: i64,
+    pub finished_at: i64,
+    pub checked: usize,
+    pub failed: usize,
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifyAlarm {
+    pub backup_id: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub storage: String,
+    pub backup_timestamp: i64,
+    pub reason: String,
+    pub raised_at: i64,
+}
+
+/// `GET /api/backups/verify-status`
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VerifyStatus {
+    pub enabled: bool,
+    pub in_window_now: bool,
+    pub window: String,
+    #[serde(default)]
+    pub last_run: Option<VerifyLastRun>,
+    pub backups: usize,
+    pub verified_ok: usize,
+    pub failed: usize,
+    pub never_verified: usize,
+    #[serde(default)]
+    pub oldest_verified_at: Option<i64>,
+    pub oldest_verified_age_seconds: i64,
+    #[serde(default)]
+    pub open_alarms: Vec<VerifyAlarm>,
+}
+
 /// keep-* retention options (Proxmox prune semantics).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Retention {
@@ -253,6 +312,18 @@ pub async fn verify_backup(id: &str) -> Result<VerifyResult, ApiError> {
     post_json(&format!("/backups/{}/verify", id), &serde_json::json!({})).await
 }
 
+pub async fn verify_status() -> Result<VerifyStatus, ApiError> {
+    fetch_json("/backups/verify-status").await
+}
+
+pub async fn verify_schedule() -> Result<VerifySchedule, ApiError> {
+    fetch_json("/backups/verify-schedule").await
+}
+
+pub async fn save_verify_schedule(s: &VerifySchedule) -> Result<VerifySchedule, ApiError> {
+    put_json("/backups/verify-schedule", s).await
+}
+
 pub async fn prune_backups(req: &PruneRequest) -> Result<Vec<PruneDecision>, ApiError> {
     post_json("/backups/prune", req).await
 }
@@ -300,6 +371,16 @@ pub fn format_bytes(bytes: u64) -> String {
 /// Date/time of a unix timestamp in the browser's zone (the shared formatter).
 pub fn format_time(ts: i64) -> String {
     crate::utils::format_local(ts)
+}
+
+/// "3 h", "2 d": how long ago, for the verify status line.
+pub fn format_age(secs: i64) -> String {
+    match secs {
+        s if s < 120 => format!("{s} s"),
+        s if s < 7200 => format!("{} min", s / 60),
+        s if s < 172_800 => format!("{} h", s / 3600),
+        s => format!("{} d", s / 86_400),
+    }
 }
 
 /// What the UI shows for a backup storage id: the pool name when the server

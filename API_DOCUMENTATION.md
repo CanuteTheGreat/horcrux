@@ -271,20 +271,32 @@ Content-Type: application/json
 Response 200: OK
 ```
 
-### External Backup Providers
+### Checking backups by themselves
+
+Horcrux verifies its backups every night (on by default, also after an update) and tells somebody when one cannot be restored.
+
 ```http
-GET /backups/providers
+GET /api/backups/verify-status
 Authorization: Bearer <token>
 
 Response 200:
-[
-  {
-    "name": "s3-backup",
-    "provider_type": "s3",
-    "enabled": true
-  }
-]
+{ "enabled": true, "in_window_now": false, "window": "02:00-05:00",
+  "last_run": {"started_at": 1798945200, "finished_at": 1798948800, "checked": 12, "failed": 0, "bytes": 90000000000},
+  "backups": 40, "verified_ok": 38, "failed": 1, "never_verified": 1,
+  "oldest_verified_at": 1798300000, "oldest_verified_age_seconds": 645000,
+  "open_alarms": [], "storages": [ ... ] }
+
+GET /api/backups/verify-schedule
+PUT /api/backups/verify-schedule     (only the fields sent change; a storage set to null is removed)
+{ "enabled": true, "window_start": "02:00", "window_end": "05:00", "byte_budget_gb": 200,
+  "after_job_check": true, "repeat_alarm_days": 0,
+  "storages": {"nas": {"enabled": true, "byte_budget_gb": 500}} }
 ```
+
+The same on the command line: `horcrux backup verify-schedule` and `horcrux backup verify-status`. Prometheus: `horcrux_backup_oldest_verified_age_seconds`,
+`horcrux_backup_verify_failed`, `horcrux_backup_never_verified`, `horcrux_backup_verify_last_run_timestamp_seconds`.
+
+Offsite or cloud backups (S3 and others) do not exist yet: there is no provider API. See `docs/BACKUP-VERIFY.md`.
 
 ---
 

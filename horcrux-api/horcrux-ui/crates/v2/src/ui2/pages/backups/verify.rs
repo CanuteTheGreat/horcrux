@@ -8,6 +8,7 @@ use super::super::super::{clock, fmt};
 use super::common::*;
 use super::overview::verify_chip;
 use crate::api::backup as bk;
+use crate::api::backup::{save_verify_schedule, verify_schedule, verify_status};
 use leptos::*;
 use std::rc::Rc;
 
@@ -22,6 +23,35 @@ pub fn Verify() -> impl IntoView {
     let stop = create_rw_signal(false);
     let summary = create_rw_signal(None::<(String, bool)>);
     let sort = create_rw_signal(("checked", true));
+    let vstatus = create_rw_signal(None::<bk::VerifyStatus>);
+    let sched = create_rw_signal(None::<bk::VerifySchedule>);
+    let sched_msg = create_rw_signal(None::<(String, bool)>);
+    let reload_sched = move || {
+        spawn_local(async move {
+            if let Ok(s) = verify_status().await {
+                vstatus.set(Some(s));
+            }
+            match verify_schedule().await {
+                Ok(s) => sched.set(Some(s)),
+                Err(e) => load_err.set(Some(e.message)),
+            }
+        });
+    };
+    create_effect(move |_| reload_sched());
+    let save_sched = move |_| {
+        if let Some(s) = sched.get_untracked() {
+            spawn_local(async move {
+                match save_verify_schedule(&s).await {
+                    Ok(s) => {
+                        sched.set(Some(s));
+                        sched_msg.set(Some(("Saved.".into(), true)));
+                    }
+                    Err(e) => sched_msg.set(Some((format!("Not saved: {}", e.message), false))),
+                }
+                reload_sched();
+            });
+        }
+    };
 
     let reload = move || {
         spawn_local(async move {
@@ -146,6 +176,46 @@ pub fn Verify() -> impl IntoView {
                     <div class="muted">"Large archives take a while. You can leave this page; the check goes on only while it is open."</div></Banner>
             })}
             {move || summary.get().map(|(s, good)| view! { <Banner kind=if good { "ok" } else { "crit" }><b data-testid="verify-done">{s}</b></Banner> })}
+            {move || vstatus.get().map(|v| view! {
+                {v.open_alarms.clone().into_iter().map(|a| {
+                    let (t1, t2, reason) = (a.target_id.clone(), a.target_id, a.reason);
+                    view! { <Banner kind="crit"><b data-testid="verify-alarm">{format!("Backup of {t1} cannot be restored: {reason}.")}</b>{format!(" Make a new backup of {t2} now.")}</Banner> }
+                }).collect_view()}
+                <p class="muted" data-testid="verify-status-line">{format!(
+                    "Nightly check: {} · window {} · {} backups: {} intact, {} failed, {} never checked · oldest check {} ago · last run {}",
+                    if v.enabled { "on" } else { "off" }, v.window, v.backups, v.verified_ok, v.failed, v.never_verified,
+                    bk::format_age(v.oldest_verified_age_seconds),
+                    v.last_run.as_ref().map(|r| format!("{}: {} checked, {} failed", clock::date_time(r.finished_at), r.checked, r.failed)).unwrap_or_else(|| "never".into()),
+                )}</p>
+            })}
+            {move || sched.get().map(|s| view! {
+                <div class="card" data-testid="verify-schedule" style="max-width:70ch;margin-bottom:12px">
+                    <h3>"Nightly check"</h3>
+                    <p class="muted">"Checks the backups by itself, oldest check first, at low disk priority. The window only decides when a new check may start; one that has started runs to its end. Also on the command line: horcrux backup verify-schedule."</p>
+                    <label><input type="checkbox" data-testid="vs-enabled" prop:checked=s.enabled
+                        on:change=move |ev| { let v = event_target_checked(&ev); sched.update(|s| if let Some(s) = s { s.enabled = v }) }/>" Check the backups every night"</label><br/>
+                    <label>"Window (local time) "
+                        <input type="text" size="5" data-testid="vs-start" prop:value=s.window_start.clone()
+                            on:input=move |ev| { let v = event_target_value(&ev); sched.update(|s| if let Some(s) = s { s.window_start = v }) }/>
+                        " to "
+                        <input type="text" size="5" data-testid="vs-end" prop:value=s.window_end.clone()
+                            on:input=move |ev| { let v = event_target_value(&ev); sched.update(|s| if let Some(s) = s { s.window_end = v }) }/></label><br/>
+                    <label>"GB per night and storage "
+                        <input type="number" min="1" data-testid="vs-budget" prop:value=s.byte_budget_gb
+                            on:input=move |ev| { let v = event_target_value(&ev).parse().unwrap_or(200); sched.update(|s| if let Some(s) = s { s.byte_budget_gb = v }) }/></label><br/>
+                    <label><input type="checkbox" data-testid="vs-after" prop:checked=s.after_job_check
+                        on:change=move |ev| { let v = event_target_checked(&ev); sched.update(|s| if let Some(s) = s { s.after_job_check = v }) }/>" Quick check after every backup job (a failure turns the job red)"</label><br/>
+                    <label>"Repeat the alarm every "
+                        <input type="number" min="0" data-testid="vs-repeat" prop:value=s.repeat_alarm_days
+                            on:input=move |ev| { let v = event_target_value(&ev).parse().unwrap_or(0); sched.update(|s| if let Some(s) = s { s.repeat_alarm_days = v }) }/>
+                        " days (0 = tell once)"</label><br/>
+                    <p class="muted">{if s.storages.is_empty() { "Per storage: none set.".to_string() } else {
+                        format!("Per storage: {}", s.storages.iter().map(|(k, v)| format!("{k}: {}{}", if v.enabled { "on" } else { "off" }, v.byte_budget_gb.map(|g| format!(", {g} GB")).unwrap_or_default())).collect::<Vec<_>>().join("; "))
+                    }}</p>
+                    <Btn kind="pri" testid="vs-save" on_click=Callback::new(save_sched)>"Save"</Btn>
+                    {move || sched_msg.get().map(|(m, good)| view! { <span class=if good { "muted" } else { "bad" } data-testid="vs-msg">" "{m}</span> })}
+                </div>
+            })}
             <p class="muted" style="max-width:70ch">"A check recomputes the archive checksum, unpacks it, compares every file with the checksums recorded when it was taken and, for VM disks, runs qemu-img check. It does not touch the guest."</p>
             <DataTable rows=rows cols=cols key=|b: &bk::Backup| b.id.clone() sort=sort actions=actions testid="verify-table" label="Backup checks"
                 empty=cf(move || view! {

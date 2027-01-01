@@ -122,6 +122,44 @@ pub enum BackupCommands {
     RunJob { id: String },
     /// Delete a backup job (its backups are kept)
     DeleteJob { id: String },
+    /// Show or change the nightly check of the backups (on by default): window, byte budget, per storage
+    VerifySchedule {
+        /// Switch the nightly check on
+        #[arg(long, conflicts_with = "disable")]
+        enable: bool,
+        /// Switch the nightly check off
+        #[arg(long)]
+        disable: bool,
+        /// Window in local time, HH:MM-HH:MM (default 02:00-05:00); it only decides when a new check starts
+        #[arg(long)]
+        window: Option<String>,
+        /// GB checked per night and storage (default 200)
+        #[arg(long)]
+        budget_gb: Option<u64>,
+        /// Cheap check after every backup job (on by default); a failure makes the job fail
+        #[arg(long, value_parser = clap::value_parser!(bool))]
+        after_job_check: Option<bool>,
+        /// Repeat the alarm of a bad backup every N days (0 = once, the default)
+        #[arg(long)]
+        repeat_alarm_days: Option<u32>,
+        /// The storage the next options are for ("local", a pool id or a directory)
+        #[arg(long)]
+        storage: Option<String>,
+        /// Check the backups of --storage (default)
+        #[arg(long, requires = "storage", conflicts_with = "storage_disable")]
+        storage_enable: bool,
+        /// Do not check the backups of --storage
+        #[arg(long, requires = "storage")]
+        storage_disable: bool,
+        /// GB per night for --storage
+        #[arg(long, requires = "storage")]
+        storage_budget_gb: Option<u64>,
+        /// Forget the settings of --storage (it follows the global ones again)
+        #[arg(long, requires = "storage", conflicts_with_all = ["storage_enable", "storage_disable", "storage_budget_gb"])]
+        storage_reset: bool,
+    },
+    /// Show whether the backups are checked: last run, oldest check, failed backups, open alarms
+    VerifyStatus,
 }
 
 // This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
@@ -334,6 +372,76 @@ pub async fn handle_backup_command(
                     v["error"].as_str().unwrap_or("unknown error")
                 );
             }
+        }
+        BackupCommands::VerifySchedule {
+            enable,
+            disable,
+            window,
+            budget_gb,
+            after_job_check,
+            repeat_alarm_days,
+            storage,
+            storage_enable,
+            storage_disable,
+            storage_budget_gb,
+            storage_reset,
+        } => {
+            let mut body = serde_json::Map::new();
+            if enable || disable {
+                body.insert("enabled".into(), json!(enable));
+            }
+            if let Some(w) = window {
+                let (a, b) = w
+                    .split_once('-')
+                    .ok_or_else(|| anyhow::anyhow!("--window must look like 02:00-05:00"))?;
+                body.insert("window_start".into(), json!(a.trim()));
+                body.insert("window_end".into(), json!(b.trim()));
+            }
+            if let Some(g) = budget_gb {
+                body.insert("byte_budget_gb".into(), json!(g));
+            }
+            if let Some(v) = after_job_check {
+                body.insert("after_job_check".into(), json!(v));
+            }
+            if let Some(d) = repeat_alarm_days {
+                body.insert("repeat_alarm_days".into(), json!(d));
+            }
+            if let Some(st) = storage {
+                let entry = if storage_reset {
+                    Value::Null
+                } else {
+                    // keep what is set for this storage, change what was given
+                    let cur: Value = api.get("/api/backups/verify-schedule").await?;
+                    let mut e = cur["storages"][&st].clone();
+                    if !e.is_object() {
+                        e = json!({"enabled": true});
+                    }
+                    if storage_enable || storage_disable {
+                        e["enabled"] = json!(storage_enable);
+                    }
+                    if let Some(g) = storage_budget_gb {
+                        e["byte_budget_gb"] = json!(g);
+                    }
+                    e
+                };
+                let mut m = serde_json::Map::new();
+                m.insert(st, entry);
+                body.insert("storages".into(), Value::Object(m));
+            }
+            let s: Value = if body.is_empty() {
+                api.get("/api/backups/verify-schedule").await?
+            } else {
+                let r: Value = api
+                    .put("/api/backups/verify-schedule", &Value::Object(body))
+                    .await?;
+                output::print_success("Backup verify schedule saved");
+                r
+            };
+            output::print_single(&s, format)?;
+        }
+        BackupCommands::VerifyStatus => {
+            let s: Value = api.get("/api/backups/verify-status").await?;
+            output::print_single(&s, format)?;
         }
         BackupCommands::Delete { id } => {
             api.delete(&format!("/api/backups/{}", id)).await?;

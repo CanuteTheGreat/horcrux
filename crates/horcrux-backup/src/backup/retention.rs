@@ -131,6 +131,23 @@ pub fn mark(backups: &[&Backup], policy: &RetentionPolicy) -> Vec<PruneDecision>
         }
     }
 
+    // The newest GOOD backup is never removed, whatever the counts say. Good = verified ok; when no
+    // backup was verified ok, the newest one that did not fail. A failed or never-verified backup does not
+    // count as good while a verified one exists.
+    let good = sorted
+        .iter()
+        .position(|b| b.verify_state.as_deref() == Some("ok"))
+        .or_else(|| {
+            sorted
+                .iter()
+                .position(|b| b.verify_state.as_deref() != Some("failed"))
+        });
+    if let Some(i) = good {
+        if marks[i].is_none() || marks[i] == Some(PruneMark::Remove) {
+            marks[i] = Some(PruneMark::Keep);
+        }
+    }
+
     sorted
         .iter()
         .zip(marks)
@@ -354,5 +371,49 @@ mod tests {
                 .format("%Y/%m/%d/%H")
                 .to_string()
         );
+    }
+
+    fn with_state(mut b: Backup, state: Option<&str>) -> Backup {
+        b.verify_state = state.map(str::to_string);
+        b
+    }
+
+    #[test]
+    fn the_newest_good_backup_is_never_removed_whatever_the_counts_say() {
+        let p = RetentionPolicy {
+            keep_last: Some(1),
+            ..Default::default()
+        };
+        // newest failed, then two verified ok: the count keeps the failed one, the newest good one stays too
+        let v = [
+            with_state(backup("f", 300, false), Some("failed")),
+            with_state(backup("a", 200, false), Some("ok")),
+            with_state(backup("b", 100, false), Some("ok")),
+        ];
+        let refs: Vec<&Backup> = v.iter().collect();
+        assert_eq!(removed(&mark(&refs, &p)), vec!["b"]);
+        // newest never verified while an older one is verified ok: the verified one is the last good one
+        let v = [
+            backup("n", 300, false),
+            with_state(backup("a", 200, false), Some("ok")),
+            with_state(backup("b", 100, false), Some("ok")),
+        ];
+        let refs: Vec<&Backup> = v.iter().collect();
+        assert_eq!(removed(&mark(&refs, &p)), vec!["b"]);
+        // nothing verified: the newest that did not fail counts (as before)
+        let v = [
+            with_state(backup("f", 300, false), Some("failed")),
+            backup("n", 200, false),
+            backup("o", 100, false),
+        ];
+        let refs: Vec<&Backup> = v.iter().collect();
+        assert_eq!(removed(&mark(&refs, &p)), vec!["o"]);
+        // every one failed: nothing is good, the count decides
+        let v = [
+            with_state(backup("f1", 300, false), Some("failed")),
+            with_state(backup("f2", 200, false), Some("failed")),
+        ];
+        let refs: Vec<&Backup> = v.iter().collect();
+        assert_eq!(removed(&mark(&refs, &p)), vec!["f2"]);
     }
 }

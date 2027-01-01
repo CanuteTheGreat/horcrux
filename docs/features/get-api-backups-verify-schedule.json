@@ -1,0 +1,99 @@
+{
+  "commands": {
+    "horcrux backup verify-schedule": {
+      "args": {
+        "after-job-check": {
+          "defaults": [],
+          "required": false,
+          "text": "Cheap check after every backup job (on by default); a failure makes the job fail",
+          "values": [
+            "true",
+            "false"
+          ]
+        },
+        "budget-gb": {
+          "defaults": [],
+          "required": false,
+          "text": "GB checked per night and storage (default 200)",
+          "values": []
+        },
+        "disable": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Switch the nightly check off",
+          "values": []
+        },
+        "enable": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Switch the nightly check on",
+          "values": []
+        },
+        "repeat-alarm-days": {
+          "defaults": [],
+          "required": false,
+          "text": "Repeat the alarm of a bad backup every N days (0 = once, the default)",
+          "values": []
+        },
+        "storage": {
+          "defaults": [],
+          "required": false,
+          "text": "The storage the next options are for (\"local\", a pool id or a directory)",
+          "values": []
+        },
+        "storage-budget-gb": {
+          "defaults": [],
+          "required": false,
+          "text": "GB per night for --storage",
+          "values": []
+        },
+        "storage-disable": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Do not check the backups of --storage",
+          "values": []
+        },
+        "storage-enable": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Check the backups of --storage (default)",
+          "values": []
+        },
+        "storage-reset": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Forget the settings of --storage (it follows the global ones again)",
+          "values": []
+        },
+        "window": {
+          "defaults": [],
+          "required": false,
+          "text": "Window in local time, HH:MM-HH:MM (default 02:00-05:00); it only decides when a new check starts",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show or change the nightly check of the backups (on by default): window, byte budget, per storage"
+    }
+  },
+  "feature": "GET /api/backups/verify-schedule",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/backups/verify-schedule",
+  "web": {
+    "pages/backup/validation.rs#verify_schedule": [],
+    "ui2/pages/backups/verify.rs#verify_schedule": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

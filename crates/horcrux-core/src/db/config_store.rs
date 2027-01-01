@@ -49,6 +49,12 @@ pub mod kinds {
     pub const NODE_IDENTITY: &str = "node_identity";
     pub const BACKUP_JOB: &str = "backup_job";
     pub const BACKUP: &str = "backup";
+    /// Scheduled backup verification: the settings (one row, key `global`).
+    pub const BACKUP_VERIFY_SETTINGS: &str = "backup_verify_settings";
+    /// Scheduled backup verification: last run, tonight's byte budget (one row, key `global`).
+    pub const BACKUP_VERIFY_STATE: &str = "backup_verify_state";
+    /// One alarm per bad backup (keyed by the backup id), open or closed.
+    pub const BACKUP_VERIFY_ALARM: &str = "backup_verify_alarm";
     /// SDN CNI network definitions (their conflists are rewritten from these).
     pub const CNI_NETWORK: &str = "cni_network";
     /// Containers attached to CNI networks, keyed `container_id/network`.

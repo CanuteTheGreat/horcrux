@@ -599,22 +599,27 @@ corosync-cfgtool -s
 
 See [API_DOCUMENTATION.md](API_DOCUMENTATION.md) for detailed API reference.
 
-### External Backup Providers
+### Offsite and cloud backups
+
+Not available yet. Backups go to a directory, NFS, CIFS, CephFS, BtrFS, GlusterFS or mounted ZFS storage. There is no S3 or other cloud target
+and no `backup provider` command; copy the backup directory yourself (rsync, rclone) if you need a copy elsewhere.
+
+### Backups are checked by themselves
+
+Every night between 02:00 and 05:00 (local time) Horcrux verifies the backups whose last check is oldest, at idle disk priority, never beside a
+running backup or restore of the same storage. When a backup cannot be restored you get one alert ("make a new backup of X now: ...") and a closing
+message when a newer backup of the guest is good. After a backup job a quick check runs; a backup that fails it turns the job red.
+Retention never deletes the newest good backup of a guest.
 
 ```bash
-# S3 provider
-horcrux-cli backup provider add s3 \
-  --endpoint https://s3.amazonaws.com \
-  --bucket backups \
-  --access-key <key> \
-  --secret-key <secret>
-
-# Custom HTTP provider
-horcrux-cli backup provider add custom \
-  --type http \
-  --endpoint https://backup.example.com \
-  --auth-token <token>
+horcrux backup verify-status                       # last run, oldest check, failed backups
+horcrux backup verify-schedule                     # show the settings
+horcrux backup verify-schedule --window 01:00-06:00 --budget-gb 500
+horcrux backup verify-schedule --storage nas --storage-disable
+horcrux backup verify-schedule --disable           # switch it off
 ```
+
+The same settings are on the web page Backups > Verify.
 
 ---
 
@@ -647,7 +652,7 @@ horcrux-cli backup provider add custom \
 horcrux-cli
 ├── vm (create, start, stop, delete, migrate)
 ├── storage (create, list, volumes, snapshots)
-├── backup (create, restore, jobs, providers)
+├── backup (create, restore, jobs, verify-schedule, verify-status)
 ├── cluster (status, nodes, join, quorum)
 ├── sdn (zones, vnets, subnets, ip)
 ├── firewall (rules, groups, apply)

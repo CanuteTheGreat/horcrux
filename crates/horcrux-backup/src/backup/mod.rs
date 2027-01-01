@@ -23,6 +23,7 @@ pub mod providers;
 pub mod retention;
 pub mod scheduler;
 mod store;
+pub mod verify_sched;
 
 use crate::container::ContainerManager;
 use crate::vm::VmManager;
@@ -36,6 +37,10 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use store::Store;
+pub use verify_sched::{
+    PassOutcome, StorageVerify, VerifyAlarm, VerifyEvent, VerifyEventKind, VerifyHook,
+    VerifySettings, VerifySettingsUpdate, VerifyStatus,
+};
 
 /// Backup mode
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -410,6 +415,11 @@ fn valid_guest_id(id: &str) -> bool {
         && !id.starts_with('.')
 }
 
+/// First 8 characters of an id, for messages.
+pub(crate) fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
@@ -422,6 +432,11 @@ pub struct BackupManager {
     work_dir: PathBuf,
     busy: Mutex<HashSet<String>>,
     running_jobs: Mutex<HashSet<String>>,
+    /// Backups and restores running per storage label (the scheduled verify never starts beside one).
+    active: Mutex<std::collections::HashMap<String, usize>>,
+    /// Where the alarm text of a bad backup goes (the alert path of horcrux-api).
+    verify_hook: OnceLock<VerifyHook>,
+    verify_pass_lock: tokio::sync::Mutex<()>,
     /// Serializes read-modify-write of job records (the scheduler, job
     /// runs and API edits all update them).
     job_lock: tokio::sync::Mutex<()>,
@@ -448,6 +463,9 @@ impl BackupManager {
             work_dir: restore_dir,
             busy: Mutex::new(HashSet::new()),
             running_jobs: Mutex::new(HashSet::new()),
+            active: Mutex::new(std::collections::HashMap::new()),
+            verify_hook: OnceLock::new(),
+            verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
         }
     }
@@ -469,6 +487,9 @@ impl BackupManager {
             work_dir: restore_dir,
             busy: Mutex::new(HashSet::new()),
             running_jobs: Mutex::new(HashSet::new()),
+            active: Mutex::new(std::collections::HashMap::new()),
+            verify_hook: OnceLock::new(),
+            verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
         })
     }
@@ -752,6 +773,7 @@ impl BackupManager {
         let (storage_label, storage_dir) = self.resolve_storage(&config.storage).await?;
         let io_gate = io_slot(job_id.is_some()).await?;
         let _busy = claim(&self.busy, &target_id, &target_id)?;
+        let _active = self.enter_storage(&storage_label);
 
         tokio::fs::create_dir_all(&storage_dir).await.map_err(|e| {
             Error::System(format!(
@@ -1250,30 +1272,45 @@ impl BackupManager {
     /// checksums and every disk must pass `qemu-img check`. The result is
     /// recorded on the backup.
     pub async fn verify_backup(&self, backup_id: &str) -> Result<VerifyResult> {
-        let mut b = self.get_backup(backup_id).await?;
-        let outcome = self.verify_archive(&b).await;
+        let b = self.get_backup(backup_id).await?;
+        let outcome = self.verify_archive_sized(&b).await;
+        Ok(self.record_verify(b, outcome).await?.0)
+    }
+
+    /// Store the outcome of a verify on the backup, tell the alarm about it. Returns the result and the raw
+    /// payload bytes the verify read.
+    async fn record_verify(
+        &self,
+        mut b: Backup,
+        outcome: Result<(usize, u64)>,
+    ) -> Result<(VerifyResult, u64)> {
         let checked_at = now();
-        let (ok, files_checked, error) = match outcome {
-            Ok(n) => (true, n, None),
-            Err(e) => (false, 0, Some(e.to_string())),
+        let (ok, files_checked, bytes, error) = match outcome {
+            Ok((n, bytes)) => (true, n, bytes, None),
+            Err(e) => (false, 0, 0, Some(e.to_string())),
         };
         b.verify_state = Some(if ok { "ok" } else { "failed" }.to_string());
         b.verified_at = Some(checked_at);
         b.verify_error = error.clone();
         self.store.put_backup(&b).await?;
-        Ok(VerifyResult {
-            backup_id: b.id,
-            ok,
-            checked_at,
-            files_checked,
-            error,
-        })
+        self.after_verify(&b, ok, error.as_deref()).await;
+        Ok((
+            VerifyResult {
+                backup_id: b.id,
+                ok,
+                checked_at,
+                files_checked,
+                error,
+            },
+            bytes,
+        ))
     }
 
-    async fn verify_archive(&self, b: &Backup) -> Result<usize> {
+    /// Files checked and the raw payload bytes of the archive.
+    async fn verify_archive_sized(&self, b: &Backup) -> Result<(usize, u64)> {
         let dir = self.unpack_checked(b, None).await?;
         let m = archive::read_manifest(&dir.0)?;
-        Ok(m.files.len())
+        Ok((m.files.len(), m.files.iter().map(|f| f.size).sum()))
     }
 
     /// Check the archive checksum, unpack it into a fresh directory (under
@@ -1348,6 +1385,7 @@ impl BackupManager {
         }
         let _io_slot = io_slot(false).await?;
         let _busy = claim(&self.busy, &target, &target)?;
+        let _active = self.enter_storage(&b.storage);
         tracing::info!("Restoring backup {} to {}", b.id, target);
 
         match b.target_type {
@@ -1991,6 +2029,9 @@ impl BackupManager {
             match self.create_backup_inner(cfg, Some(job.id.clone())).await {
                 Ok(b) => {
                     r.backup_id = Some(b.id.clone());
+                    if let Some(bad) = self.check_after_job(&b).await {
+                        r.error = Some(bad);
+                    }
                     if !job.retention.keeps_all() {
                         match self
                             .prune(&PruneRequest {

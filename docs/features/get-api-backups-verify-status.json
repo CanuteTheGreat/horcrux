@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux backup verify-status": {
+      "args": {},
+      "leaf": true,
+      "text": "Show whether the backups are checked: last run, oldest check, failed backups, open alarms"
+    }
+  },
+  "feature": "GET /api/backups/verify-status",
+  "privilege": "Privilege { privilege: DatastoreAudit, path: \"/storage\" }",
+  "route": "GET /api/backups/verify-status",
+  "web": {
+    "pages/backup/validation.rs#verify_status": [],
+    "ui2/pages/backups/verify.rs#verify_status": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

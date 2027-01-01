@@ -128,7 +128,8 @@
 - [x] Snapshot management
 - [x] **Snapshot tree structure** ✨ NEW
 - [x] Backup scheduling
-- [x] External backup providers (S3, PBS)
+- [ ] External backup providers (S3, PBS): not wired in; `providers.rs` is unused code, see docs/BACKUP-VERIFY.md
+- [x] Backups verify themselves every night and raise an alarm (verify-schedule, verify-status)
 - [x] Compression (zstd, gzip, lzo)
 - [x] Retention policies
 - [x] Replication

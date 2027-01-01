@@ -532,7 +532,7 @@ cargo test test_vm_lifecycle
 
 1. **Mobile UI** - Touch-optimized interface (Rust + Yew)
 2. **OpenTelemetry** - Modern observability integration (OTLP/HTTP)
-3. **External Backup Providers** - Plugin API for backup solutions
+3. **External Backup Providers** - NOT available: the module exists but no route, command or page uses it (offsite/cloud backups are missing)
 4. **Documentation** - API docs, deployment guide, user manual
 5. **SPICE protocol** - Enhanced console access
 6. **Performance optimization** - Benchmarking, profiling

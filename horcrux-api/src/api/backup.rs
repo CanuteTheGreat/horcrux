@@ -48,12 +48,22 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         on_job_finished: Some(hook),
     });
     if attached.is_ok() {
+        // The alarm of a bad backup goes through the alert path that job failures use.
+        let alarm_state = state.clone();
+        state
+            .backup_manager
+            .set_verify_hook(Arc::new(move |e: crate::backup::VerifyEvent| {
+                let st = alarm_state.clone();
+                Box::pin(async move { verify_event(st, e).await })
+            }));
         let tick = state.config.backup.scheduler_tick_secs.max(1);
         // Clean up after a backup interrupted by an API crash/kill before
         // the scheduler can start new ones.
         let bm = state.backup_manager.clone();
         tokio::spawn(async move {
             bm.sweep_interrupted().await;
+            bm.clone()
+                .start_verify_scheduler(std::time::Duration::from_secs(tick.max(30)));
             bm.start_scheduler(std::time::Duration::from_secs(tick));
         });
     }
@@ -63,6 +73,11 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         .route("/api/backups/tasks", get(list_backup_tasks))
         .route("/api/backups/tasks/:id", get(get_backup_task))
         .route("/api/backups/prune", post(prune_backups))
+        .route("/api/backups/verify-status", get(verify_status))
+        .route(
+            "/api/backups/verify-schedule",
+            get(get_verify_schedule).put(put_verify_schedule),
+        )
         .route(
             "/api/backups/:id",
             get(get_backup).put(update_backup).delete(delete_backup),
@@ -166,6 +181,53 @@ async fn job_finished(state: Arc<AppState>, job: BackupJob, report: JobRunReport
     };
     // Legacy alert channels and the Monitoring > Notifications channels.
     state.alert_manager.send_notifications(&alert).await;
+}
+
+/// A bad backup (or its closing message) as an alert: same path as a failed job, critical while firing.
+async fn verify_event(state: Arc<AppState>, e: crate::backup::VerifyEvent) {
+    let bad = e.kind == crate::backup::VerifyEventKind::Bad;
+    let alert = Alert {
+        id: uuid::Uuid::new_v4().to_string(),
+        rule_id: format!("backup-verify-{}", e.backup_id),
+        rule_name: "Backup cannot be restored".to_string(),
+        severity: if bad {
+            AlertSeverity::Critical
+        } else {
+            AlertSeverity::Info
+        },
+        status: if bad {
+            AlertStatus::Firing
+        } else {
+            AlertStatus::Resolved
+        },
+        message: e.message,
+        target: e.target_id,
+        metric_value: if bad { 1.0 } else { 0.0 },
+        threshold: 0.0,
+        fired_at: chrono::Utc::now().timestamp(),
+        resolved_at: (!bad).then(|| chrono::Utc::now().timestamp()),
+        acknowledged_at: None,
+        acknowledged_by: None,
+    };
+    state.alert_manager.send_notifications(&alert).await;
+}
+
+/// `GET /api/backups/verify-status`: last run, oldest verified_at, failed count, open alarms.
+async fn verify_status(State(state): St) -> Json<crate::backup::VerifyStatus> {
+    Json(state.backup_manager.verify_status().await)
+}
+
+/// `GET /api/backups/verify-schedule`
+async fn get_verify_schedule(State(state): St) -> Json<crate::backup::VerifySettings> {
+    Json(state.backup_manager.verify_settings().await)
+}
+
+/// `PUT /api/backups/verify-schedule`: only the fields that are sent change.
+async fn put_verify_schedule(
+    State(state): St,
+    Json(u): Json<crate::backup::VerifySettingsUpdate>,
+) -> Result<Json<crate::backup::VerifySettings>, ApiError> {
+    Ok(Json(state.backup_manager.update_verify_settings(u).await?))
 }
 
 #[derive(Deserialize)]

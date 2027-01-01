@@ -59,6 +59,37 @@ pub async fn refresh(state: &AppState) {
         }
     }
 
+    // Backups: are they checked, is one bad?
+    #[cfg(feature = "backup")]
+    {
+        let v = state.backup_manager.verify_status().await;
+        let none = std::collections::HashMap::new;
+        p.registry()
+            .set_gauge(
+                "horcrux_backup_oldest_verified_age_seconds",
+                none(),
+                v.oldest_verified_age_seconds as f64,
+            )
+            .await;
+        p.registry()
+            .set_gauge("horcrux_backup_verify_failed", none(), v.failed as f64)
+            .await;
+        p.registry()
+            .set_gauge(
+                "horcrux_backup_never_verified",
+                none(),
+                v.never_verified as f64,
+            )
+            .await;
+        p.registry()
+            .set_gauge(
+                "horcrux_backup_verify_last_run_timestamp_seconds",
+                none(),
+                v.last_run.map_or(0, |r| r.finished_at) as f64,
+            )
+            .await;
+    }
+
     // Storage pools.
     reg.reset("horcrux_storage_total_bytes").await;
     reg.reset("horcrux_storage_used_bytes").await;

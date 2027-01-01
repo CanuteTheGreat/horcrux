@@ -38,16 +38,7 @@ horcrux-cli backup create-schedule \
   --compression lz4 \
   --destination /backup/horcrux/critical
 
-# Off-site backup to S3 (monthly)
-echo "Creating monthly S3 backup schedule..."
-horcrux-cli backup create-schedule \
-  --name "monthly-offsite" \
-  --vms "vm-*" \
-  --type full \
-  --schedule "0 3 1 * *" \
-  --retention 12 \
-  --compression zstd \
-  --destination s3://my-bucket/horcrux-backups
+# Off-site (cloud) backups do not exist in Horcrux yet: copy the backup directory yourself.
 
 echo "Backup schedules created successfully!"
 echo ""

@@ -739,3 +739,196 @@ async fn docker_container_backup_delete_restore() {
         .args(["volume", "rm", "-f", &vol])
         .output();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Scheduled verify: real VM backups, a real damaged chunk, the alarm, retention
+// ---------------------------------------------------------------------------------------------
+
+fn dedup_job(id: &str, target: &str, keep_last: u32) -> BackupJob {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "schedule": "* * * * *",
+        "targets": [target],
+        "mode": "stop",
+        "compression": "dedup",
+        "retention": {"keep_last": keep_last},
+    }))
+    .unwrap()
+}
+
+/// The chunk file holding the first chunk of the guest's disk in a dedup backup.
+fn disk_chunk(index: &Path) -> PathBuf {
+    let idx: serde_json::Value = serde_json::from_slice(&std::fs::read(index).unwrap()).unwrap();
+    let f = idx["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .max_by_key(|f| f["size"].as_u64().unwrap())
+        .unwrap();
+    let h = f["chunks"][0].as_str().unwrap();
+    index
+        .parent()
+        .unwrap()
+        .join(".hxchunks")
+        .join(&h[0..2])
+        .join(&h[2..4])
+        .join(h)
+}
+
+fn three_am() -> chrono::DateTime<chrono::Local> {
+    use chrono::TimeZone;
+    chrono::Local.with_ymd_and_hms(2027, 1, 5, 3, 0, 0).unwrap()
+}
+
+#[tokio::test]
+async fn scheduled_verify_finds_a_damaged_chunk_tells_once_and_the_next_backup_closes_it() {
+    if !have("qemu-img") {
+        eprintln!("qemu-img not installed: skipped");
+        return;
+    }
+    let env = Env::new().await;
+    let mgr = env.manager().await;
+    let seen: Arc<std::sync::Mutex<Vec<(bool, String)>>> = Arc::default();
+    let s2 = seen.clone();
+    mgr.set_verify_hook(Arc::new(move |e| {
+        s2.lock().unwrap().push((
+            e.kind == horcrux_api::backup::VerifyEventKind::Bad,
+            e.message,
+        ));
+        Box::pin(async {})
+    }));
+    env.vm_with_data("vm-sv").await;
+    mgr.create_job(dedup_job("nightly", "vm-sv", 0))
+        .await
+        .unwrap();
+
+    let r = mgr.run_job("nightly").await.unwrap();
+    assert!(r.ok, "{:?}", r.results);
+    let a = mgr
+        .get_backup(r.results[0].backup_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    assert!(
+        a.verify_state.is_none(),
+        "nothing verifies a backup by itself at job time beyond the cheap check"
+    );
+
+    // a chunk of the disk is lost; the night's run (never verified = first in line) finds it
+    std::fs::remove_file(disk_chunk(&a.path)).unwrap();
+    let out = mgr.verify_pass(three_am()).await;
+    assert_eq!((out.checked, out.failed), (1, 1), "{out:?}");
+    assert_eq!(
+        mgr.get_backup(&a.id).await.unwrap().verify_state.as_deref(),
+        Some("failed")
+    );
+    assert_eq!(seen.lock().unwrap().len(), 1, "one alarm");
+    let text = seen.lock().unwrap()[0].1.clone();
+    assert!(text.contains("Make a new backup of vm-sv now"), "{text}");
+    mgr.verify_backup(&a.id).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 1, "not again");
+    assert_eq!(mgr.verify_status().await.open_alarms.len(), 1);
+
+    // the next backup (the writer rewrites the lost chunk) is good and closes the alarm
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = mgr.run_job("nightly").await.unwrap();
+    assert!(r.ok, "{:?}", r.results);
+    let log = seen.lock().unwrap().clone();
+    assert_eq!(log.len(), 2, "{log:?}");
+    assert!(!log[1].0 && log[1].1.contains("good again"), "{log:?}");
+    assert!(mgr.verify_status().await.open_alarms.is_empty());
+}
+
+#[tokio::test]
+async fn a_backup_job_whose_new_backup_fails_the_cheap_check_is_red() {
+    if !have("qemu-img") {
+        eprintln!("qemu-img not installed: skipped");
+        return;
+    }
+    let env = Env::new().await;
+    let mgr = env.manager().await;
+    env.vm_with_data("vm-red").await;
+    mgr.create_job(dedup_job("nightly", "vm-red", 0))
+        .await
+        .unwrap();
+    let r = mgr.run_job("nightly").await.unwrap();
+    assert!(r.ok, "{:?}", r.results);
+    let a = mgr
+        .get_backup(r.results[0].backup_id.as_ref().unwrap())
+        .await
+        .unwrap();
+    // a chunk that is there but empty (the torn file of a crash): the writer of this version may repair it
+    // (then the job is green and the chunk whole) or trust it (then the cheap check turns the job red)
+    let chunk = disk_chunk(&a.path);
+    std::fs::write(&chunk, b"").unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = mgr.run_job("nightly").await.unwrap();
+    let whole = std::fs::metadata(&chunk).unwrap().len() > 0;
+    assert_eq!(r.ok, whole, "{:?}", r.results);
+    if !r.ok {
+        let err = r.results[0].error.clone().unwrap();
+        assert!(err.contains("failed its check"), "{err}");
+        let j = mgr.get_job("nightly").await.unwrap();
+        assert_eq!(j.last_status.as_deref(), Some("failed"));
+    }
+    // and the cheap check can be switched off
+    std::fs::write(&chunk, b"").unwrap();
+    mgr.update_verify_settings(horcrux_api::backup::VerifySettingsUpdate {
+        after_job_check: Some(false),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert!(mgr.run_job("nightly").await.unwrap().ok || whole);
+}
+
+#[tokio::test]
+async fn retention_keeps_the_last_good_backup_whatever_the_counts_say() {
+    if !have("qemu-img") {
+        eprintln!("qemu-img not installed: skipped");
+        return;
+    }
+    let env = Env::new().await;
+    let mgr = env.manager().await;
+    env.vm_with_data("vm-keep").await;
+    mgr.create_job(dedup_job("nightly", "vm-keep", 1))
+        .await
+        .unwrap();
+    let mut ids = Vec::new();
+    // run 1, verified good
+    let r = mgr.run_job("nightly").await.unwrap();
+    ids.push(r.results[0].backup_id.clone().unwrap());
+    assert!(mgr.verify_backup(&ids[0]).await.unwrap().ok);
+    // run 2 (never verified): keep_last=1 would delete run 1, but run 1 is the last verified good one
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = mgr.run_job("nightly").await.unwrap();
+    ids.push(r.results[0].backup_id.clone().unwrap());
+    let have_ids: Vec<String> = mgr
+        .list_backups(Some("vm-keep".into()))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert!(
+        have_ids.contains(&ids[0]) && have_ids.contains(&ids[1]),
+        "{have_ids:?}"
+    );
+    // run 2 verified: now it is the newest good one and run 1 can go at the next run
+    assert!(mgr.verify_backup(&ids[1]).await.unwrap().ok);
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let r = mgr.run_job("nightly").await.unwrap();
+    ids.push(r.results[0].backup_id.clone().unwrap());
+    let have_ids: Vec<String> = mgr
+        .list_backups(Some("vm-keep".into()))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|b| b.id)
+        .collect();
+    assert!(!have_ids.contains(&ids[0]), "{have_ids:?}");
+    assert!(
+        have_ids.contains(&ids[1]) && have_ids.contains(&ids[2]),
+        "{have_ids:?}"
+    );
+}
