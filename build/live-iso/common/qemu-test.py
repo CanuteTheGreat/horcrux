@@ -2833,6 +2833,15 @@ class Runner:
             self.step("dnssec-validates-after-restart", True, "dnssec is off in the unbound configuration | " + flat[:160])
         else:
             self.step("dnssec-validates-after-restart", "DNSSEC-AD-OK" in o, flat)
+        # Run 74753: the image was older than the repair, so the gate above ran with /etc/unbound/var still 0770 and proved nothing about the tightened mode. Put the
+        # directory in the state the product package leaves (pkg_postinst: root:unbound 0750 when empty), restart unbound, ask again. An image that already has 0750
+        # (built after the image gate) passes through the same steps unchanged.
+        rc, o2 = self._b64run("sh", TIGHTEN_UNBOUND_VAR, 200)
+        self.step("unbound-var-is-root-unbound-0750", "VAR-0750" in o2, re.sub(r"\s+", " ", o2).strip()[-240:])
+        rc, o3 = self._b64run("python3", DNS_GATE, 400)
+        flat3 = re.sub(r"\s+", " ", o3).strip()[-420:]
+        self.step("dns-answers-with-var-0750-after-unbound-restart", "DNS-ANSWER-OK" in o3 and "VARDIR root:unbound:750" in o3, flat3)
+        self.step("dnssec-validates-with-var-0750-after-unbound-restart", ("DNSSEC-AD-OK" in o3 or "DNSSEC-OFF" in o3) and "VARDIR root:unbound:750" in o3, flat3)
 
     NETFAULT_BREAK = r"""
 set -e
@@ -3301,6 +3310,17 @@ echo UPDATER-DONE
         self.storage_gates()
 
 
+
+# What pkg_postinst of the product package does to /etc/unbound/var (same condition: empty directory), then a restart of unbound on either init and a wait for the process
+TIGHTEN_UNBOUND_VAR = r"""
+d=/etc/unbound/var
+if [ -d $d ] && [ -z "$(ls -A $d 2>/dev/null)" ]; then chown root:unbound $d && chmod 0750 $d; fi
+echo "VAR $(stat -c %U:%G:%a $d 2>&1)"
+[ "$(stat -c %a $d 2>/dev/null)" = 750 ] && echo VAR-0750
+if [ -d /run/systemd/system ]; then systemctl restart unbound; else rc-service unbound restart; fi
+i=0; while [ $i -lt 30 ] && ! pgrep -x unbound >/dev/null; do sleep 1; i=$((i+1)); done
+echo "UNBOUND-PID $(pgrep -x unbound | head -1)"
+"""
 
 # DNS and DNSSEC of the router's own resolver (unbound), asked like a client: a raw UDP query with the DO bit to every local address, AD flag in the answer.
 # UNBOUND_GATE_PORT (test only) moves the port. Run inside the guest with python3 (stdlib only).

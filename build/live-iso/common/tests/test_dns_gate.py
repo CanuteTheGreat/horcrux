@@ -94,6 +94,12 @@ class DnsGate(unittest.TestCase):
         out = run_gate(1, UNBOUND_GATE_RUNNING="0")
         self.assertIn("UNBOUND-NOT-RUNNING", out)
 
+    def test_the_tightened_directory_is_asked_again_after_an_unbound_restart(self):
+        src = open(os.path.join(COMMON, "qemu-test.py")).read()
+        self.assertIn("chown root:unbound $d && chmod 0750 $d", src)
+        self.assertIn('"VARDIR root:unbound:750" in o3', src)
+        self.assertLess(src.index("TIGHTEN_UNBOUND_VAR, 200"), src.index("dns-answers-with-var-0750-after-unbound-restart"))
+
     def test_the_gate_runs_after_the_last_restart_of_patronus_only(self):
         src = open(os.path.join(COMMON, "qemu-test.py")).read()
         i = src.index("                if n == a.restarts:\n                    if a.project == \"patronus\":\n                        self.dns_gate()")
