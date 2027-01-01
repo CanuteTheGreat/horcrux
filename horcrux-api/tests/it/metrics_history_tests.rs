@@ -67,12 +67,25 @@ async fn history_is_listed_stored_on_disk_and_kept_over_a_restart() {
         "store file in the data dir"
     );
     let a = srv.api().await;
-    let (_, v) = a.get("/monitoring/history").await;
-    let s = v["series"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|s| s["key"] == "node.cpu.usage")
-        .unwrap_or_else(|| panic!("series lost over the restart: {v}"));
-    assert!(s["first"].as_i64().unwrap() <= first, "{v}");
+    // The state, not the moment: the restarted server lists the series from its store; wait (up to 30 s) until the series is listed with
+    // a first point no later than the one before the restart, and show the whole index when it never is (run 74073, first try, loaded host).
+    let mut v = serde_json::Value::Null;
+    let mut ok = false;
+    for _ in 0..60 {
+        let (_, idx) = a.get("/monitoring/history").await;
+        v = idx;
+        ok = v["series"]
+            .as_array()
+            .and_then(|l| l.iter().find(|s| s["key"] == "node.cpu.usage"))
+            .and_then(|s| s["first"].as_i64())
+            .is_some_and(|f| f <= first);
+        if ok {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    assert!(
+        ok,
+        "series node.cpu.usage lost over the restart (first before: {first}): {v}"
+    );
 }
