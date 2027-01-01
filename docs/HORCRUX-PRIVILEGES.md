@@ -573,6 +573,49 @@ cannot be used to read something the API user cannot read. `kinit -k -t PATH` wi
 as the API user, so a root-only keytab is refused by the kernel; a helper running it as root would be the way to make it
 readable, which is why it must not go there.
 
+### Directory services in `horcrux-nas` (AD, Kerberos, LDAP client): 93 sites to 1
+
+`crates/horcrux-nas/src/nas/auth/{active_directory,kerberos,ldap,ldap_server}.rs` had 93 `Command::new` sites (`net`, `wbinfo`,
+`getent`, `klist`, `kinit`, `kdestroy`, `ktutil`, `kadmin`, `ldapsearch`, `systemctl`, `rc-service`, `sudo`, `which`, `host`, `ping`,
+`nc`, `ntpdate`, `chmod`, `id`, `useradd`, `usermod`, `groupadd`, `groupmod`). Now one is counted: the probe. What each became:
+
+| was | is now |
+|---|---|
+| questions: `wbinfo` (-u -g --user-groups --name-to-sid --sid-to-name -S -U --check-secret -p --all-domains --dsgetdcname), `getent passwd/group`, `net ads info`, `klist`, `ldapsearch` | `auth/probe.rs`: ONE function, a fixed list of eight programs (a test names each), an enum `Query` fixes every argument layout, no shell, no argument list from the caller. Values are refused when empty, longer than 256, control characters, or starting with `-`; SIDs, LDAP URIs (`ldap://`, `ldaps://`, `ldapi://` only), filters (start with `(`) and attribute names have their own rules. Counted once. |
+| `wbinfo -a user%password`, `ldapsearch -w PASSWORD`, `net ads join -U user%password`, `kinit` | the password was on a command line in three of these. Now: `ntlm_auth --helper-protocol=squid-2.5-basic` (line on standard input), `ldapsearch -y /dev/stdin`, the join is the helper's `directory_join` (password on `net`'s standard input), `kinit` reads standard input. Nothing secret in an argument or the environment; the answer is cut of the secret. |
+| `net ads join/leave` | the existing `directory_join` (now with optional `computer_ou` and `no_dns_updates`, both typed) and `directory_leave`. `kinit` before the join is gone: `net ads join` authenticates itself. `-S DC` is gone (the krb5 and smb configuration name the DC). `leave_domain` no longer takes credentials: `net ads leave` uses the machine account, as the handler already did. |
+| `net ads dns register/unregister`, `changetrustpw`, `keytab create/add`, `net cache flush` | new `directory_machine{kind}`: one fixed verb each, refused unless the policy lists a domain (`directory_domains`) and `net ads testjoin` says the host is joined (cache flush: listed only). `keytab_create` copies the machine keytab into the NAMED keytab. |
+| `ktutil` (create/add/remove keytab entries), `chmod 600` | new `keytab_install`, `keytab_remove`, `keytab_list`. A request names a keytab (`KeytabName`), never a path: `system` is `/etc/krb5.keytab` (read here, written only by `net ads keytab`, because the unit keeps `/etc` read-only and only `-/etc/krb5.keytab` is writable: it must exist when the unit starts), any other name is `/etc/horcrux/keytabs/NAME.keytab`, the only place `keytab_install` and `keytab_remove` write. The realm of the principal must be a listed `directory_domains` entry (empty list: no keytab change). The directory must be real (no link), not the API's, not writable by group or others, and is made 0700; a link or an API-owned file where the keytab goes is refused before the tool starts. `ktutil` writes a new file next to the keytab and a rename replaces the old one (0600, no window where it is open). Principal, key version (1 to 255) and encryption types (a closed list, no duplicates) are typed and cannot end a line of the `ktutil` script; the password is a line of that script on `ktutil`'s standard input and is cut from the answer. `keytab_install` replaces the principal's existing entries. |
+| `systemctl`/`rc-service` for winbind, nslcd, chronyd, ntpd | `service_control`. `nslcd`, `chronyd` and `ntpd` are new `ServiceUnit` names; list the ones you use in the policy `services`. |
+| `sudo -u USER test -r/-w/-x` | system calls: the owner, group and other bits of the file against the user's uid and group list (`getgrouplist`). Access control lists are not looked at (stated in the doc comment). |
+| `which`, `host`, `ping`, `nc`, `ntpdate -q` | a PATH search, the resolver, TCP connects to 88/389/445/464 (the DC counts as reachable when one answers; ICMP needs a raw socket), one SNTP query in Rust. |
+| `kinit`, `kinit -k -t`, `kinit -R`, `kdestroy`, `klist` | the probe: they work on the API account's OWN credential cache (see above). A keytab the API cannot read (the helper's are root-only) is not usable with `kinit -k -t` from here; `verify_keytab` now checks that the keytab holds the principal (`keytab_list`) and does not ask the KDC. |
+
+Decisions, with reasons:
+
+* **The embedded LDAP server management (`ldap_server.rs`, 16 sites) is dropped.** The product needs the client only: the routes
+  under `/api/nas/directory/ldap/*` are client calls, and the handlers for the `ldap-server` feature are stubs ("Would store LDAP
+  configuration"); nothing called the manager. Running `slapd` means root-owned configuration, a database and keys, which would need
+  an operation set of its own for a feature nobody reaches. The Cargo feature `ldap-server` stays (handlers test for it); it now
+  compiles no manager.
+* **`LdapClient::sync_users` / `sync_groups` are dropped** (`useradd`, `usermod`, `groupadd`, `groupmod` with user and group
+  numbers taken from the LDAP server: a server, or a man in the middle on an unencrypted link, could create uid 0). Users and groups
+  of the directory reach the system through NSS (`nslcd`, `winbind`), which `configure_nss` sets up; no caller used the functions.
+* **`KerberosManager::merge_keytab` and `kadmin_create_keytab` are dropped.** No caller; `kadmin ktadd` re-randomises the
+  principal's key at the KDC and breaks every other keytab of it; a merge is `keytab_install` of the principals wanted.
+* LDAP filters are built from a value escaped per RFC 4515 and an attribute name that is checked (the old code put user input
+  in a filter as it came).
+* The managers had no callers in the API (the handlers use the helper's `directory_join` and the probes of
+  `crates/horcrux-api-handlers/src/handlers/probes.rs`); this crate's copy of the same code now has the same rules.
+
+Not done here and still open: the managers write `/etc/krb5.conf`, `/etc/samba/smb.conf`, `/etc/nsswitch.conf`, `/etc/nslcd.conf`
+(which holds the bind password), `/etc/pam.d/horcrux-ad`, `/etc/chrony.conf`, `/etc/ntp.conf` and `/etc/pam_ldap.conf` with
+`tokio::fs::write`. Those are not spawns (the ratchet does not count them) but an API that is not root cannot write them; they wait
+for the typed configuration install of the NAS configuration task.
+
+Tests: `crates/horcrux-helper/tests/keytab_hostile.rs` (fake `ktutil` and `net`: every refusal leaves the fake's log empty), the
+join option cases in the same file, and `nas::auth::probe::tests` (fake tools for all eight programs).
+
 ### iSCSI targets with `tgtadm` (not migrated)
 
 `tgtadm` is used only by the `tgtd` backend of `horcrux-nas` (`crates/horcrux-nas/src/nas/services/iscsi.rs`, family

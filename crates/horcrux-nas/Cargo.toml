@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 horcrux-common = { path = "../../horcrux-common" }
+horcrux-helper = { path = "../horcrux-helper" }
 chrono = { workspace = true }
 hostname = { workspace = true }
 nix = { workspace = true }

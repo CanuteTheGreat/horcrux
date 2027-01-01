@@ -1428,7 +1428,7 @@ macro_rules! service_names {
 
 service_names!(ServiceUnit,
     Guests => "horcrux-guests", ZramSwap => "zram-swap", Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
-    Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd",
+    Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd", Nslcd => "nslcd", Chronyd => "chronyd", Ntpd => "ntpd",
     NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
     Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",
     Docker => "docker", Incus => "incus",
@@ -1669,9 +1669,38 @@ pub enum Op {
         domain: DirectoryDomain,
         admin_user: DirectoryUser,
         password: DirectoryPassword,
+        /// `createcomputer=OU`
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        computer_ou: Option<DirectoryOu>,
+        /// `--no-dns-updates`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        no_dns_updates: bool,
     },
     /// `net ads leave`, only while the host is joined (`net ads testjoin`).
     DirectoryLeave {},
+    /// One fixed `net` verb on the machine account of a joined host: DNS records, trust password, cache, keytab from the machine
+    /// account. Refused unless the policy lists a domain and `net ads testjoin` says the host is joined (cache flush: listed only).
+    DirectoryMachine {
+        verb: MachineVerb,
+    },
+    /// Put one principal's keys into a keytab the helper keeps (root-owned 0600 in a root-owned directory, written by a rename).
+    /// The password travels on the request and reaches `ktutil` on standard input; never an argument, a file or the answer.
+    KeytabInstall {
+        name: KeytabName,
+        principal: KrbPrincipal,
+        password: DirectoryPassword,
+        kvno: u8,
+        enctypes: Vec<KrbEnctype>,
+    },
+    /// Take every entry of `principal` out of the named keytab.
+    KeytabRemove {
+        name: KeytabName,
+        principal: KrbPrincipal,
+    },
+    /// The principals in the named keytab (the file is root-only: the API account cannot read it).
+    KeytabList {
+        name: KeytabName,
+    },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
     /// policy's QEMU binaries; `args` is the final command line, checked token by token.
@@ -2447,6 +2476,10 @@ impl Op {
             Op::UpdateEngine { .. } => "update_engine",
             Op::DirectoryJoin { .. } => "directory_join",
             Op::DirectoryLeave {} => "directory_leave",
+            Op::DirectoryMachine { .. } => "directory_machine",
+            Op::KeytabInstall { .. } => "keytab_install",
+            Op::KeytabRemove { .. } => "keytab_remove",
+            Op::KeytabList { .. } => "keytab_list",
             Op::VmLaunch { .. } => "vm_launch",
             Op::VmStop { .. } => "vm_stop",
             Op::VmRelease { .. } => "vm_release",
@@ -2660,7 +2693,12 @@ impl Op {
                 ..
             } => Some(format!("rbd:{}/{}", pool.as_str(), image.as_str())),
             Op::RbdUnmap { device } => Some(format!("rbd:{}", device.as_str())),
-            Op::DirectoryJoin { .. } | Op::DirectoryLeave {} => Some("directory".to_string()),
+            Op::DirectoryJoin { .. } | Op::DirectoryLeave {} | Op::DirectoryMachine { .. } => {
+                Some("directory".to_string())
+            }
+            Op::KeytabInstall { .. } | Op::KeytabRemove { .. } | Op::KeytabList { .. } => {
+                Some("keytab".to_string())
+            }
             Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
             | Op::OvsPortAdd { .. }
@@ -2734,6 +2772,10 @@ impl Op {
             | Op::UpdateEngine { .. }
             | Op::DirectoryJoin { .. }
             | Op::DirectoryLeave {}
+            | Op::DirectoryMachine { .. }
+            | Op::KeytabInstall { .. }
+            | Op::KeytabRemove { .. }
+            | Op::KeytabList { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }

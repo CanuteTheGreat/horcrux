@@ -3,10 +3,13 @@
 //!
 //! Manages Active Directory domain join and integration via Samba/Winbind.
 
+use super::helper;
+use super::probe::{self, probe, Database, Query};
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{MachineVerb, ServiceUnit, ServiceVerb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tokio::process::Command;
+use std::time::Duration;
 
 /// Active Directory Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -130,33 +133,8 @@ impl ActiveDirectoryManager {
         self.write_smb_conf().await?;
         self.write_krb5_conf().await?;
 
-        // Obtain Kerberos ticket
-        let principal = format!("{}@{}", admin_user, self.config.kerberos_realm);
-        self.kinit(&principal, admin_password).await?;
-
-        // Join domain using net ads join
-        let mut args = vec![
-            "ads".to_string(),
-            "join".to_string(),
-            "-U".to_string(),
-            format!("{}%{}", admin_user, admin_password),
-        ];
-
-        if let Some(ref dc) = self.config.domain_controller {
-            args.push("-S".to_string());
-            args.push(dc.clone());
-        }
-
-        let output = Command::new("net")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("net ads join failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Domain join failed: {}", stderr)));
-        }
+        // `net ads join` does its own Kerberos authentication: the helper runs it with the password on standard input
+        helper::join(&self.config.domain, admin_user, admin_password, None, false).await?;
 
         // Start winbind
         self.start_winbind().await?;
@@ -170,23 +148,10 @@ impl ActiveDirectoryManager {
         Ok(())
     }
 
-    /// Leave Active Directory domain
-    pub async fn leave_domain(&self, admin_user: &str, admin_password: &str) -> Result<()> {
-        let output = Command::new("net")
-            .args([
-                "ads",
-                "leave",
-                "-U",
-                &format!("{}%{}", admin_user, admin_password),
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("net ads leave failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Domain leave failed: {}", stderr)));
-        }
+    /// Leave Active Directory domain. The helper runs `net ads leave` with the machine account's own credentials (it is refused
+    /// unless the host is joined), so no administrator credentials are needed or taken.
+    pub async fn leave_domain(&self, _admin_user: &str, _admin_password: &str) -> Result<()> {
+        helper::leave().await?;
 
         // Stop winbind
         let _ = self.stop_winbind().await;
@@ -194,14 +159,12 @@ impl ActiveDirectoryManager {
         Ok(())
     }
 
-    /// Check domain join status
+    /// Check domain join status (`wbinfo --check-secret`: the machine account's secret is good, which is what a join leaves behind)
     pub async fn get_join_status(&self) -> Result<AdJoinStatus> {
-        let output = Command::new("net").args(["ads", "testjoin"]).output().await;
-
-        let joined = match output {
-            Ok(out) => out.status.success(),
-            Err(_) => false,
-        };
+        let joined = probe(Query::WbCheckSecret)
+            .await
+            .map(|o| o.ok)
+            .unwrap_or(false);
 
         let (domain, domain_controller, machine_account) = if joined {
             let info = self.get_domain_info().await.unwrap_or_default();
@@ -228,16 +191,11 @@ impl ActiveDirectoryManager {
 
     /// Get domain information
     async fn get_domain_info(&self) -> Result<HashMap<String, String>> {
-        let output = Command::new("net")
-            .args(["ads", "info"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("net ads info failed: {}", e)))?;
+        let output = probe(Query::NetAdsInfo).await?;
 
         let mut info = HashMap::new();
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
+        if output.ok {
+            for line in output.stdout.lines() {
                 if let Some((key, value)) = line.split_once(':') {
                     info.insert(key.trim().to_string(), value.trim().to_string());
                 }
@@ -249,20 +207,15 @@ impl ActiveDirectoryManager {
 
     /// List AD users via winbind
     pub async fn list_users(&self) -> Result<Vec<AdUser>> {
-        let output = Command::new("wbinfo")
-            .args(["-u"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbUsers).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let mut users = Vec::new();
 
-        for line in stdout.lines() {
+        for line in output.stdout.lines() {
             let username = line.trim();
             if !username.is_empty() {
                 if let Ok(user) = self.get_user_info(username).await {
@@ -276,18 +229,13 @@ impl ActiveDirectoryManager {
 
     /// Get user info via getent
     async fn get_user_info(&self, username: &str) -> Result<AdUser> {
-        let output = Command::new("getent")
-            .args(["passwd", username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("getent failed: {}", e)))?;
+        let output = probe(Query::Getent(Database::Passwd, username)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("User '{}' not found", username)));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parts: Vec<&str> = stdout.trim().split(':').collect();
+        let parts: Vec<&str> = output.stdout.trim().split(':').collect();
 
         if parts.len() < 7 {
             return Err(Error::Internal("Invalid passwd entry".to_string()));
@@ -310,20 +258,15 @@ impl ActiveDirectoryManager {
 
     /// List AD groups via winbind
     pub async fn list_groups(&self) -> Result<Vec<AdGroup>> {
-        let output = Command::new("wbinfo")
-            .args(["-g"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbGroups).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let mut groups = Vec::new();
 
-        for line in stdout.lines() {
+        for line in output.stdout.lines() {
             let name = line.trim();
             if !name.is_empty() {
                 if let Ok(group) = self.get_group_info(name).await {
@@ -337,18 +280,13 @@ impl ActiveDirectoryManager {
 
     /// Get group info via getent
     async fn get_group_info(&self, name: &str) -> Result<AdGroup> {
-        let output = Command::new("getent")
-            .args(["group", name])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("getent failed: {}", e)))?;
+        let output = probe(Query::Getent(Database::Group, name)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("Group '{}' not found", name)));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let parts: Vec<&str> = stdout.trim().split(':').collect();
+        let parts: Vec<&str> = output.stdout.trim().split(':').collect();
 
         if parts.len() < 4 {
             return Err(Error::Internal("Invalid group entry".to_string()));
@@ -370,49 +308,41 @@ impl ActiveDirectoryManager {
 
     /// Get groups for a user
     pub async fn get_user_groups(&self, username: &str) -> Result<Vec<String>> {
-        let output = Command::new("wbinfo")
-            .args(["--user-groups", username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbUserGroups(username)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
+        Ok(output
+            .stdout
             .lines()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect())
     }
 
-    /// Authenticate user against AD
+    /// Authenticate user against AD (`ntlm_auth` basic helper: the password is on its standard input, not in an argument)
     pub async fn authenticate(&self, username: &str, password: &str) -> Result<bool> {
-        let output = Command::new("wbinfo")
-            .args(["-a", &format!("{}%{}", username, password)])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::NtlmAuth {
+            user: username,
+            password,
+        })
+        .await?;
 
-        Ok(output.status.success())
+        Ok(output.ok && output.stdout.trim_start().starts_with("OK"))
     }
 
     /// Convert SID to Unix ID
     pub async fn sid_to_uid(&self, sid: &str) -> Result<u32> {
-        let output = Command::new("wbinfo")
-            .args(["-S", sid])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbSidToUid(sid)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound("SID not found".to_string()));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        stdout
+        output
+            .stdout
             .trim()
             .parse()
             .map_err(|_| Error::Internal("Invalid UID".to_string()))
@@ -420,17 +350,13 @@ impl ActiveDirectoryManager {
 
     /// Convert Unix ID to SID
     pub async fn uid_to_sid(&self, uid: u32) -> Result<String> {
-        let output = Command::new("wbinfo")
-            .args(["-U", &uid.to_string()])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbUidToSid(uid)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound("UID not found".to_string()));
         }
 
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+        Ok(output.stdout.trim().to_string())
     }
 
     /// Generate smb.conf for AD
@@ -551,38 +477,6 @@ impl ActiveDirectoryManager {
             .map_err(|e| Error::Internal(format!("Failed to write krb5.conf: {}", e)))
     }
 
-    /// Obtain Kerberos ticket
-    async fn kinit(&self, principal: &str, password: &str) -> Result<()> {
-        let mut child = Command::new("kinit")
-            .arg(principal)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(password.as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write password: {}", e)))?;
-            stdin.write_all(b"\n").await.ok();
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Authentication(format!("kinit failed: {}", stderr)));
-        }
-
-        Ok(())
-    }
-
     /// Configure NSS for winbind
     async fn configure_nss(&self) -> Result<()> {
         // Read current nsswitch.conf
@@ -626,76 +520,32 @@ impl ActiveDirectoryManager {
         Ok(())
     }
 
-    /// Start winbind service
+    /// Start winbind service (the helper picks systemd or OpenRC)
     async fn start_winbind(&self) -> Result<()> {
-        let output = Command::new("systemctl")
-            .args(["start", "winbind"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                return Ok(());
-            }
+        if helper::service(ServiceUnit::Winbind, ServiceVerb::Start).await? {
+            Ok(())
+        } else {
+            Err(Error::Internal("Failed to start winbind".to_string()))
         }
-
-        let output = Command::new("rc-service")
-            .args(["winbind", "start"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                return Ok(());
-            }
-        }
-
-        Err(Error::Internal("Failed to start winbind".to_string()))
     }
 
     /// Stop winbind service
     async fn stop_winbind(&self) -> Result<()> {
-        let _ = Command::new("systemctl")
-            .args(["stop", "winbind"])
-            .output()
-            .await;
-
-        let _ = Command::new("rc-service")
-            .args(["winbind", "stop"])
-            .output()
-            .await;
+        let _ = helper::service(ServiceUnit::Winbind, ServiceVerb::Stop).await;
 
         Ok(())
     }
 
     /// Check if winbind is running
     async fn is_winbind_running(&self) -> bool {
-        let output = Command::new("systemctl")
-            .args(["is-active", "winbind"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                return true;
-            }
-        }
-
-        let output = Command::new("rc-service")
-            .args(["winbind", "status"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            return out.status.success();
-        }
-
-        false
+        helper::service(ServiceUnit::Winbind, ServiceVerb::Status)
+            .await
+            .unwrap_or(false)
     }
 
     /// Refresh winbind cache
     pub async fn refresh_cache(&self) -> Result<()> {
-        let _ = Command::new("net").args(["cache", "flush"]).output().await;
+        let _ = helper::machine(MachineVerb::CacheFlush {}, "cache flush").await;
 
         Ok(())
     }
@@ -735,139 +585,52 @@ impl Default for ActiveDirectoryManager {
 impl ActiveDirectoryManager {
     /// Register DNS records for the machine account
     pub async fn register_dns(&self) -> Result<()> {
-        let output = Command::new("net")
-            .args(["ads", "dns", "register"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("DNS registration failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "DNS registration failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        helper::machine(MachineVerb::DnsRegister {}, "DNS registration failed").await
     }
 
     /// Unregister DNS records
     pub async fn unregister_dns(&self) -> Result<()> {
-        let output = Command::new("net")
-            .args(["ads", "dns", "unregister"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("DNS unregistration failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "DNS unregistration failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        helper::machine(MachineVerb::DnsUnregister {}, "DNS unregistration failed").await
     }
 
     /// Rotate machine account password
     pub async fn rotate_machine_password(&self) -> Result<()> {
-        let output = Command::new("net")
-            .args(["ads", "changetrustpw"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Password rotation failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Password rotation failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        helper::machine(MachineVerb::ChangeTrustPw {}, "Password rotation failed").await
     }
 
-    /// Get machine keytab from AD
+    /// Get machine keytab from AD: `keytab_path` is `/etc/krb5.keytab` or `/etc/horcrux/keytabs/NAME.keytab` (root-owned, 0600, made by
+    /// the helper); any other path is refused.
     pub async fn get_machine_keytab(&self, keytab_path: &str) -> Result<()> {
-        let output = Command::new("net")
-            .args(["ads", "keytab", "create", "-P"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Keytab creation failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Keytab creation failed: {}",
-                stderr
-            )));
-        }
-
-        // Copy to specified path if different from default
-        if keytab_path != "/etc/krb5.keytab" {
-            tokio::fs::copy("/etc/krb5.keytab", keytab_path)
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to copy keytab: {}", e)))?;
-        }
-
-        Ok(())
+        let name = helper::keytab_name(keytab_path)?;
+        helper::machine(MachineVerb::KeytabCreate { name }, "Keytab creation failed").await
     }
 
     /// Add service principal to keytab
     pub async fn add_keytab_principal(&self, principal: &str) -> Result<()> {
-        let output = Command::new("net")
-            .args(["ads", "keytab", "add", principal])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Add keytab principal failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Add keytab principal failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        let principal = helper::principal(principal)?;
+        helper::machine(
+            MachineVerb::KeytabAdd { principal },
+            "Add keytab principal failed",
+        )
+        .await
     }
 
-    /// List keytab principals
+    /// List keytab principals (the system keytab is root-only: the helper reads it)
     pub async fn list_keytab_principals(&self) -> Result<Vec<String>> {
-        let output = Command::new("net")
-            .args(["ads", "keytab", "list"])
-            .output()
+        Ok(helper::keytab_list("/etc/krb5.keytab")
             .await
-            .map_err(|e| Error::Internal(format!("List keytab failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(stdout
-            .lines()
-            .filter(|l| l.contains("@"))
-            .map(|l| l.trim().to_string())
-            .collect())
+            .unwrap_or_default())
     }
 
     /// Lookup user by SID
     pub async fn lookup_user_by_sid(&self, sid: &str) -> Result<AdUser> {
-        let output = Command::new("wbinfo")
-            .args(["--sid-to-name", sid])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbSidToName(sid)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("SID '{}' not found", sid)));
         }
 
-        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let name = output.stdout.trim().to_string();
         // Extract the actual username if format is DOMAIN\user
         let username = name.split('\\').next_back().unwrap_or(&name);
 
@@ -876,17 +639,13 @@ impl ActiveDirectoryManager {
 
     /// Lookup group by SID
     pub async fn lookup_group_by_sid(&self, sid: &str) -> Result<AdGroup> {
-        let output = Command::new("wbinfo")
-            .args(["--sid-to-name", sid])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbSidToName(sid)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("SID '{}' not found", sid)));
         }
 
-        let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let name = output.stdout.trim().to_string();
         let groupname = name.split('\\').next_back().unwrap_or(&name);
 
         self.get_group_info(groupname).await
@@ -894,56 +653,43 @@ impl ActiveDirectoryManager {
 
     /// Get user SID
     pub async fn get_user_sid(&self, username: &str) -> Result<String> {
-        let output = Command::new("wbinfo")
-            .args(["--name-to-sid", username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbNameToSid(username)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("User '{}' not found", username)));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
         // Output format: SID type
-        let sid = stdout.split_whitespace().next().unwrap_or("").to_string();
+        let sid = output
+            .stdout
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
         Ok(sid)
     }
 
     /// Get group SID
     pub async fn get_group_sid(&self, groupname: &str) -> Result<String> {
-        let output = Command::new("wbinfo")
-            .args(["--name-to-sid", groupname])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbNameToSid(groupname)).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound(format!("Group '{}' not found", groupname)));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let sid = stdout.split_whitespace().next().unwrap_or("").to_string();
+        let sid = output
+            .stdout
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .to_string();
         Ok(sid)
     }
 
     /// Test trust relationship
     pub async fn test_trust(&self) -> Result<TrustStatus> {
-        let output = Command::new("wbinfo")
-            .args(["--check-secret"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
-
-        let secret_ok = output.status.success();
-
-        let output = Command::new("wbinfo")
-            .args(["-p"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
-
-        let ping_ok = output.status.success();
+        let secret_ok = probe(Query::WbCheckSecret).await?.ok;
+        let ping_ok = probe(Query::WbPing).await?.ok;
 
         Ok(TrustStatus {
             secret_valid: secret_ok,
@@ -953,20 +699,15 @@ impl ActiveDirectoryManager {
 
     /// List trusted domains
     pub async fn list_trusts(&self) -> Result<Vec<TrustedDomain>> {
-        let output = Command::new("wbinfo")
-            .args(["--all-domains"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
+        let output = probe(Query::WbAllDomains).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
         let mut domains = Vec::new();
 
-        for line in stdout.lines() {
+        for line in output.stdout.lines() {
             let name = line.trim();
             if !name.is_empty() {
                 domains.push(TrustedDomain {
@@ -984,30 +725,18 @@ impl ActiveDirectoryManager {
     pub async fn ping_dc(&self) -> Result<DcPingResult> {
         let start = std::time::Instant::now();
 
-        let output = Command::new("wbinfo")
-            .args(["-p"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("wbinfo failed: {}", e)))?;
-
+        let success = probe(Query::WbPing).await?.ok;
         let latency_ms = start.elapsed().as_millis() as u64;
-        let success = output.status.success();
 
         // Get DC name
-        let dc_output = Command::new("wbinfo")
-            .args(["--dsgetdcname", &self.config.domain])
-            .output()
-            .await;
-
-        let dc_name = if let Ok(out) = dc_output {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            stdout
+        let dc_name = match probe(Query::WbDcName(&self.config.domain)).await {
+            Ok(out) => out
+                .stdout
                 .lines()
                 .find(|l| l.contains("DC name"))
                 .and_then(|l| l.split(':').nth(1))
-                .map(|s| s.trim().to_string())
-        } else {
-            None
+                .map(|s| s.trim().to_string()),
+            Err(_) => None,
         };
 
         Ok(DcPingResult {
@@ -1057,28 +786,15 @@ driftfile /var/lib/ntp/drift
                 .map_err(|e| Error::Internal(format!("Failed to write NTP config: {}", e)))?;
         }
 
-        // Restart time service
-        let _ = Command::new("systemctl")
-            .args(["restart", "chronyd"])
-            .output()
-            .await;
-        let _ = Command::new("systemctl")
-            .args(["restart", "ntpd"])
-            .output()
-            .await;
-        let _ = Command::new("rc-service")
-            .args(["chronyd", "restart"])
-            .output()
-            .await;
-        let _ = Command::new("rc-service")
-            .args(["ntpd", "restart"])
-            .output()
-            .await;
+        // Restart the time service (whichever of the two is installed; the helper picks systemd or OpenRC)
+        let _ = helper::service(ServiceUnit::Chronyd, ServiceVerb::Restart).await;
+        let _ = helper::service(ServiceUnit::Ntpd, ServiceVerb::Restart).await;
 
         Ok(())
     }
 
-    /// Get effective permissions for a user on a path
+    /// Get effective permissions for a user on a path: the owner, group and other bits of the file against the user's uid and group
+    /// list (system calls, no process). Access control lists are not looked at.
     pub async fn get_effective_permissions(
         &self,
         username: &str,
@@ -1090,27 +806,7 @@ driftfile /var/lib/ntp/drift
         // Get user's groups
         let groups = self.get_user_groups(username).await.unwrap_or_default();
 
-        // Check file permissions using test command
-        let can_read = Command::new("sudo")
-            .args(["-u", username, "test", "-r", path])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        let can_write = Command::new("sudo")
-            .args(["-u", username, "test", "-w", path])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-
-        let can_execute = Command::new("sudo")
-            .args(["-u", username, "test", "-x", path])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let (can_read, can_write, can_execute) = mode_access(username, path);
 
         Ok(EffectivePermissions {
             username: username.to_string(),
@@ -1134,41 +830,14 @@ driftfile /var/lib/ntp/drift
             let _ = self.configure_time_sync().await;
         }
 
-        // Obtain Kerberos ticket
-        let principal = format!("{}@{}", options.admin_user, self.config.kerberos_realm);
-        self.kinit(&principal, &options.admin_password).await?;
-
-        // Build net ads join command
-        let mut args = vec![
-            "ads".to_string(),
-            "join".to_string(),
-            "-U".to_string(),
-            format!("{}%{}", options.admin_user, options.admin_password),
-        ];
-
-        if let Some(ref dc) = self.config.domain_controller {
-            args.push("-S".to_string());
-            args.push(dc.clone());
-        }
-
-        if let Some(ref ou) = options.computer_ou {
-            args.push("createcomputer=".to_string() + ou);
-        }
-
-        if options.no_dns_update {
-            args.push("--no-dns-updates".to_string());
-        }
-
-        let output = Command::new("net")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("net ads join failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Domain join failed: {}", stderr)));
-        }
+        helper::join(
+            &self.config.domain,
+            &options.admin_user,
+            &options.admin_password,
+            options.computer_ou.as_deref(),
+            options.no_dns_update,
+        )
+        .await?;
 
         // Register DNS if requested
         if options.register_dns {
@@ -1234,13 +903,8 @@ session     optional      pam_winbind.so
             errors: Vec::new(),
         };
 
-        // Check if samba is installed
-        prereqs.samba_installed = Command::new("which")
-            .arg("net")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        // Check if samba, winbind and Kerberos are installed (a search of the PATH, no process)
+        prereqs.samba_installed = probe::which("net");
 
         if !prereqs.samba_installed {
             prereqs
@@ -1248,25 +912,13 @@ session     optional      pam_winbind.so
                 .push("Samba (net command) not installed".to_string());
         }
 
-        // Check if winbind is installed
-        prereqs.winbind_installed = Command::new("which")
-            .arg("wbinfo")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        prereqs.winbind_installed = probe::which("wbinfo");
 
         if !prereqs.winbind_installed {
             prereqs.errors.push("Winbind not installed".to_string());
         }
 
-        // Check if krb5 is installed
-        prereqs.krb5_installed = Command::new("which")
-            .arg("kinit")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        prereqs.krb5_installed = probe::which("kinit");
 
         if !prereqs.krb5_installed {
             prereqs
@@ -1282,59 +934,46 @@ session     optional      pam_winbind.so
             .cloned()
             .unwrap_or_else(|| self.config.domain.clone());
 
-        let dns_check = Command::new("host").arg(&dc).output().await;
-
-        prereqs.dns_resolves = dns_check.map(|o| o.status.success()).unwrap_or(false);
+        // Check DNS resolution (the resolver, as `host` would ask it)
+        prereqs.dns_resolves = match tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::net::lookup_host((dc.as_str(), 0)),
+        )
+        .await
+        {
+            Ok(Ok(mut addrs)) => addrs.next().is_some(),
+            _ => false,
+        };
         if !prereqs.dns_resolves {
             prereqs.errors.push(format!("Cannot resolve {}", dc));
         }
 
-        // Check DC reachability (ping)
-        let ping_check = Command::new("ping")
-            .args(["-c", "1", "-W", "3", &dc])
-            .output()
-            .await;
-
-        prereqs.dc_reachable = ping_check.map(|o| o.status.success()).unwrap_or(false);
-        if !prereqs.dc_reachable {
-            prereqs.errors.push(format!("Cannot reach {}", dc));
-        }
-
-        // Check required ports (simplified - just check if nc is available)
-        for port in [88, 389, 445, 464] {
-            let nc_check = Command::new("nc")
-                .args(["-z", "-w", "3", &dc, &port.to_string()])
-                .output()
-                .await;
-
-            if nc_check.map(|o| o.status.success()).unwrap_or(false) {
+        // Check the ports Kerberos, LDAP, SMB and the password service use: a TCP connection to each
+        for port in [88u16, 389, 445, 464] {
+            let open = matches!(
+                tokio::time::timeout(
+                    Duration::from_secs(3),
+                    tokio::net::TcpStream::connect((dc.as_str(), port))
+                )
+                .await,
+                Ok(Ok(_))
+            );
+            if open {
                 prereqs.ports_open.push(port);
             }
         }
 
-        // Check time sync (compare with DC if possible)
-        let time_check = Command::new("ntpdate").args(["-q", &dc]).output().await;
+        // The DC answers on at least one of them (an ICMP echo needs a raw socket)
+        prereqs.dc_reachable = !prereqs.ports_open.is_empty();
+        if !prereqs.dc_reachable {
+            prereqs.errors.push(format!("Cannot reach {}", dc));
+        }
 
-        prereqs.time_synced = time_check
-            .map(|o| {
-                let stdout = String::from_utf8_lossy(&o.stdout);
-                // If offset is less than 5 minutes, we're good
-                !stdout.contains("offset")
-                    || stdout.lines().any(|l| {
-                        if let Some(offset_str) = l.split("offset").nth(1) {
-                            if let Ok(offset) = offset_str
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or("0")
-                                .parse::<f64>()
-                            {
-                                return offset.abs() < 300.0;
-                            }
-                        }
-                        true
-                    })
-            })
-            .unwrap_or(true);
+        // Check time sync: one SNTP query to the DC; less than 5 minutes apart is good, no answer is not held against the host
+        prereqs.time_synced = match sntp_offset(&dc).await {
+            Some(offset) => offset.abs() < 300.0,
+            None => true,
+        };
 
         if !prereqs.time_synced {
             prereqs
@@ -1404,4 +1043,58 @@ pub struct JoinPrerequisites {
     pub winbind_installed: bool,
     pub krb5_installed: bool,
     pub errors: Vec<String>,
+}
+
+/// The owner, group or other bits that apply to `username` on `path`: (read, write, execute).
+fn mode_access(username: &str, path: &str) -> (bool, bool, bool) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(Some(user)) = nix::unistd::User::from_name(username) else {
+        return (false, false, false);
+    };
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (false, false, false);
+    };
+    let mut gids = vec![user.gid];
+    if let Ok(c) = std::ffi::CString::new(username) {
+        if let Ok(g) = nix::unistd::getgrouplist(&c, user.gid) {
+            gids = g;
+        }
+    }
+    let mode = meta.mode();
+    let bits = if user.uid.as_raw() == 0 {
+        // root reads and writes everything; it runs what anyone may run (or any directory)
+        let x = meta.is_dir() || mode & 0o111 != 0;
+        return (true, true, x);
+    } else if meta.uid() == user.uid.as_raw() {
+        (mode >> 6) & 7
+    } else if gids.iter().any(|g| g.as_raw() == meta.gid()) {
+        (mode >> 3) & 7
+    } else {
+        mode & 7
+    };
+    (bits & 4 != 0, bits & 2 != 0, bits & 1 != 0)
+}
+
+/// Seconds the host's clock is off the server's, from one SNTP answer; `None` when there is none.
+async fn sntp_offset(server: &str) -> Option<f64> {
+    use std::time::{SystemTime, UNIX_EPOCH};
+    let sock = tokio::net::UdpSocket::bind("0.0.0.0:0").await.ok()?;
+    let mut req = [0u8; 48];
+    req[0] = 0x1b;
+    sock.connect((server, 123)).await.ok()?;
+    sock.send(&req).await.ok()?;
+    let mut buf = [0u8; 48];
+    let n = tokio::time::timeout(Duration::from_secs(3), sock.recv(&mut buf))
+        .await
+        .ok()?
+        .ok()?;
+    if n < 48 {
+        return None;
+    }
+    let secs = u32::from_be_bytes([buf[40], buf[41], buf[42], buf[43]]) as f64 - 2_208_988_800.0;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
+    Some(secs - now)
 }
