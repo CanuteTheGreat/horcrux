@@ -36,126 +36,64 @@ impl DockerVolumeManager {
         Self { docker }
     }
 
+    /// The engine's API client. There is no CLI fallback: the Docker socket is
+    /// root-equivalent and the API account must not reach it through a spawned
+    /// `docker` either; when the client could not be built the call is refused.
+    fn api(&self) -> Result<&Arc<Docker>> {
+        self.docker.as_ref().ok_or_else(|| {
+            horcrux_common::Error::System("Docker API unavailable (no usable Docker socket)".into())
+        })
+    }
+
     pub async fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        if let Some(docker) = &self.docker {
-            let resp = docker
-                .list_volumes(Some(ListVolumesOptions::<String>::default()))
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker volume ls: {e}")))?;
-            return Ok(resp
-                .volumes
-                .unwrap_or_default()
-                .into_iter()
-                .map(|v| VolumeInfo {
-                    name: v.name,
-                    driver: v.driver,
-                    mountpoint: v.mountpoint,
-                })
-                .collect());
-        }
-        let output = Command::new("docker")
-            .args(["volume", "ls", "--format", "{{.Name}}|{{.Driver}}"])
-            .output()
+        let resp = self
+            .api()?
+            .list_volumes(Some(ListVolumesOptions::<String>::default()))
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker volume ls: {e}")))?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|l| {
-                let p: Vec<&str> = l.splitn(2, '|').collect();
-                if p.len() == 2 {
-                    Some(VolumeInfo {
-                        name: p[0].to_string(),
-                        driver: p[1].to_string(),
-                        mountpoint: String::new(),
-                    })
-                } else {
-                    None
-                }
+        Ok(resp
+            .volumes
+            .unwrap_or_default()
+            .into_iter()
+            .map(|v| VolumeInfo {
+                name: v.name,
+                driver: v.driver,
+                mountpoint: v.mountpoint,
             })
             .collect())
     }
 
     pub async fn create_volume(&self, name: &str, driver: Option<&str>) -> Result<VolumeInfo> {
-        if let Some(docker) = &self.docker {
-            let v = docker
-                .create_volume(CreateVolumeOptions {
-                    name,
-                    driver: driver.unwrap_or("local"),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker volume create: {e}")))?;
-            return Ok(VolumeInfo {
-                name: v.name,
-                driver: v.driver,
-                mountpoint: v.mountpoint,
-            });
-        }
-        let mut cmd = Command::new("docker");
-        cmd.args(["volume", "create"]);
-        if let Some(d) = driver {
-            cmd.args(["--driver", d]);
-        }
-        let output = cmd
-            .arg(name)
-            .output()
+        let v = self
+            .api()?
+            .create_volume(CreateVolumeOptions {
+                name,
+                driver: driver.unwrap_or("local"),
+                ..Default::default()
+            })
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker volume create: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker volume create failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
         Ok(VolumeInfo {
-            name: name.to_string(),
-            driver: driver.unwrap_or("local").to_string(),
-            mountpoint: String::new(),
+            name: v.name,
+            driver: v.driver,
+            mountpoint: v.mountpoint,
         })
     }
 
     pub async fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .remove_volume(name, Some(RemoveVolumeOptions { force }))
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker volume rm: {e}")))?;
-            return Ok(());
-        }
-        let mut cmd = Command::new("docker");
-        cmd.args(["volume", "rm"]);
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .arg(name)
-            .output()
+        self.api()?
+            .remove_volume(name, Some(RemoveVolumeOptions { force }))
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker volume rm: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker volume rm failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
         Ok(())
     }
 
     pub async fn inspect_volume(&self, name: &str) -> Result<serde_json::Value> {
-        if let Some(docker) = &self.docker {
-            let v = docker.inspect_volume(name).await.map_err(|e| {
+        let v =
+            self.api()?.inspect_volume(name).await.map_err(|e| {
                 horcrux_common::Error::System(format!("docker volume inspect: {e}"))
             })?;
-            return Ok(serde_json::to_value(v).unwrap_or(serde_json::Value::Null));
-        }
-        let output = Command::new("docker")
-            .args(["volume", "inspect", name])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker volume inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
+        Ok(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))
     }
 }
 
