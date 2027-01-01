@@ -8,9 +8,7 @@ use horcrux_common::Result;
 /// Check SMB health
 #[cfg(feature = "smb")]
 pub async fn check_smb_health() -> Result<HealthStatus> {
-    use tokio::process::Command;
-
-    let output = Command::new("smbstatus").args(["--version"]).output().await;
+    let output = crate::nas::privops::probe("smbstatus", &["--version"]).await;
 
     match output {
         Ok(o) if o.status.success() => Ok(HealthStatus::Healthy),
@@ -22,12 +20,7 @@ pub async fn check_smb_health() -> Result<HealthStatus> {
 /// Check NFS health
 #[cfg(feature = "nfs-server")]
 pub async fn check_nfs_health() -> Result<HealthStatus> {
-    use tokio::process::Command;
-
-    let output = Command::new("rpcinfo")
-        .args(["-p", "localhost"])
-        .output()
-        .await;
+    let output = crate::nas::privops::probe("rpcinfo", &["-p", "localhost"]).await;
 
     match output {
         Ok(o) => {
@@ -45,9 +38,7 @@ pub async fn check_nfs_health() -> Result<HealthStatus> {
 /// Check ZFS pool health
 #[cfg(feature = "nas-zfs")]
 pub async fn check_zfs_health() -> Result<HealthStatus> {
-    use tokio::process::Command;
-
-    let output = Command::new("zpool").args(["status", "-x"]).output().await;
+    let output = crate::nas::privops::probe("zpool", &["status", "-x"]).await;
 
     match output {
         Ok(o) => {

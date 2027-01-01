@@ -29,16 +29,24 @@ fn place(t: ConfigTarget) -> Place {
         ConfigTarget::NfsExports => ("/etc/exports.d", ".exports", 0o644),
         ConfigTarget::NfsConf => ("/etc/nfs.conf.d", ".conf", 0o644),
         ConfigTarget::Nginx => ("/etc/nginx/conf.d", ".conf", 0o644),
-        ConfigTarget::NginxUsers => ("/etc/nginx/htpasswd", "", 0o640),
+        ConfigTarget::NginxUsers => ("/etc/nginx/htpasswd", "", 0o644),
         ConfigTarget::Proftpd => ("/etc/proftpd/conf.d", ".conf", 0o644),
         ConfigTarget::ProftpdUsers => ("/etc/proftpd", ".passwd", 0o640),
         ConfigTarget::Netatalk => ("/etc/netatalk/horcrux.d", ".conf", 0o644),
         ConfigTarget::Avahi => ("/etc/avahi/services", ".service", 0o644),
         ConfigTarget::Rsyncd => ("/etc/rsyncd.d", ".conf", 0o644),
-        ConfigTarget::RsyncSecrets => ("/etc/rsyncd.d", ".secrets", 0o600),
+        ConfigTarget::RsyncSecrets => ("/etc/rsyncd.d", ".secrets", 0o640),
         ConfigTarget::Sshd => ("/etc/ssh/sshd_config.d", ".conf", 0o644),
     };
     Place { dir, ext, mode }
+}
+
+/// Files with password material are group-readable by the API account (it edits the list), never by others.
+fn api_group(ctx: &Ctx, t: ConfigTarget) -> Option<u32> {
+    match t {
+        ConfigTarget::ProftpdUsers | ConfigTarget::RsyncSecrets => ctx.policy.api.map(|a| a.1),
+        _ => None,
+    }
 }
 
 fn file_of(ctx: &Ctx, t: ConfigTarget, name: &ConfigName) -> (PathBuf, PathBuf) {
@@ -59,7 +67,8 @@ fn gate(ctx: &Ctx, t: ConfigTarget) -> Result<(), OpError> {
 
 pub fn install(ctx: &Ctx, target: ConfigTarget, name: &ConfigName, text: &ConfigText) -> OpResult {
     gate(ctx, target)?;
-    check_text(ctx, target, text.as_str()).map_err(|why| OpError::refused(format!("text refused: {why}")))?;
+    check_text(ctx, target, text.as_str())
+        .map_err(|why| OpError::refused(format!("text refused: {why}")))?;
     let (dir, file) = file_of(ctx, target, name);
     closed_dir(&dir)?;
     let old = match std::fs::symlink_metadata(&file) {
@@ -68,11 +77,18 @@ pub fn install(ctx: &Ctx, target: ConfigTarget, name: &ConfigName, text: &Config
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(io(e)),
     };
-    write_atomic(&dir, &file, text.as_str().as_bytes(), place(target).mode)?;
+    let gid = api_group(ctx, target);
+    write_atomic(
+        &dir,
+        &file,
+        text.as_str().as_bytes(),
+        place(target).mode,
+        gid,
+    )?;
     let undo = |ctx: &Ctx| {
         match &old {
             Some(b) => {
-                let _ = write_atomic(&dir, &file, b, place(target).mode);
+                let _ = write_atomic(&dir, &file, b, place(target).mode, gid);
             }
             None => {
                 let _ = std::fs::remove_file(&file);
@@ -84,7 +100,9 @@ pub fn install(ctx: &Ctx, target: ConfigTarget, name: &ConfigName, text: &Config
         undo(ctx);
         return Err(e);
     }
-    Ok(serde_json::json!({"ok": true, "path": file.display().to_string().replacen(&ctx.store.root.display().to_string(), "", 1)}))
+    Ok(
+        serde_json::json!({"ok": true, "path": file.display().to_string().replacen(&ctx.store.root.display().to_string(), "", 1)}),
+    )
 }
 
 pub fn remove(ctx: &Ctx, target: ConfigTarget, name: &ConfigName) -> OpResult {
@@ -128,7 +146,13 @@ fn closed_dir(dir: &Path) -> Result<(), OpError> {
     Ok(())
 }
 
-fn write_atomic(dir: &Path, file: &Path, bytes: &[u8], mode: u32) -> Result<(), OpError> {
+fn write_atomic(
+    dir: &Path,
+    file: &Path,
+    bytes: &[u8],
+    mode: u32,
+    gid: Option<u32>,
+) -> Result<(), OpError> {
     let tmp = dir.join(format!(
         ".{}.hx-new",
         file.file_name().and_then(|n| n.to_str()).unwrap_or("x")
@@ -142,7 +166,11 @@ fn write_atomic(dir: &Path, file: &Path, bytes: &[u8], mode: u32) -> Result<(), 
         .open(&tmp)
         .map_err(io)?;
     f.write_all(bytes).map_err(io)?;
-    f.set_permissions(std::fs::Permissions::from_mode(mode)).map_err(io)?;
+    if let Some(g) = gid {
+        std::os::unix::fs::fchown(&f, None, Some(g)).map_err(io)?;
+    }
+    f.set_permissions(std::fs::Permissions::from_mode(mode))
+        .map_err(io)?;
     f.sync_all().map_err(io)?;
     std::fs::rename(&tmp, file).map_err(io)
 }
@@ -182,7 +210,7 @@ fn bootstrap(ctx: &Ctx, target: ConfigTarget, file: &Path) -> Result<(), OpError
     if !dir.exists() {
         std::fs::create_dir_all(&dir).map_err(io)?;
     }
-    write_atomic(&dir, &path, next.as_bytes(), 0o644)
+    write_atomic(&dir, &path, next.as_bytes(), 0o644, None)
 }
 
 fn logical(ctx: &Ctx, p: &Path) -> String {
@@ -194,7 +222,14 @@ fn logical(ctx: &Ctx, p: &Path) -> String {
 /// The service's own checker after an install (or a removal), as far as it has one.
 fn check(ctx: &Ctx, target: ConfigTarget) -> Result<(), OpError> {
     let run = |name: &str, args: Vec<String>| -> Result<(), OpError> {
-        let r = run_tool(&own::san_tool(ctx, name), &args, None, None, &[], CHECK_SECS)?;
+        let r = run_tool(
+            &own::san_tool(ctx, name),
+            &args,
+            None,
+            None,
+            &[],
+            CHECK_SECS,
+        )?;
         if r.ok {
             Ok(())
         } else {
@@ -219,7 +254,9 @@ fn check(ctx: &Ctx, target: ConfigTarget) -> Result<(), OpError> {
             vec![
                 "-t".into(),
                 "-c".into(),
-                below(ctx, "/etc/proftpd/proftpd.conf").display().to_string(),
+                below(ctx, "/etc/proftpd/proftpd.conf")
+                    .display()
+                    .to_string(),
             ],
         ),
         ConfigTarget::Sshd => run("sshd", vec!["-t".into()]),
@@ -264,7 +301,7 @@ fn check_text(ctx: &Ctx, t: ConfigTarget, text: &str) -> Result<(), String> {
         ConfigTarget::Samba => ini(text, |_, k, v| samba_key(k, v, &paths)),
         ConfigTarget::Netatalk => ini(text, |_, k, v| netatalk_key(k, v, &paths)),
         ConfigTarget::Rsyncd => ini(text, |_, k, v| rsync_key(k, v, &paths)),
-        ConfigTarget::NfsConf => ini(text, |s, k, v| nfsconf_key(s, k, v)),
+        ConfigTarget::NfsConf => ini(text, nfsconf_key),
         ConfigTarget::NfsExports => exports(text, &paths),
         ConfigTarget::Nginx => nginx(text, &paths),
         ConfigTarget::Proftpd => proftpd(text, &paths),
@@ -291,7 +328,10 @@ fn check_text(ctx: &Ctx, t: ConfigTarget, text: &str) -> Result<(), String> {
                 })
                 && !f[4].contains(|c: char| c.is_control())
                 && paths(f[5])
-                && matches!(f[6], "/bin/false" | "/sbin/nologin" | "/usr/sbin/nologin" | "/usr/bin/false")
+                && matches!(
+                    f[6],
+                    "/bin/false" | "/sbin/nologin" | "/usr/sbin/nologin" | "/usr/bin/false"
+                )
         }),
         ConfigTarget::RsyncSecrets => user_lines(text, |f| {
             f.len() >= 2 && name_like(f[0]) && !f[1..].join(":").is_empty()
@@ -330,7 +370,10 @@ fn path_ok(ctx: &Ctx, p: &str) -> bool {
 type Paths<'a> = &'a dyn Fn(&str) -> bool;
 
 /// `[section]` and `key = value` lines, comments with `#` or `;`. A line continued with `\` is refused.
-fn ini(text: &str, mut f: impl FnMut(&str, &str, &str) -> Result<(), String>) -> Result<(), String> {
+fn ini(
+    text: &str,
+    mut f: impl FnMut(&str, &str, &str) -> Result<(), String>,
+) -> Result<(), String> {
     let mut section = String::new();
     for (i, raw) in text.lines().enumerate() {
         let l = raw.trim();
@@ -342,53 +385,148 @@ fn ini(text: &str, mut f: impl FnMut(&str, &str, &str) -> Result<(), String>) ->
             return Err(at("a continued line".into()));
         }
         if let Some(s) = l.strip_prefix('[') {
-            let s = s.strip_suffix(']').ok_or_else(|| at("a section without ]".into()))?;
-            if s.is_empty() || s.len() > 80 || s.contains(['[', ']']) || s.chars().any(|c| c.is_control()) {
+            let s = s
+                .strip_suffix(']')
+                .ok_or_else(|| at("a section without ]".into()))?;
+            if s.is_empty()
+                || s.len() > 80
+                || s.contains(['[', ']'])
+                || s.chars().any(|c| c.is_control())
+            {
                 return Err(at("a section name".into()));
             }
             section = s.to_ascii_lowercase();
             continue;
         }
-        let (k, v) = l.split_once('=').ok_or_else(|| at("neither a section nor key = value".into()))?;
-        let key: String = k.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
-        f(&section, &key, v.trim()).map_err(|e| at(e))?;
+        let (k, v) = l
+            .split_once('=')
+            .ok_or_else(|| at("neither a section nor key = value".into()))?;
+        let key: String = k
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        f(&section, &key, v.trim()).map_err(at)?;
     }
     Ok(())
 }
 
 fn shell_ok(v: &str) -> bool {
-    matches!(v, "/sbin/nologin" | "/usr/sbin/nologin" | "/bin/false" | "/usr/bin/false" | "/bin/bash" | "/bin/sh")
+    matches!(
+        v,
+        "/sbin/nologin"
+            | "/usr/sbin/nologin"
+            | "/bin/false"
+            | "/usr/bin/false"
+            | "/bin/bash"
+            | "/bin/sh"
+    )
 }
 
 fn samba_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
     const KEYS: &[&str] = &[
-        "workgroup", "serverstring", "netbiosname", "security", "maptoguest", "loglevel", "serverminprotocol",
-        "servermaxprotocol", "localmaster", "domainmaster", "winssupport", "loadprinters", "printing", "printcapname",
-        "disablespoolss", "spotlight", "realm", "encryptpasswords", "templateshell", "templatehomedir",
-        "winbindusedefaultdomain", "winbindenumusers", "winbindenumgroups", "winbindofflinelogon",
-        "winbindrefreshtickets", "kerberosmethod", "passwordserver", "browseable", "browsable", "readonly", "writable",
-        "writeable", "guestok", "public", "validusers", "invaliduser", "invalidusers", "hostsallow", "hostsdeny", "oplocks",
-        "casesensitive", "comment", "inheritpermissions", "inheritacls", "createmask", "directorymask", "forcecreatemode",
-        "forcedirectorymode", "storedosattributes", "mapacl", "easupport", "readlist", "writelist", "vetofiles",
-        "hidedotfiles", "hidefiles", "smbencrypt", "serversigning", "restrictanonymous", "unixcharset",
+        "workgroup",
+        "serverstring",
+        "netbiosname",
+        "security",
+        "maptoguest",
+        "loglevel",
+        "serverminprotocol",
+        "servermaxprotocol",
+        "localmaster",
+        "domainmaster",
+        "winssupport",
+        "loadprinters",
+        "printing",
+        "printcapname",
+        "disablespoolss",
+        "spotlight",
+        "realm",
+        "encryptpasswords",
+        "templateshell",
+        "templatehomedir",
+        "winbindusedefaultdomain",
+        "winbindenumusers",
+        "winbindenumgroups",
+        "winbindofflinelogon",
+        "winbindrefreshtickets",
+        "kerberosmethod",
+        "passwordserver",
+        "browseable",
+        "browsable",
+        "readonly",
+        "writable",
+        "writeable",
+        "guestok",
+        "public",
+        "validusers",
+        "invaliduser",
+        "invalidusers",
+        "hostsallow",
+        "hostsdeny",
+        "oplocks",
+        "casesensitive",
+        "comment",
+        "inheritpermissions",
+        "inheritacls",
+        "createmask",
+        "directorymask",
+        "forcecreatemode",
+        "forcedirectorymode",
+        "storedosattributes",
+        "mapacl",
+        "easupport",
+        "readlist",
+        "writelist",
+        "vetofiles",
+        "hidedotfiles",
+        "hidefiles",
+        "smbencrypt",
+        "serversigning",
+        "restrictanonymous",
+        "unixcharset",
     ];
-    const PREFIX: &[&str] = &["fruit:", "recycle:", "full_audit:", "shadow:", "acl_xattr:", "idmapconfig"];
+    const PREFIX: &[&str] = &[
+        "fruit:",
+        "recycle:",
+        "full_audit:",
+        "shadow:",
+        "acl_xattr:",
+        "idmapconfig",
+    ];
     const VFS: &[&str] = &[
-        "fruit", "streams_xattr", "recycle", "full_audit", "shadow_copy2", "acl_xattr", "zfsacl", "catia", "btrfs",
-        "readahead", "aio_pthread",
+        "fruit",
+        "streams_xattr",
+        "recycle",
+        "full_audit",
+        "shadow_copy2",
+        "acl_xattr",
+        "zfsacl",
+        "catia",
+        "btrfs",
+        "readahead",
+        "aio_pthread",
     ];
     match k {
-        "path" | "shadow:basedir" => paths(v).then_some(()).ok_or_else(|| format!("{k}: not below a NAS root"))?,
+        "path" | "shadow:basedir" => paths(v)
+            .then_some(())
+            .ok_or_else(|| format!("{k}: not below a NAS root"))?,
         "vfsobjects" => {
             if let Some(bad) = v.split_whitespace().find(|o| !VFS.contains(o)) {
                 return Err(format!("vfs objects: {bad} is not allowed"));
             }
         }
         "templateshell" if !shell_ok(v) => return Err("template shell".into()),
-        "dedicatedkeytabfile" if v != "/etc/krb5.keytab" => return Err("dedicated keytab file".into()),
+        "dedicatedkeytabfile" if v != "/etc/krb5.keytab" => {
+            return Err("dedicated keytab file".into())
+        }
         "dedicatedkeytabfile" => {}
-        "shadow:snapdir" if v != ".zfs/snapshot" && v != ".snapshots" => return Err("shadow:snapdir".into()),
-        "recycle:repository" if v.starts_with('/') || v.contains("..") => return Err("recycle:repository".into()),
+        "shadow:snapdir" if v != ".zfs/snapshot" && v != ".snapshots" => {
+            return Err("shadow:snapdir".into())
+        }
+        "recycle:repository" if v.starts_with('/') || v.contains("..") => {
+            return Err("recycle:repository".into())
+        }
         _ => {
             if !KEYS.contains(&k) && !PREFIX.iter().any(|p| k.starts_with(p)) {
                 return Err(format!("the parameter \"{k}\" is not accepted"));
@@ -400,15 +538,54 @@ fn samba_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
 
 fn netatalk_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
     const KEYS: &[&str] = &[
-        "hostname", "mimicmodel", "uamlist", "savepassword", "setpassword", "zeroconf", "spotlight", "loglevel",
-        "fcelistener", "fcecoalesce", "timemachine", "volsizelimit", "validusers", "invalidusers", "rolist", "rwlist",
-        "hostsallow", "hostsdeny", "cnidscheme", "fileperm", "directoryperm", "umask", "ea", "vetofiles", "volumename",
-        "readonly", "followsymlinks", "maxconnections", "sleeptime", "disconnecttime", "serverquantum", "afplisten",
-        "afpport", "signature", "vfs", "appledouble", "convertappledouble", "unixcharset", "maccharset", "passwd",
-        "vol", "volcharset", "dbpath",
+        "hostname",
+        "mimicmodel",
+        "uamlist",
+        "savepassword",
+        "setpassword",
+        "zeroconf",
+        "spotlight",
+        "loglevel",
+        "fcelistener",
+        "fcecoalesce",
+        "timemachine",
+        "volsizelimit",
+        "validusers",
+        "invalidusers",
+        "rolist",
+        "rwlist",
+        "hostsallow",
+        "hostsdeny",
+        "cnidscheme",
+        "fileperm",
+        "directoryperm",
+        "umask",
+        "ea",
+        "vetofiles",
+        "volumename",
+        "readonly",
+        "followsymlinks",
+        "maxconnections",
+        "sleeptime",
+        "disconnecttime",
+        "serverquantum",
+        "afplisten",
+        "afpport",
+        "signature",
+        "vfs",
+        "appledouble",
+        "convertappledouble",
+        "unixcharset",
+        "maccharset",
+        "passwd",
+        "vol",
+        "volcharset",
+        "dbpath",
     ];
     match k {
-        "path" | "voldbpath" | "dbpath" => paths(v).then_some(()).ok_or_else(|| format!("{k}: not below a NAS root"))?,
+        "path" | "voldbpath" | "dbpath" => paths(v)
+            .then_some(())
+            .ok_or_else(|| format!("{k}: not below a NAS root"))?,
         _ if KEYS.contains(&k) => {}
         _ => return Err(format!("the parameter \"{k}\" is not accepted")),
     }
@@ -417,20 +594,49 @@ fn netatalk_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
 
 fn rsync_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
     const KEYS: &[&str] = &[
-        "comment", "readonly", "writeonly", "list", "hostsallow", "hostsdeny", "authusers", "maxconnections", "dontcompress",
-        "timeout", "transferlogging", "logformat", "numericids", "usechroot", "port", "address", "maxverbosity",
-        "incomingchmod", "outgoingchmod", "exclude", "include", "filter", "refuseoptions", "read only", "syslogfacility",
-        "pidfile", "lockfile",
+        "comment",
+        "readonly",
+        "writeonly",
+        "list",
+        "hostsallow",
+        "hostsdeny",
+        "authusers",
+        "maxconnections",
+        "dontcompress",
+        "timeout",
+        "transferlogging",
+        "logformat",
+        "numericids",
+        "usechroot",
+        "port",
+        "address",
+        "maxverbosity",
+        "incomingchmod",
+        "outgoingchmod",
+        "exclude",
+        "include",
+        "filter",
+        "refuseoptions",
+        "read only",
+        "syslogfacility",
+        "pidfile",
+        "lockfile",
     ];
     match k {
-        "path" => paths(v).then_some(()).ok_or_else(|| "path: not below a NAS root".to_string()),
-        "secretsfile" => (v.starts_with("/etc/rsyncd.d/") && v.ends_with(".secrets") && !v.contains(".."))
+        "path" => paths(v)
             .then_some(())
-            .ok_or_else(|| "secrets file".to_string()),
+            .ok_or_else(|| "path: not below a NAS root".to_string()),
+        "secretsfile" => {
+            (v.starts_with("/etc/rsyncd.d/") && v.ends_with(".secrets") && !v.contains(".."))
+                .then_some(())
+                .ok_or_else(|| "secrets file".to_string())
+        }
         "uid" | "gid" => matches!(v, "nobody" | "nogroup" | "rsync")
             .then_some(())
             .ok_or_else(|| format!("{k}: only nobody, nogroup or rsync")),
-        "logfile" => (v.starts_with("/var/log/") && !v.contains("..")).then_some(()).ok_or_else(|| "log file".to_string()),
+        "logfile" => (v.starts_with("/var/log/") && !v.contains(".."))
+            .then_some(())
+            .ok_or_else(|| "log file".to_string()),
         _ if KEYS.contains(&k) => Ok(()),
         _ => Err(format!("the parameter \"{k}\" is not accepted")),
     }
@@ -438,7 +644,20 @@ fn rsync_key(k: &str, v: &str, paths: Paths) -> Result<(), String> {
 
 fn nfsconf_key(section: &str, k: &str, v: &str) -> Result<(), String> {
     let ok = match section {
-        "nfsd" => matches!(k, "threads" | "vers3" | "vers4" | "vers4.0" | "vers4.1" | "vers4.2" | "tcp" | "udp" | "leasetime" | "gracetime" | "rdma"),
+        "nfsd" => matches!(
+            k,
+            "threads"
+                | "vers3"
+                | "vers4"
+                | "vers4.0"
+                | "vers4.1"
+                | "vers4.2"
+                | "tcp"
+                | "udp"
+                | "lease-time"
+                | "grace-time"
+                | "rdma"
+        ),
         "mountd" | "statd" | "lockd" => matches!(k, "port" | "threads" | "managegids"),
         _ => false,
     };
@@ -454,8 +673,26 @@ fn nfsconf_key(section: &str, k: &str, v: &str) -> Result<(), String> {
 /// `/etc/exports` syntax: `path client(options) client(options) ...` per line.
 fn exports(text: &str, paths: Paths) -> Result<(), String> {
     const OPTS: &[&str] = &[
-        "rw", "ro", "sync", "async", "root_squash", "no_root_squash", "all_squash", "no_all_squash", "secure", "insecure",
-        "no_subtree_check", "subtree_check", "wdelay", "no_wdelay", "crossmnt", "nohide", "hide", "fsid=root", "acl", "no_acl",
+        "rw",
+        "ro",
+        "sync",
+        "async",
+        "root_squash",
+        "no_root_squash",
+        "all_squash",
+        "no_all_squash",
+        "secure",
+        "insecure",
+        "no_subtree_check",
+        "subtree_check",
+        "wdelay",
+        "no_wdelay",
+        "crossmnt",
+        "nohide",
+        "hide",
+        "fsid=root",
+        "acl",
+        "no_acl",
     ];
     for (i, l) in text.lines().enumerate() {
         let l = l.trim();
@@ -472,21 +709,36 @@ fn exports(text: &str, paths: Paths) -> Result<(), String> {
         for c in it {
             clients += 1;
             let (host, opts) = match c.split_once('(') {
-                Some((h, o)) => (h, o.strip_suffix(')').ok_or_else(|| at("a client without )"))?),
+                Some((h, o)) => (
+                    h,
+                    o.strip_suffix(')')
+                        .ok_or_else(|| at("a client without )"))?,
+                ),
                 None => (c, ""),
             };
             if host.is_empty()
                 || host.len() > 253
-                || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-*?/:[]@".contains(&b))
+                || !host
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-*?/:[]@".contains(&b))
             {
                 return Err(at("a client name"));
             }
             for o in opts.split(',').filter(|o| !o.is_empty()) {
-                let numeric = |p: &str| o.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()));
+                let numeric = |p: &str| {
+                    o.strip_prefix(p)
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit()))
+                };
                 let sec = o.strip_prefix("sec=").is_some_and(|s| {
-                    s.split(':').all(|m| matches!(m, "sys" | "krb5" | "krb5i" | "krb5p"))
+                    s.split(':')
+                        .all(|m| matches!(m, "sys" | "krb5" | "krb5i" | "krb5p"))
                 });
-                if !(OPTS.contains(&o) || numeric("anonuid=") || numeric("anongid=") || numeric("fsid=") || sec) {
+                if !(OPTS.contains(&o)
+                    || numeric("anonuid=")
+                    || numeric("anongid=")
+                    || numeric("fsid=")
+                    || sec)
+                {
                     return Err(at(&format!("the option {o} is not accepted")));
                 }
             }
@@ -501,13 +753,54 @@ fn exports(text: &str, paths: Paths) -> Result<(), String> {
 /// Statements `name args;` and blocks `name args { ... }` of an nginx file, `#` comments, quoted words.
 fn nginx(text: &str, paths: Paths) -> Result<(), String> {
     const ANY: &[&str] = &[
-        "server", "location", "listen", "server_name", "index", "autoindex", "autoindex_format", "autoindex_exact_size",
-        "autoindex_localtime", "dav_methods", "dav_ext_methods", "dav_ext_lock", "dav_ext_lock_zone", "dav_access",
-        "create_full_put_path", "client_max_body_size", "auth_basic", "auth_digest", "auth_pam", "auth_pam_service_name",
-        "auth_ldap", "auth_ldap_servers", "ldap_server", "url", "binddn", "binddn_passwd", "base_dn", "filter",
-        "require_group", "require", "connect_timeout", "group_attribute", "group_attribute_is_dn", "satisfy", "allow",
-        "deny", "add_header", "ssl_protocols", "ssl_ciphers", "ssl_prefer_server_ciphers", "ssl_session_cache",
-        "ssl_session_tickets", "ssl_session_timeout", "http2", "limit_req_zone", "limit_req", "starttls", "client_body_timeout",
+        "server",
+        "location",
+        "listen",
+        "server_name",
+        "index",
+        "autoindex",
+        "autoindex_format",
+        "autoindex_exact_size",
+        "autoindex_localtime",
+        "dav_methods",
+        "dav_ext_methods",
+        "dav_ext_lock",
+        "dav_ext_lock_zone",
+        "dav_access",
+        "create_full_put_path",
+        "client_max_body_size",
+        "auth_basic",
+        "auth_digest",
+        "auth_pam",
+        "auth_pam_service_name",
+        "auth_ldap",
+        "auth_ldap_servers",
+        "ldap_server",
+        "url",
+        "binddn",
+        "binddn_passwd",
+        "base_dn",
+        "filter",
+        "require_group",
+        "require",
+        "connect_timeout",
+        "group_attribute",
+        "group_attribute_is_dn",
+        "satisfy",
+        "allow",
+        "deny",
+        "add_header",
+        "ssl_protocols",
+        "ssl_ciphers",
+        "ssl_prefer_server_ciphers",
+        "ssl_session_cache",
+        "ssl_session_tickets",
+        "ssl_session_timeout",
+        "http2",
+        "limit_req_zone",
+        "limit_req",
+        "starttls",
+        "client_body_timeout",
     ];
     let toks = nginx_tokens(text)?;
     let mut depth = 0i32;
@@ -532,7 +825,10 @@ fn nginx(text: &str, paths: Paths) -> Result<(), String> {
             args.push(toks[i].clone());
             i += 1;
         }
-        let end = toks.get(i).map(String::as_str).ok_or("a statement without ; or {")?;
+        let end = toks
+            .get(i)
+            .map(String::as_str)
+            .ok_or("a statement without ; or {")?;
         if end == "}" {
             return Err("a statement without ;".into());
         }
@@ -540,7 +836,8 @@ fn nginx(text: &str, paths: Paths) -> Result<(), String> {
         if end == "{" {
             depth += 1;
         }
-        let under = |p: &str, dirs: &[&str]| dirs.iter().any(|d| p.starts_with(d)) && !p.contains("..");
+        let under =
+            |p: &str, dirs: &[&str]| dirs.iter().any(|d| p.starts_with(d)) && !p.contains("..");
         let arg = |n: usize| args.get(n).map(String::as_str).unwrap_or("");
         match name.as_str() {
             "root" | "alias" => {
@@ -563,9 +860,17 @@ fn nginx(text: &str, paths: Paths) -> Result<(), String> {
                     return Err(format!("{name}: only files of /var/log/nginx/"));
                 }
             }
-            "ssl_certificate" | "ssl_certificate_key" | "ssl_trusted_certificate" | "ssl_dhparam" => {
-                if !under(arg(0), &["/etc/ssl/", "/etc/nginx/ssl/", "/etc/letsencrypt/"]) {
-                    return Err(format!("{name}: only /etc/ssl, /etc/nginx/ssl or /etc/letsencrypt"));
+            "ssl_certificate"
+            | "ssl_certificate_key"
+            | "ssl_trusted_certificate"
+            | "ssl_dhparam" => {
+                if !under(
+                    arg(0),
+                    &["/etc/ssl/", "/etc/nginx/ssl/", "/etc/letsencrypt/"],
+                ) {
+                    return Err(format!(
+                        "{name}: only /etc/ssl, /etc/nginx/ssl or /etc/letsencrypt"
+                    ));
                 }
             }
             n if ANY.contains(&n) => {}
@@ -624,20 +929,69 @@ fn nginx_tokens(text: &str) -> Result<Vec<String>, String> {
     }
     flush(&mut cur, &mut out);
     // quoted words lose their marker: they are arguments only
-    Ok(out.into_iter().map(|t| t.trim_start_matches('\u{1}').to_string()).collect())
+    Ok(out
+        .into_iter()
+        .map(|t| t.trim_start_matches('\u{1}').to_string())
+        .collect())
 }
 
 /// ProFTPD: `Directive args` lines, `<Block args>` ... `</Block>`.
 fn proftpd(text: &str, paths: Paths) -> Result<(), String> {
     const ANY: &[&str] = &[
-        "servername", "servertype", "port", "defaultaddress", "masqueradeaddress", "passiveports", "maxclients",
-        "maxclientsperhost", "timeoutidle", "timeoutstalled", "timeoutlogin", "umask", "rootlogin", "requirevalidshell",
-        "usereversedns", "useipv6", "serverident", "authorder", "hidefiles", "denyfilter", "allowforeignaddress",
-        "allowoverwrite", "displaylogin", "displaychdir", "listoptions", "logformat", "useralias", "allowuser", "allowall",
-        "denyall", "denyuser", "alloweveryone", "tlsengine", "tlsrequired", "tlsprotocol", "tlscipher", "tlsciphersuite",
-        "tlsverifyclient", "tlsrenegotiate", "tlsoptions", "quotaengine", "maxinstances", "defaultserver", "order",
-        "allowgroup", "denygroup", "requirevalidshell", "allowstorerestart", "allowretrievesrestart", "transferrate",
-        "maxloginattempts", "showsymlinks", "ident lookups", "identlookups",
+        "servername",
+        "servertype",
+        "port",
+        "defaultaddress",
+        "masqueradeaddress",
+        "passiveports",
+        "maxclients",
+        "maxclientsperhost",
+        "timeoutidle",
+        "timeoutstalled",
+        "timeoutlogin",
+        "umask",
+        "rootlogin",
+        "requirevalidshell",
+        "usereversedns",
+        "useipv6",
+        "serverident",
+        "authorder",
+        "hidefiles",
+        "denyfilter",
+        "allowforeignaddress",
+        "allowoverwrite",
+        "displaylogin",
+        "displaychdir",
+        "listoptions",
+        "logformat",
+        "useralias",
+        "allowuser",
+        "allowall",
+        "denyall",
+        "denyuser",
+        "alloweveryone",
+        "tlsengine",
+        "tlsrequired",
+        "tlsprotocol",
+        "tlscipher",
+        "tlsciphersuite",
+        "tlsverifyclient",
+        "tlsrenegotiate",
+        "tlsoptions",
+        "quotaengine",
+        "maxinstances",
+        "defaultserver",
+        "order",
+        "allowgroup",
+        "denygroup",
+        "requirevalidshell",
+        "allowstorerestart",
+        "allowretrievesrestart",
+        "transferrate",
+        "maxloginattempts",
+        "showsymlinks",
+        "ident lookups",
+        "identlookups",
     ];
     let mut stack: Vec<String> = vec![];
     for (i, raw) in text.lines().enumerate() {
@@ -647,21 +1001,32 @@ fn proftpd(text: &str, paths: Paths) -> Result<(), String> {
             continue;
         }
         if let Some(b) = l.strip_prefix("</") {
-            let b = b.strip_suffix('>').ok_or_else(|| at("a block end".into()))?.to_ascii_lowercase();
+            let b = b
+                .strip_suffix('>')
+                .ok_or_else(|| at("a block end".into()))?
+                .to_ascii_lowercase();
             if stack.pop().as_deref() != Some(b.as_str()) {
                 return Err(at("a block end that does not match".into()));
             }
             continue;
         }
         if let Some(b) = l.strip_prefix('<') {
-            let b = b.strip_suffix('>').ok_or_else(|| at("a block start".into()))?;
+            let b = b
+                .strip_suffix('>')
+                .ok_or_else(|| at("a block start".into()))?;
             let mut w = b.split_whitespace();
             let name = w.next().unwrap_or("").to_ascii_lowercase();
             let arg = w.collect::<Vec<_>>().join(" ");
             match name.as_str() {
                 "anonymous" | "directory" => {
                     let p = arg.trim_end_matches("/*");
-                    if !(p.is_empty() || p == "~" || path_tilde(p) || paths(p) || arg == "/*" || arg == "~/*") {
+                    if !(p.is_empty()
+                        || p == "~"
+                        || path_tilde(p)
+                        || paths(p)
+                        || arg == "/*"
+                        || arg == "~/*")
+                    {
                         return Err(at(format!("<{name}> path is not below a NAS root")));
                     }
                 }
@@ -688,7 +1053,10 @@ fn proftpd(text: &str, paths: Paths) -> Result<(), String> {
                 }
             }
             "authuserfile" | "authgroupfile" => {
-                if !(rest.starts_with("/etc/proftpd/") && rest.ends_with(".passwd") && !rest.contains("..")) {
+                if !(rest.starts_with("/etc/proftpd/")
+                    && rest.ends_with(".passwd")
+                    && !rest.contains(".."))
+                {
                     return Err(at(format!("{d}: only /etc/proftpd/*.passwd")));
                 }
             }
@@ -698,12 +1066,19 @@ fn proftpd(text: &str, paths: Paths) -> Result<(), String> {
                     return Err(at(format!("{d}: only files of /var/log/")));
                 }
             }
-            "tlsrsacertificatefile" | "tlsrsacertificatekeyfile" | "tlscacertificatefile" | "tlsecdsacertificatefile"
+            "tlsrsacertificatefile"
+            | "tlsrsacertificatekeyfile"
+            | "tlscacertificatefile"
+            | "tlsecdsacertificatefile"
             | "tlsecdsacertificatekeyfile" => {
-                if !(rest.starts_with("/etc/ssl/") || rest.starts_with("/etc/proftpd/") || rest.starts_with("/etc/letsencrypt/"))
+                if !(rest.starts_with("/etc/ssl/")
+                    || rest.starts_with("/etc/proftpd/")
+                    || rest.starts_with("/etc/letsencrypt/"))
                     || rest.contains("..")
                 {
-                    return Err(at(format!("{d}: only /etc/ssl, /etc/proftpd or /etc/letsencrypt")));
+                    return Err(at(format!(
+                        "{d}: only /etc/ssl, /etc/proftpd or /etc/letsencrypt"
+                    )));
                 }
             }
             "quotalimittable" | "quotatallytable" => {
@@ -742,7 +1117,9 @@ fn sshd(text: &str, paths: Paths) -> Result<(), String> {
                     .strip_prefix("Group ")
                     .or_else(|| rest.strip_prefix("User "))
                     .is_some_and(|names| {
-                        names.split(',').all(|n| crate::proto::NasName::new(n).is_ok())
+                        names
+                            .split(',')
+                            .all(|n| crate::proto::NasName::new(n).is_ok())
                     });
                 if !ok {
                     return Err(at("Match needs Group or User and plain names".into()));
@@ -759,7 +1136,11 @@ fn sshd(text: &str, paths: Paths) -> Result<(), String> {
                     return Err(at("ForceCommand: only internal-sftp".into()));
                 }
             }
-            "x11forwarding" | "allowtcpforwarding" | "permittunnel" | "allowagentforwarding" | "permittty" => {
+            "x11forwarding"
+            | "allowtcpforwarding"
+            | "permittunnel"
+            | "allowagentforwarding"
+            | "permittty" => {
                 if rest != "no" {
                     return Err(at(format!("{d}: only no")));
                 }
@@ -772,7 +1153,10 @@ fn sshd(text: &str, paths: Paths) -> Result<(), String> {
 
 /// The few tags of an Avahi service file, one tag per element, no entity, no external reference.
 fn avahi(text: &str) -> Result<(), String> {
-    if text.contains("<!ENTITY") || text.contains("<!ELEMENT") || text.contains("SYSTEM \"") && !text.contains("avahi-service.dtd") {
+    if text.contains("<!ENTITY")
+        || text.contains("<!ELEMENT")
+        || text.contains("SYSTEM \"") && !text.contains("avahi-service.dtd")
+    {
         return Err("a DTD of its own".into());
     }
     let mut rest = text;
@@ -789,7 +1173,15 @@ fn avahi(text: &str) -> Result<(), String> {
             || tag.starts_with("!--")
             || matches!(
                 name,
-                "service-group" | "name" | "service" | "type" | "subtype" | "domain-name" | "host-name" | "port" | "txt-record"
+                "service-group"
+                    | "name"
+                    | "service"
+                    | "type"
+                    | "subtype"
+                    | "domain-name"
+                    | "host-name"
+                    | "port"
+                    | "txt-record"
             );
         if !ok || (tag.starts_with("!--") && !tag.ends_with("--")) {
             return Err(format!("the element <{name}> is not accepted"));

@@ -2,11 +2,12 @@
 //!
 //! Manages NFS exports for Unix/Linux file sharing.
 
+use crate::nas::privops;
 use crate::nas::shares::{NasShare, NfsClient, NfsExportConfig, NfsSecurity};
 use crate::nas::AccessLevel;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ConfigTarget, ServiceVerb};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 /// NFS global configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -131,7 +132,7 @@ impl NfsServerManager {
     /// Create a new NFS server manager
     pub fn new() -> Self {
         Self {
-            exports_path: "/etc/exports".to_string(),
+            exports_path: "/etc/exports.d/horcrux.exports".to_string(),
             global_config: NfsGlobalConfig::default(),
         }
     }
@@ -279,32 +280,21 @@ impl NfsServerManager {
 
     /// Write exports file
     async fn write_exports(&self, content: &str) -> Result<()> {
-        tokio::fs::write(&self.exports_path, content)
+        // the helper checks every line, installs the file and runs `exportfs -ra`; a refusal keeps the old file
+        privops::install(ConfigTarget::NfsExports, "horcrux", content)
             .await
             .map_err(|e| Error::Internal(format!("Failed to write exports: {}", e)))
     }
 
     /// Refresh exports (exportfs -ra)
     pub async fn refresh_exports(&self) -> Result<()> {
-        let output = Command::new("exportfs")
-            .args(["-ra"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("exportfs failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("exportfs failed: {}", stderr)));
-        }
-
-        Ok(())
+        let current = self.read_exports().await?;
+        self.write_exports(&current).await
     }
 
     /// List current exports
     pub async fn list_exports(&self) -> Result<Vec<String>> {
-        let output = Command::new("exportfs")
-            .args(["-v"])
-            .output()
+        let output = privops::probe("exportfs", &["-v"])
             .await
             .map_err(|e| Error::Internal(format!("exportfs failed: {}", e)))?;
 
@@ -350,9 +340,7 @@ impl NfsServerManager {
 
         // Fallback: parse showmount output
         if clients.is_empty() {
-            let output = Command::new("showmount")
-                .args(["--all", "--no-headers"])
-                .output()
+            let output = privops::probe("showmount", &["--all", "--no-headers"])
                 .await
                 .ok();
 
@@ -504,12 +492,7 @@ impl NfsServerManager {
     }
 
     async fn check_process(name: &str) -> bool {
-        Command::new("pgrep")
-            .arg(name)
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        privops::process_running(name, false)
     }
 
     async fn check_nfs_threads() -> bool {
@@ -520,7 +503,7 @@ impl NfsServerManager {
     }
 
     async fn get_nfs_version() -> Option<String> {
-        let output = Command::new("rpcinfo").args(["-p"]).output().await.ok()?;
+        let output = privops::probe("rpcinfo", &["-p"]).await.ok()?;
 
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -542,59 +525,18 @@ impl NfsServerManager {
         // Write NFS config
         self.write_nfs_config().await?;
 
-        // Try systemd first
-        let systemd_result = Command::new("systemctl")
-            .args(["start", "nfs-server"])
-            .output()
-            .await;
-
-        if let Ok(output) = systemd_result {
-            if output.status.success() {
-                return Ok(());
-            }
+        if privops::service("nfs-server", ServiceVerb::Start).await? {
+            Ok(())
+        } else {
+            Err(Error::Internal(
+                "Failed to start the NFS server".to_string(),
+            ))
         }
-
-        // Try OpenRC
-        let openrc_result = Command::new("rc-service")
-            .args(["nfs", "start"])
-            .output()
-            .await;
-
-        if let Ok(output) = openrc_result {
-            if output.status.success() {
-                return Ok(());
-            }
-        }
-
-        // Direct start
-        let _ = Command::new("rpc.statd").output().await;
-        let _ = Command::new("rpc.mountd").output().await;
-        let _ = Command::new("rpc.nfsd")
-            .arg(self.global_config.threads.to_string())
-            .output()
-            .await;
-
-        Ok(())
     }
 
     /// Stop NFS services
     pub async fn stop(&self) -> Result<()> {
-        // Try systemd first
-        let _ = Command::new("systemctl")
-            .args(["stop", "nfs-server"])
-            .output()
-            .await;
-
-        // Try OpenRC
-        let _ = Command::new("rc-service")
-            .args(["nfs", "stop"])
-            .output()
-            .await;
-
-        // Direct stop
-        let _ = Command::new("rpc.nfsd").arg("0").output().await;
-        let _ = Command::new("pkill").arg("rpc.mountd").output().await;
-
+        let _ = privops::service("nfs-server", ServiceVerb::Stop).await;
         Ok(())
     }
 
@@ -612,7 +554,7 @@ impl NfsServerManager {
         // Write /etc/nfs.conf (for newer nfs-utils)
         let nfs_conf = render_nfs_conf(g);
 
-        let _ = tokio::fs::write("/etc/nfs.conf", &nfs_conf).await;
+        let _ = privops::install(ConfigTarget::NfsConf, "horcrux", &nfs_conf).await;
 
         // Write idmapd.conf if NFSv4 domain is set
         if let Some(ref domain) = g.nfsv4_domain {
@@ -640,43 +582,28 @@ Method = nsswitch
         self.global_config.nfsv4_domain = Some(domain.to_string());
         self.write_nfs_config().await?;
 
-        // Restart idmapd
-        let _ = Command::new("nfsidmap").args(["-c"]).output().await;
-
         Ok(())
     }
 
     /// Unexport a specific path
     pub async fn unexport(&self, path: &str) -> Result<()> {
-        let output = Command::new("exportfs")
-            .args(["-u", path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("exportfs failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to unexport: {}", stderr)));
-        }
-
-        Ok(())
+        let exports = self.read_exports().await?;
+        let kept: String = exports
+            .lines()
+            .filter(|l| l.split_whitespace().next() != Some(path))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        self.write_exports(&kept).await
     }
 
     /// Export a specific path to specific client
     pub async fn export_to_client(&self, path: &str, client: &str, options: &str) -> Result<()> {
-        let spec = format!("{}:{}", client, path);
-        let output = Command::new("exportfs")
-            .args(["-o", options, &spec])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("exportfs failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to export: {}", stderr)));
+        let mut exports = self.read_exports().await?;
+        if !exports.is_empty() && !exports.ends_with('\n') {
+            exports.push('\n');
         }
-
-        Ok(())
+        exports.push_str(&format!("{} {}({})\n", path, client, options));
+        self.write_exports(&exports).await
     }
 
     /// Get NFS operation statistics
@@ -734,9 +661,6 @@ Method = nsswitch
 
     /// Flush NFS caches
     pub async fn flush_caches(&self) -> Result<()> {
-        // Flush idmapd cache
-        let _ = Command::new("nfsidmap").args(["-c"]).output().await;
-
         // Clear auth cache
         let _ = tokio::fs::write("/proc/net/rpc/auth.unix.ip/flush", "1").await;
 

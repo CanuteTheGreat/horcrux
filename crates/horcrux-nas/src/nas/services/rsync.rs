@@ -2,10 +2,11 @@
 //!
 //! Manages rsyncd for efficient backup and sync operations.
 
+use crate::nas::privops;
 use crate::nas::shares::NasShare;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::ConfigTarget;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 /// Rsync module configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,7 +99,7 @@ impl RsyncManager {
     /// Create a new rsync manager
     pub fn new() -> Self {
         Self {
-            config_path: "/etc/rsyncd.conf".to_string(),
+            config_path: "/etc/rsyncd.d/nas.conf".to_string(),
             global_config: RsyncGlobalConfig::default(),
         }
     }
@@ -220,7 +221,7 @@ max connections = {}
     /// Write configuration
     pub async fn write_config(&self, modules: &[RsyncModule]) -> Result<()> {
         let config = self.generate_config(modules);
-        tokio::fs::write(&self.config_path, config)
+        privops::install(ConfigTarget::Rsyncd, "nas", &config)
             .await
             .map_err(|e| Error::Internal(format!("Failed to write rsyncd.conf: {}", e)))
     }
@@ -255,28 +256,7 @@ max connections = {}
 
     /// Check if rsyncd is running
     pub async fn is_running(&self) -> bool {
-        let output = Command::new("systemctl")
-            .args(["is-active", "rsyncd"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if out.status.success() {
-                return true;
-            }
-        }
-
-        // Try OpenRC
-        let output = Command::new("rc-service")
-            .args(["rsyncd", "status"])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            return out.status.success();
-        }
-
-        false
+        privops::running("rsync").await
     }
 
     /// Get rsync service status
@@ -440,30 +420,18 @@ max connections = {}
         module_name: &str,
         users: &[(String, String)],
     ) -> Result<String> {
-        let secrets_path = format!("/etc/rsyncd.secrets.{}", module_name);
+        let name = module_name.to_ascii_lowercase();
+        let secrets_path = format!("/etc/rsyncd.d/{}.secrets", name);
 
         let mut content = String::new();
         for (user, password) in users {
             content.push_str(&format!("{}:{}\n", user, password));
         }
 
-        tokio::fs::write(&secrets_path, &content)
+        // root-owned, mode 0600
+        privops::install(ConfigTarget::RsyncSecrets, &name, &content)
             .await
             .map_err(|e| Error::Internal(format!("Failed to write secrets file: {}", e)))?;
-
-        // Set permissions to 600
-        let output = Command::new("chmod")
-            .args(["600", &secrets_path])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if !out.status.success() {
-                return Err(Error::Internal(
-                    "Failed to set secrets file permissions".to_string(),
-                ));
-            }
-        }
 
         Ok(secrets_path)
     }
@@ -475,9 +443,16 @@ max connections = {}
         user: &str,
         password: &str,
     ) -> Result<()> {
-        let mut content = tokio::fs::read_to_string(secrets_path)
-            .await
-            .unwrap_or_default();
+        let mut content = match tokio::fs::read_to_string(secrets_path).await {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(e) => {
+                return Err(Error::Internal(format!(
+                    "Failed to read secrets file: {}",
+                    e
+                )))
+            }
+        };
 
         // Remove existing entry for this user if any
         let lines: Vec<&str> = content
@@ -491,9 +466,7 @@ max connections = {}
         }
         content.push_str(&format!("{}:{}\n", user, password));
 
-        tokio::fs::write(secrets_path, content)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to write secrets file: {}", e)))
+        write_secrets(secrets_path, &content).await
     }
 
     /// Remove a user from a secrets file
@@ -509,9 +482,7 @@ max connections = {}
 
         let new_content = lines.join("\n") + "\n";
 
-        tokio::fs::write(secrets_path, new_content)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to write secrets file: {}", e)))
+        write_secrets(secrets_path, &new_content).await
     }
 
     /// Set global configuration
@@ -537,4 +508,16 @@ impl Default for RsyncManager {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// A secrets file by its path (`/etc/rsyncd.d/NAME.secrets`), written by the helper.
+async fn write_secrets(path: &str, content: &str) -> Result<()> {
+    let name = std::path::Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".secrets"))
+        .ok_or_else(|| Error::Validation("not a secrets file of /etc/rsyncd.d".to_string()))?;
+    privops::install(ConfigTarget::RsyncSecrets, name, content)
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to write secrets file: {}", e)))
 }

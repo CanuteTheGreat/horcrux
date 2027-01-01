@@ -19,10 +19,49 @@ pub mod ldap;
 #[cfg(any(feature = "ad", feature = "kerberos", feature = "ldap"))]
 mod probe;
 
+use crate::nas::privops;
 use crate::nas::QuotaLimit;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::NasUserAct;
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
+
+fn nm(s: &str) -> Result<horcrux_helper::proto::NasName> {
+    privops::name(s)
+}
+
+fn names(v: &[String]) -> Result<Vec<horcrux_helper::proto::NasName>> {
+    v.iter().map(|g| nm(g)).collect()
+}
+
+fn val<T, E: std::fmt::Display>(r: std::result::Result<T, E>) -> Result<T> {
+    r.map_err(|e| Error::Validation(e.to_string()))
+}
+
+/// The optional fields of an account as the helper takes them.
+type AccountFields = (
+    Option<horcrux_helper::proto::AbsPath>,
+    Option<horcrux_helper::proto::NasShell>,
+    Option<horcrux_helper::proto::NasComment>,
+);
+
+fn fields(user: &NasUser, default_shell: bool) -> Result<AccountFields> {
+    use horcrux_helper::proto::*;
+    Ok((
+        user.home_directory
+            .as_deref()
+            .map(|h| val(AbsPath::new(h)))
+            .transpose()?,
+        match user.shell.as_deref() {
+            Some(s) => Some(val(NasShell::new(s))?),
+            None if default_shell => None,
+            None => None,
+        },
+        user.full_name
+            .as_deref()
+            .map(|n| val(NasComment::new(n)))
+            .transpose()?,
+    ))
+}
 
 /// NAS User definition
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -143,44 +182,18 @@ impl AuthManager {
 
     /// Create a system user from NasUser
     pub async fn create_system_user(&self, user: &NasUser) -> Result<()> {
-        // Create the user with useradd
-        let mut cmd = Command::new("useradd");
-        cmd.arg("-u").arg(user.uid.to_string());
-        cmd.arg("-g").arg(&user.primary_group);
-
-        if !user.groups.is_empty() {
-            cmd.arg("-G").arg(user.groups.join(","));
-        }
-
-        if let Some(ref home) = user.home_directory {
-            cmd.arg("-d").arg(home);
-            cmd.arg("-m"); // Create home directory
-        }
-
-        if let Some(ref shell) = user.shell {
-            cmd.arg("-s").arg(shell);
-        } else {
-            cmd.arg("-s").arg("/sbin/nologin");
-        }
-
-        if let Some(ref name) = user.full_name {
-            cmd.arg("-c").arg(name);
-        }
-
-        cmd.arg(&user.username);
-
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to create user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // User might already exist
-            if !stderr.contains("already exists") {
-                return Err(Error::Internal(format!("useradd failed: {}", stderr)));
-            }
-        }
+        let (home, shell, comment) = fields(user, true)?;
+        privops::user(NasUserAct::UserAdd {
+            name: nm(&user.username)?,
+            uid: user.uid,
+            group: nm(&user.primary_group)?,
+            groups: names(&user.groups)?,
+            home,
+            shell,
+            comment,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to create user: {}", e)))?;
 
         // Set up SMB password if enabled
         #[cfg(feature = "smb")]
@@ -198,103 +211,47 @@ impl AuthManager {
 
     /// Delete a system user
     pub async fn delete_system_user(&self, user: &NasUser) -> Result<()> {
-        // Remove SMB user first
-        #[cfg(feature = "smb")]
-        {
-            let _ = Command::new("smbpasswd")
-                .args(["-x", &user.username])
-                .output()
-                .await;
-        }
-
-        // Delete the system user
-        let output = Command::new("userdel")
-            .args(["-r", &user.username]) // -r removes home directory
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to delete user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("does not exist") {
-                return Err(Error::Internal(format!("userdel failed: {}", stderr)));
-            }
-        }
-
+        privops::user(NasUserAct::UserRemove {
+            name: nm(&user.username)?,
+            smb: cfg!(feature = "smb"),
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to delete user: {}", e)))?;
         Ok(())
     }
 
     /// Create a system group from NasGroup
     pub async fn create_system_group(&self, group: &NasGroup) -> Result<()> {
-        let output = Command::new("groupadd")
-            .args(["-g", &group.gid.to_string(), &group.name])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to create group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("already exists") {
-                return Err(Error::Internal(format!("groupadd failed: {}", stderr)));
-            }
-        }
-
-        // Add members to the group
-        for member in &group.members {
-            let _ = Command::new("usermod")
-                .args(["-aG", &group.name, member])
-                .output()
-                .await;
-        }
-
+        privops::user(NasUserAct::GroupAdd {
+            name: nm(&group.name)?,
+            gid: Some(group.gid),
+            members: names(&group.members)?,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to create group: {}", e)))?;
         Ok(())
     }
 
     /// Delete a system group
     pub async fn delete_system_group(&self, group: &NasGroup) -> Result<()> {
-        let output = Command::new("groupdel")
-            .arg(&group.name)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to delete group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("does not exist") {
-                return Err(Error::Internal(format!("groupdel failed: {}", stderr)));
-            }
-        }
-
+        privops::user(NasUserAct::GroupRemove {
+            name: nm(&group.name)?,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to delete group: {}", e)))?;
         Ok(())
     }
 
     /// Set user password (both Unix and SMB)
     pub async fn set_password(&self, user: &NasUser, password: &str) -> Result<()> {
-        // Set Unix password using chpasswd
-        let mut child = Command::new("chpasswd")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("Failed to spawn chpasswd: {}", e)))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(format!("{}:{}\n", user.username, password).as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write to chpasswd: {}", e)))?;
-        }
-
-        child
-            .wait()
-            .await
-            .map_err(|e| Error::Internal(format!("chpasswd failed: {}", e)))?;
-
-        // Set SMB password if enabled
-        #[cfg(feature = "smb")]
-        if user.smb_enabled {
-            self.set_smb_password(user, password).await?;
-        }
-
+        privops::user(NasUserAct::SetPassword {
+            name: nm(&user.username)?,
+            password: val(horcrux_helper::proto::NasPassword::new(password))?,
+            unix: true,
+            smb: cfg!(feature = "smb") && user.smb_enabled,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to set password: {}", e)))?;
         Ok(())
     }
 
@@ -302,85 +259,31 @@ impl AuthManager {
     #[cfg(feature = "smb")]
     async fn setup_smb_user(&self, user: &NasUser) -> Result<()> {
         // Enable user in smbpasswd (without setting password)
-        let output = Command::new("smbpasswd")
-            .args(["-a", "-n", &user.username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to add SMB user: {}", e)))?;
-
-        if !output.status.success() {
-            tracing::warn!(
-                "smbpasswd failed for user {}: {}",
-                user.username,
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if let Err(e) = privops::user(NasUserAct::SmbAdd {
+            name: nm(&user.username)?,
+        })
+        .await
+        {
+            tracing::warn!("smbpasswd failed for user {}: {}", user.username, e);
         }
-
-        Ok(())
-    }
-
-    /// Set SMB password
-    #[cfg(feature = "smb")]
-    async fn set_smb_password(&self, user: &NasUser, password: &str) -> Result<()> {
-        let mut child = Command::new("smbpasswd")
-            .args(["-a", "-s", &user.username])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("Failed to spawn smbpasswd: {}", e)))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            // smbpasswd expects password twice
-            stdin
-                .write_all(format!("{}\n{}\n", password, password).as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write to smbpasswd: {}", e)))?;
-        }
-
-        child
-            .wait()
-            .await
-            .map_err(|e| Error::Internal(format!("smbpasswd failed: {}", e)))?;
-
         Ok(())
     }
 
     /// Set up SSH authorized keys
     async fn setup_ssh_keys(&self, user: &NasUser) -> Result<()> {
-        if let Some(ref home) = user.home_directory {
-            let ssh_dir = format!("{}/.ssh", home);
-            let auth_keys = format!("{}/authorized_keys", ssh_dir);
-
-            // Create .ssh directory
-            tokio::fs::create_dir_all(&ssh_dir)
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to create .ssh directory: {}", e)))?;
-
-            // Write authorized_keys
-            let keys_content = user.ssh_public_keys.join("\n");
-            tokio::fs::write(&auth_keys, keys_content)
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write authorized_keys: {}", e)))?;
-
-            // Set permissions
-            Command::new("chmod")
-                .args(["700", &ssh_dir])
-                .output()
-                .await?;
-            Command::new("chmod")
-                .args(["600", &auth_keys])
-                .output()
-                .await?;
-            Command::new("chown")
-                .args([
-                    "-R",
-                    &format!("{}:{}", user.username, user.primary_group),
-                    &ssh_dir,
-                ])
-                .output()
-                .await?;
+        if user.home_directory.is_some() {
+            let keys = user
+                .ssh_public_keys
+                .iter()
+                .map(|k| val(horcrux_helper::proto::NasSshKey::new(k.trim())))
+                .collect::<Result<Vec<_>>>()?;
+            privops::user(NasUserAct::SshKeys {
+                name: nm(&user.username)?,
+                keys,
+            })
+            .await
+            .map_err(|e| Error::Internal(format!("Failed to write authorized_keys: {}", e)))?;
         }
-
         Ok(())
     }
 
@@ -601,37 +504,17 @@ impl AuthManager {
 
     /// Update a system user
     pub async fn update_system_user(&self, user: &NasUser) -> Result<()> {
-        let mut cmd = Command::new("usermod");
-
-        cmd.arg("-g").arg(&user.primary_group);
-
-        if !user.groups.is_empty() {
-            cmd.arg("-G").arg(user.groups.join(","));
-        }
-
-        if let Some(ref home) = user.home_directory {
-            cmd.arg("-d").arg(home);
-        }
-
-        if let Some(ref shell) = user.shell {
-            cmd.arg("-s").arg(shell);
-        }
-
-        if let Some(ref name) = user.full_name {
-            cmd.arg("-c").arg(name);
-        }
-
-        cmd.arg(&user.username);
-
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to update user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("usermod failed: {}", stderr)));
-        }
+        let (home, shell, comment) = fields(user, false)?;
+        privops::user(NasUserAct::UserUpdate {
+            name: nm(&user.username)?,
+            group: nm(&user.primary_group)?,
+            groups: names(&user.groups)?,
+            home,
+            shell,
+            comment,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to update user: {}", e)))?;
 
         // Update SSH keys if needed
         if user.ssh_enabled && !user.ssh_public_keys.is_empty() {
@@ -643,83 +526,49 @@ impl AuthManager {
 
     /// Add a user to a group
     pub async fn add_user_to_group(&self, username: &str, group: &str) -> Result<()> {
-        let output = Command::new("usermod")
-            .args(["-aG", group, username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to add user to group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("usermod failed: {}", stderr)));
-        }
-
+        privops::user(NasUserAct::GroupMember {
+            group: nm(group)?,
+            user: nm(username)?,
+            add: true,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to add user to group: {}", e)))?;
         Ok(())
     }
 
     /// Remove a user from a group
     pub async fn remove_user_from_group(&self, username: &str, group: &str) -> Result<()> {
-        let output = Command::new("gpasswd")
-            .args(["-d", username, group])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to remove user from group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("gpasswd failed: {}", stderr)));
-        }
-
+        privops::user(NasUserAct::GroupMember {
+            group: nm(group)?,
+            user: nm(username)?,
+            add: false,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to remove user from group: {}", e)))?;
         Ok(())
     }
 
     /// Enable a user account
     pub async fn enable_user(&self, username: &str) -> Result<()> {
-        let output = Command::new("usermod")
-            .args(["-U", username]) // Unlock
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to enable user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("usermod failed: {}", stderr)));
-        }
-
-        // Also enable SMB access
-        #[cfg(feature = "smb")]
-        {
-            let _ = Command::new("smbpasswd")
-                .args(["-e", username])
-                .output()
-                .await;
-        }
-
+        privops::user(NasUserAct::UserLock {
+            name: nm(username)?,
+            lock: false,
+            smb: cfg!(feature = "smb"),
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to enable user: {}", e)))?;
         Ok(())
     }
 
     /// Disable a user account
     pub async fn disable_user(&self, username: &str) -> Result<()> {
-        let output = Command::new("usermod")
-            .args(["-L", username]) // Lock
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to disable user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("usermod failed: {}", stderr)));
-        }
-
-        // Also disable SMB access
-        #[cfg(feature = "smb")]
-        {
-            let _ = Command::new("smbpasswd")
-                .args(["-d", username])
-                .output()
-                .await;
-        }
-
+        privops::user(NasUserAct::UserLock {
+            name: nm(username)?,
+            lock: true,
+            smb: cfg!(feature = "smb"),
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to disable user: {}", e)))?;
         Ok(())
     }
 
@@ -733,27 +582,33 @@ impl AuthManager {
         self.get_system_group(name).await.is_ok()
     }
 
-    /// Get all groups a user belongs to
+    /// Get all groups a user belongs to (from the group database; no program)
     pub async fn get_user_groups(&self, username: &str) -> Result<Vec<String>> {
-        let output = Command::new("groups")
-            .arg(username)
-            .output()
+        let passwd = tokio::fs::read_to_string("/etc/passwd")
             .await
-            .map_err(|e| Error::Internal(format!("Failed to get user groups: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(Error::NotFound(format!("User '{}' not found", username)));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        // Output format: "username : group1 group2 group3"
-        let groups: Vec<String> = stdout
-            .split(':')
-            .nth(1)
-            .map(|s| s.split_whitespace().map(|g| g.to_string()).collect())
             .unwrap_or_default();
-
-        Ok(groups)
+        let primary = passwd.lines().find_map(|l| {
+            let f: Vec<&str> = l.split(':').collect();
+            (f.len() >= 4 && f[0] == username).then(|| f[3].to_string())
+        });
+        let Some(primary) = primary else {
+            return Err(Error::NotFound(format!("User '{}' not found", username)));
+        };
+        let group_file = tokio::fs::read_to_string("/etc/group")
+            .await
+            .unwrap_or_default();
+        let mut out = Vec::new();
+        for l in group_file.lines() {
+            let f: Vec<&str> = l.split(':').collect();
+            if f.len() >= 3
+                && (f[2] == primary
+                    || f.get(3)
+                        .is_some_and(|m| m.split(',').any(|m| m == username)))
+            {
+                out.push(f[0].to_string());
+            }
+        }
+        Ok(out)
     }
 
     /// Verify a password against the system shadow database (Unix auth).
@@ -828,12 +683,13 @@ impl AuthManager {
         // Check SMB status
         #[cfg(feature = "smb")]
         let smb_enabled = {
-            let output = Command::new("pdbedit")
-                .args(["-L", "-u", username])
-                .output()
-                .await;
-
-            output.map(|o| o.status.success()).unwrap_or(false)
+            match nm(username) {
+                Ok(name) => privops::user(NasUserAct::SmbQuery { name: Some(name) })
+                    .await
+                    .map(|v| v["ok"] == true)
+                    .unwrap_or(false),
+                Err(_) => false,
+            }
         };
 
         #[cfg(not(feature = "smb"))]

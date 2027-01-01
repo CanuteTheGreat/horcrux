@@ -122,7 +122,9 @@ fn managed_group(ctx: &Ctx, name: &NasName) -> Result<Gr, OpError> {
         .find(|g| g.name == name.as_str())
         .ok_or_else(|| OpError::failed(format!("no group {}", name.as_str())))?;
     if ctx.enforce && g.gid < id_min(ctx) {
-        return Err(OpError::refused("not a NAS group (gid below the NAS range)"));
+        return Err(OpError::refused(
+            "not a NAS group (gid below the NAS range)",
+        ));
     }
     Ok(g)
 }
@@ -343,13 +345,23 @@ pub fn user(ctx: &Ctx, act: &NasUserAct) -> OpResult {
             }
             a.extend([
                 "-s".into(),
-                shell.as_ref().map_or("/sbin/nologin", |s| s.as_str()).into(),
+                shell
+                    .as_ref()
+                    .map_or("/sbin/nologin", |s| s.as_str())
+                    .into(),
             ]);
             if let Some(c) = comment {
                 a.extend(["-c".into(), c.as_str().into()]);
             }
             a.push(name.as_str().into());
-            let r = run_tool(&own::san_tool(ctx, "useradd"), &a, None, None, &[], TOOL_SECS)?;
+            let r = run_tool(
+                &own::san_tool(ctx, "useradd"),
+                &a,
+                None,
+                None,
+                &[],
+                TOOL_SECS,
+            )?;
             ok_or_fail("useradd", r)
         }
         NasUserAct::UserUpdate {
@@ -386,7 +398,14 @@ pub fn user(ctx: &Ctx, act: &NasUserAct) -> OpResult {
                 a.extend(["-c".into(), c.as_str().into()]);
             }
             a.push(name.as_str().into());
-            let r = run_tool(&own::san_tool(ctx, "usermod"), &a, None, None, &[], TOOL_SECS)?;
+            let r = run_tool(
+                &own::san_tool(ctx, "usermod"),
+                &a,
+                None,
+                None,
+                &[],
+                TOOL_SECS,
+            )?;
             ok_or_fail("usermod", r)
         }
         NasUserAct::UserRemove { name, smb } => {
@@ -435,7 +454,10 @@ pub fn user(ctx: &Ctx, act: &NasUserAct) -> OpResult {
         }
         NasUserAct::SmbAdd { name } => {
             managed_user(ctx, name)?;
-            ok_or_fail("smbpasswd", tool(ctx, "smbpasswd", &["-a", "-n", name.as_str()])?)
+            ok_or_fail(
+                "smbpasswd",
+                tool(ctx, "smbpasswd", &["-a", "-n", name.as_str()])?,
+            )
         }
         NasUserAct::SmbSwitch { name, enable } => {
             managed_user(ctx, name)?;
@@ -453,11 +475,7 @@ pub fn user(ctx: &Ctx, act: &NasUserAct) -> OpResult {
             }
             None => Ok(tool(ctx, "pdbedit", &["-L", "-v"])?.json()),
         },
-        NasUserAct::GroupAdd {
-            name,
-            gid,
-            members,
-        } => group_add(ctx, name, *gid, members),
+        NasUserAct::GroupAdd { name, gid, members } => group_add(ctx, name, *gid, members),
         NasUserAct::GroupRemove { name } => {
             if !groups(ctx).iter().any(|g| g.name == name.as_str()) {
                 return Ok(serde_json::json!({"ok": true, "absent": true}));
@@ -498,7 +516,13 @@ fn set_password(
 ) -> OpResult {
     let pw = password.expose();
     if unix {
-        let r = tool_in(ctx, "chpasswd", &[], &format!("{}:{pw}\n", name.as_str()), pw)?;
+        let r = tool_in(
+            ctx,
+            "chpasswd",
+            &[],
+            &format!("{}:{pw}\n", name.as_str()),
+            pw,
+        )?;
         ok_or_fail("chpasswd", r)?;
     }
     if smb {
@@ -516,7 +540,9 @@ fn set_password(
 
 fn group_add(ctx: &Ctx, name: &NasName, gid: Option<u32>, members: &[NasName]) -> OpResult {
     if name.as_str() == NAS_GROUP || name.as_str().starts_with("horcrux-") {
-        return Err(OpError::refused("that group name belongs to Horcrux itself"));
+        return Err(OpError::refused(
+            "that group name belongs to Horcrux itself",
+        ));
     }
     let all = groups(ctx);
     if let Some(g) = all.iter().find(|g| g.name == name.as_str()) {
@@ -548,7 +574,14 @@ fn group_add(ctx: &Ctx, name: &NasName, gid: Option<u32>, members: &[NasName]) -
         a.extend(["-g".into(), g.to_string()]);
     }
     a.push(name.as_str().into());
-    let r = run_tool(&own::san_tool(ctx, "groupadd"), &a, None, None, &[], TOOL_SECS)?;
+    let r = run_tool(
+        &own::san_tool(ctx, "groupadd"),
+        &a,
+        None,
+        None,
+        &[],
+        TOOL_SECS,
+    )?;
     let out = ok_or_fail("groupadd", r)?;
     for m in members {
         let _ = group_member(ctx, name, m);
@@ -695,7 +728,13 @@ const MAX_ENTRIES: u64 = 20_000_000;
 
 /// Every entry below the directory, by handles relative to it. Links are never followed (they are skipped: `chown -R` of this
 /// kind changes what a link points at only through the link itself, which a swap could aim anywhere). Other file types are skipped.
-fn walk(dir: RawFd, uid: Option<u32>, gid: Option<u32>, mode: Option<u32>, depth: u32) -> Result<u64, OpError> {
+fn walk(
+    dir: RawFd,
+    uid: Option<u32>,
+    gid: Option<u32>,
+    mode: Option<u32>,
+    depth: u32,
+) -> Result<u64, OpError> {
     if depth > MAX_DEPTH {
         return Err(OpError::failed("directory tree too deep"));
     }
@@ -780,7 +819,11 @@ fn run_acl(
             "setfacl",
             vec![
                 "-x".into(),
-                format!("{}:{}", if *group { "group" } else { "user" }, name.as_str()),
+                format!(
+                    "{}:{}",
+                    if *group { "group" } else { "user" },
+                    name.as_str()
+                ),
                 via,
             ],
             None,
@@ -844,9 +887,19 @@ fn ssh_keys(ctx: &Ctx, pw: &Pw, keys: Vec<&str>) -> OpResult {
     let open_at = |dir: RawFd, n: &str, fl: i32, mode: u32| -> Result<std::fs::File, OpError> {
         let c = cs(n);
         // SAFETY: openat with a NUL-terminated name relative to a descriptor held here
-        let fd = unsafe { nix::libc::openat(dir, c.as_ptr(), fl | nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC, mode) };
+        let fd = unsafe {
+            nix::libc::openat(
+                dir,
+                c.as_ptr(),
+                fl | nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC,
+                mode,
+            )
+        };
         if fd < 0 {
-            return Err(OpError::failed(format!("{n}: {}", std::io::Error::last_os_error())));
+            return Err(OpError::failed(format!(
+                "{n}: {}",
+                std::io::Error::last_os_error()
+            )));
         }
         // SAFETY: a new descriptor nothing else owns
         Ok(unsafe { std::fs::File::from_raw_fd(fd) })
@@ -855,10 +908,16 @@ fn ssh_keys(ctx: &Ctx, pw: &Pw, keys: Vec<&str>) -> OpResult {
     // SAFETY: mkdirat with a NUL-terminated name
     unsafe { nix::libc::mkdirat(h, c.as_ptr(), 0o700) };
     let ssh = open_at(h, ".ssh", nix::libc::O_RDONLY | nix::libc::O_DIRECTORY, 0)?;
-    let (u, g) = (Some(nix::unistd::Uid::from_raw(pw.uid)), Some(nix::unistd::Gid::from_raw(pw.gid)));
+    let (u, g) = (
+        Some(nix::unistd::Uid::from_raw(pw.uid)),
+        Some(nix::unistd::Gid::from_raw(pw.gid)),
+    );
     nix::unistd::fchown(ssh.as_raw_fd(), u, g).map_err(|e| OpError::failed(e.to_string()))?;
-    nix::sys::stat::fchmod(ssh.as_raw_fd(), nix::sys::stat::Mode::from_bits_truncate(0o700))
-        .map_err(|e| OpError::failed(e.to_string()))?;
+    nix::sys::stat::fchmod(
+        ssh.as_raw_fd(),
+        nix::sys::stat::Mode::from_bits_truncate(0o700),
+    )
+    .map_err(|e| OpError::failed(e.to_string()))?;
     let tmp = "authorized_keys.hx-new";
     let ct = cs(tmp);
     // SAFETY: unlinkat of a name in the directory held here
@@ -871,15 +930,23 @@ fn ssh_keys(ctx: &Ctx, pw: &Pw, keys: Vec<&str>) -> OpResult {
     )?;
     let mut body = keys.join("\n");
     body.push('\n');
-    f.write_all(body.as_bytes()).map_err(|e| OpError::failed(e.to_string()))?;
-    nix::unistd::fchown(f.as_raw_fd(), u, g).map_err(|e| OpError::failed(e.to_string()))?;
-    nix::sys::stat::fchmod(f.as_raw_fd(), nix::sys::stat::Mode::from_bits_truncate(0o600))
+    f.write_all(body.as_bytes())
         .map_err(|e| OpError::failed(e.to_string()))?;
+    nix::unistd::fchown(f.as_raw_fd(), u, g).map_err(|e| OpError::failed(e.to_string()))?;
+    nix::sys::stat::fchmod(
+        f.as_raw_fd(),
+        nix::sys::stat::Mode::from_bits_truncate(0o600),
+    )
+    .map_err(|e| OpError::failed(e.to_string()))?;
     let dst = cs("authorized_keys");
     // SAFETY: renameat inside the directory held here
-    let r = unsafe { nix::libc::renameat(ssh.as_raw_fd(), ct.as_ptr(), ssh.as_raw_fd(), dst.as_ptr()) };
+    let r =
+        unsafe { nix::libc::renameat(ssh.as_raw_fd(), ct.as_ptr(), ssh.as_raw_fd(), dst.as_ptr()) };
     if r != 0 {
-        return Err(OpError::failed(format!("rename: {}", std::io::Error::last_os_error())));
+        return Err(OpError::failed(format!(
+            "rename: {}",
+            std::io::Error::last_os_error()
+        )));
     }
     Ok(serde_json::json!({"ok": true}))
 }

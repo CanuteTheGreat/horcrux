@@ -2,15 +2,18 @@
 //!
 //! Manages POSIX and NFSv4 ACLs on shares.
 
+use crate::nas::privops;
 use crate::nas::shares::{AclEntry, AclFlags, AclPermissions, AclType};
 use horcrux_common::{Error, Result};
-use tokio::process::Command;
+use horcrux_helper::proto::{AclChange, Nfs4AclSpec, PosixAclSpec};
+
+fn posix(spec: &str) -> Result<PosixAclSpec> {
+    PosixAclSpec::new(spec).map_err(|e| Error::Validation(e.to_string()))
+}
 
 /// Get POSIX ACLs for a path
 pub async fn get_posix_acl(path: &str) -> Result<Vec<AclEntry>> {
-    let output = Command::new("getfacl")
-        .args(["--omit-header", "--absolute-names", path])
-        .output()
+    let output = privops::probe("getfacl", &["--omit-header", "--absolute-names", path])
         .await
         .map_err(|e| Error::Internal(format!("getfacl failed: {}", e)))?;
 
@@ -74,16 +77,17 @@ pub async fn set_posix_acl(path: &str, entries: &[AclEntry]) -> Result<()> {
             continue;
         }
 
-        let output = Command::new("setfacl")
-            .args(["-m", &acl_spec, path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-        }
+        privops::path_acl(
+            path,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::Modify {
+                spec: posix(&acl_spec)?,
+            }),
+        )
+        .await?;
     }
 
     Ok(())
@@ -118,16 +122,7 @@ fn format_posix_acl_spec(entry: &AclEntry) -> String {
 
 /// Remove POSIX ACL from path
 pub async fn remove_posix_acl(path: &str) -> Result<()> {
-    let output = Command::new("setfacl")
-        .args(["-b", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-    }
+    privops::path_acl(path, None, None, None, false, Some(AclChange::RemoveAll {})).await?;
 
     Ok(())
 }
@@ -137,16 +132,17 @@ pub async fn set_default_acl(path: &str, entries: &[AclEntry]) -> Result<()> {
     for entry in entries {
         let acl_spec = format!("d:{}", format_posix_acl_spec(entry));
 
-        let output = Command::new("setfacl")
-            .args(["-m", &acl_spec, path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-        }
+        privops::path_acl(
+            path,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::Modify {
+                spec: posix(&acl_spec)?,
+            }),
+        )
+        .await?;
     }
 
     Ok(())
@@ -155,9 +151,7 @@ pub async fn set_default_acl(path: &str, entries: &[AclEntry]) -> Result<()> {
 /// Get NFSv4 ACLs (ZFS)
 #[cfg(feature = "nas-zfs")]
 pub async fn get_nfsv4_acl(path: &str) -> Result<Vec<AclEntry>> {
-    let output = Command::new("nfs4_getfacl")
-        .arg(path)
-        .output()
+    let output = privops::probe("nfs4_getfacl", &[path])
         .await
         .map_err(|e| Error::Internal(format!("nfs4_getfacl failed: {}", e)))?;
 
@@ -238,16 +232,17 @@ pub async fn set_nfsv4_acl(path: &str, entries: &[AclEntry]) -> Result<()> {
     for entry in entries {
         let acl_spec = format_nfsv4_acl_spec(entry);
 
-        let output = Command::new("nfs4_setfacl")
-            .args(["-a", &acl_spec, path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("nfs4_setfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("nfs4_setfacl failed: {}", stderr)));
-        }
+        privops::path_acl(
+            path,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::Nfs4Add {
+                spec: Nfs4AclSpec::new(&acl_spec).map_err(|e| Error::Validation(e.to_string()))?,
+            }),
+        )
+        .await?;
     }
 
     Ok(())
@@ -318,16 +313,7 @@ fn format_nfsv4_acl_spec(entry: &AclEntry) -> String {
 /// Remove all NFSv4 ACLs from a path
 #[cfg(feature = "nas-zfs")]
 pub async fn remove_nfsv4_acl(path: &str) -> Result<()> {
-    let output = Command::new("nfs4_setfacl")
-        .args(["-s", "A::OWNER@:rwatTnNcCoy", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("nfs4_setfacl failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("nfs4_setfacl failed: {}", stderr)));
-    }
+    privops::path_acl(path, None, None, None, false, Some(AclChange::Nfs4Reset {})).await?;
 
     Ok(())
 }
@@ -396,16 +382,17 @@ impl AclManager {
                 continue;
             }
 
-            let output = Command::new("setfacl")
-                .args(["-R", "-m", &acl_spec, path])
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-            }
+            privops::path_acl(
+                path,
+                None,
+                None,
+                None,
+                true,
+                Some(AclChange::Modify {
+                    spec: posix(&acl_spec)?,
+                }),
+            )
+            .await?;
         }
 
         Ok(())
@@ -413,40 +400,18 @@ impl AclManager {
 
     /// Copy ACLs from one path to another
     pub async fn copy_acl(&self, src: &str, dst: &str) -> Result<()> {
-        let output = Command::new("getfacl")
-            .args(["--omit-header", "--absolute-names", src])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("getfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(Error::Internal("Failed to get source ACL".to_string()));
-        }
-
-        let mut setfacl = Command::new("setfacl")
-            .args(["--set-file=-", dst])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("setfacl spawn failed: {}", e)))?;
-
-        if let Some(mut stdin) = setfacl.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(&output.stdout)
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write ACL: {}", e)))?;
-        }
-
-        let status = setfacl
-            .wait()
-            .await
-            .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-        if !status.success() {
-            return Err(Error::Internal("Failed to set destination ACL".to_string()));
-        }
-
-        Ok(())
+        privops::path_acl(
+            dst,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::CopyFrom {
+                src: horcrux_helper::proto::AbsPath::new(src)
+                    .map_err(|e| Error::Validation(e.to_string()))?,
+            }),
+        )
+        .await
     }
 
     /// Grant read access to a user
@@ -499,16 +464,18 @@ impl AclManager {
 
     /// Revoke access for a user
     pub async fn revoke_user(&self, path: &str, user: &str) -> Result<()> {
-        let output = Command::new("setfacl")
-            .args(["-x", &format!("user:{}", user), path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-        }
+        privops::path_acl(
+            path,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::RemoveEntry {
+                group: false,
+                name: privops::name(user)?,
+            }),
+        )
+        .await?;
 
         Ok(())
     }
@@ -531,16 +498,18 @@ impl AclManager {
 
     /// Revoke access for a group
     pub async fn revoke_group(&self, path: &str, group: &str) -> Result<()> {
-        let output = Command::new("setfacl")
-            .args(["-x", &format!("group:{}", group), path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("setfacl failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("setfacl failed: {}", stderr)));
-        }
+        privops::path_acl(
+            path,
+            None,
+            None,
+            None,
+            false,
+            Some(AclChange::RemoveEntry {
+                group: true,
+                name: privops::name(group)?,
+            }),
+        )
+        .await?;
 
         Ok(())
     }

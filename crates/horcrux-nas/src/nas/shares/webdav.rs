@@ -3,8 +3,10 @@
 //! Manages WebDAV access via nginx with full SSL/TLS support,
 //! authentication, CalDAV/CardDAV extensions, and lock management.
 
+use crate::nas::privops;
 use crate::nas::shares::{NasShare, WebDavConfig};
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ConfigTarget, ServiceVerb};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use tokio::process::Command;
@@ -326,7 +328,46 @@ pub struct WebDavManager {
 /// Type alias for lowercase naming convention
 pub type WebdavManager = WebDavManager;
 
+const MANAGED_CONF_DIR: &str = "/etc/nginx/conf.d";
+const MANAGED_USERS_DIR: &str = "/etc/nginx/htpasswd";
+
 impl WebDavManager {
+    /// The packaged directories are written by the helper; a manager made with its own paths (tests, other layouts) writes them itself.
+    fn conf_managed(&self) -> bool {
+        self.nginx_conf_dir == MANAGED_CONF_DIR
+    }
+
+    fn users_managed(&self) -> bool {
+        self.htpasswd_dir == MANAGED_USERS_DIR
+    }
+
+    async fn install_conf(&self, id: &str, config: &str) -> Result<()> {
+        privops::install(
+            ConfigTarget::Nginx,
+            &format!("webdav-{}", privops::file_name(id)),
+            config,
+        )
+        .await
+        .map_err(|e| Error::Validation(format!("nginx configuration test failed: {}", e)))
+    }
+
+    async fn write_users(&self, share_id: &str, content: &str) -> Result<()> {
+        if self.users_managed() {
+            return privops::install(
+                ConfigTarget::NginxUsers,
+                &format!("webdav-{}", privops::file_name(share_id)),
+                content,
+            )
+            .await;
+        }
+        tokio::fs::write(
+            format!("{}/webdav-{}", self.htpasswd_dir, share_id),
+            content,
+        )
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to write htpasswd file: {}", e)))
+    }
+
     /// Create a new WebDAV manager
     pub fn new() -> Self {
         // Detect init system
@@ -380,13 +421,18 @@ impl WebDavManager {
 
     /// Initialize required directories
     pub async fn init(&self) -> Result<()> {
-        for dir in [
-            &self.nginx_conf_dir,
-            &self.sites_available_dir,
-            &self.sites_enabled_dir,
-            &self.htpasswd_dir,
-            &self.lock_db_dir,
-        ] {
+        let mut dirs = vec![&self.lock_db_dir];
+        if !self.conf_managed() {
+            dirs.extend([
+                &self.nginx_conf_dir,
+                &self.sites_available_dir,
+                &self.sites_enabled_dir,
+            ]);
+        }
+        if !self.users_managed() {
+            dirs.push(&self.htpasswd_dir);
+        }
+        for dir in dirs {
             tokio::fs::create_dir_all(dir).await.map_err(|e| {
                 Error::Internal(format!("Failed to create directory {}: {}", dir, e))
             })?;
@@ -397,6 +443,10 @@ impl WebDavManager {
     /// Add a WebDAV share with basic config
     pub async fn add_share(&self, share: &NasShare) -> Result<()> {
         let config = self.generate_nginx_config(share);
+        if self.conf_managed() {
+            self.install_conf(&share.id, &config).await?;
+            return self.reload_nginx().await;
+        }
         let conf_path = format!("{}/webdav-{}.conf", self.nginx_conf_dir, share.id);
 
         // Backup existing config
@@ -421,6 +471,16 @@ impl WebDavManager {
         extended_config: &ExtendedWebDavConfig,
     ) -> Result<()> {
         let config = self.generate_extended_nginx_config(share, extended_config);
+        if self.conf_managed() {
+            self.install_conf(&share.id, &config).await?;
+            if (extended_config.auth_type == WebDavAuthType::Basic
+                || extended_config.auth_type == WebDavAuthType::Digest)
+                && !Path::new(&format!("{}/webdav-{}", self.htpasswd_dir, share.id)).exists()
+            {
+                self.write_users(&share.id, "").await.ok();
+            }
+            return self.reload_nginx().await;
+        }
         let conf_path = format!("{}/webdav-{}.conf", self.sites_available_dir, share.id);
 
         // Backup existing config
@@ -458,6 +518,14 @@ impl WebDavManager {
 
     /// Remove a WebDAV share
     pub async fn remove_share(&self, share: &NasShare) -> Result<()> {
+        if self.conf_managed() {
+            let name = format!("webdav-{}", privops::file_name(&share.id));
+            privops::remove(ConfigTarget::Nginx, &name).await?;
+            if self.users_managed() {
+                privops::remove(ConfigTarget::NginxUsers, &name).await?;
+            }
+            return self.reload_nginx().await;
+        }
         // Remove from sites-enabled
         let enabled_path = format!("{}/webdav-{}.conf", self.sites_enabled_dir, share.id);
         if Path::new(&enabled_path).exists() {
@@ -899,9 +967,8 @@ location /webdav/{} {{
 
     /// Test nginx configuration
     pub async fn test_nginx_config(&self) -> Result<()> {
-        let output = Command::new("nginx")
-            .args(["-t"])
-            .output()
+        // an install through the helper has been checked by `nginx -t` already; this asks again, as whoever may read the files
+        let output = privops::probe("nginx", &["-t"])
             .await
             .map_err(|e| Error::Internal(format!("nginx test failed: {}", e)))?;
 
@@ -918,106 +985,47 @@ location /webdav/{} {{
 
     /// Reload nginx
     async fn reload_nginx(&self) -> Result<()> {
-        let output = Command::new("nginx")
-            .args(["-s", "reload"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("nginx reload failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("nginx reload failed: {}", stderr)));
+        if privops::service("nginx", ServiceVerb::Reload).await? {
+            Ok(())
+        } else {
+            Err(Error::Internal("nginx reload failed".to_string()))
         }
-
-        Ok(())
     }
 
     /// Start nginx service
     pub async fn start(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["start", "nginx"])
+        if privops::service("nginx", ServiceVerb::Start).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["nginx", "start"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to start nginx: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to start nginx: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to start nginx".to_string()))
         }
-
-        Ok(())
     }
 
     /// Stop nginx service
     pub async fn stop(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["stop", "nginx"])
+        if privops::service("nginx", ServiceVerb::Stop).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["nginx", "stop"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to stop nginx: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to stop nginx: {}", stderr)));
+            Err(Error::Internal("Failed to stop nginx".to_string()))
         }
-
-        Ok(())
     }
 
     /// Restart nginx service
     pub async fn restart(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["restart", "nginx"])
+        if privops::service("nginx", ServiceVerb::Restart).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["nginx", "restart"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to restart nginx: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to restart nginx: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to restart nginx".to_string()))
         }
-
-        Ok(())
     }
 
     /// Get WebDAV service status
     pub async fn get_status(&self) -> Result<WebDavStatus> {
         // Check if nginx is running
-        let nginx_running = Command::new("pgrep")
-            .args(["-x", "nginx"])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let nginx_running = privops::process_running("nginx", true);
 
         // Get nginx version
-        let nginx_version = Command::new("nginx")
-            .args(["-v"])
-            .output()
+        let nginx_version = privops::probe("nginx", &["-v"])
             .await
             .map(|o| {
                 let stderr = String::from_utf8_lossy(&o.stderr);
@@ -1030,9 +1038,7 @@ location /webdav/{} {{
             .unwrap_or_else(|_| "unknown".to_string());
 
         // Check DAV modules
-        let modules_output = Command::new("nginx")
-            .args(["-V"])
-            .output()
+        let modules_output = privops::probe("nginx", &["-V"])
             .await
             .map(|o| String::from_utf8_lossy(&o.stderr).to_string())
             .unwrap_or_default();
@@ -1078,88 +1084,84 @@ location /webdav/{} {{
 
     /// Get active connection count
     async fn get_connection_count(&self) -> Result<u32> {
-        // Try to get from nginx stub_status
-        let output = Command::new("curl")
-            .args(["-s", "http://127.0.0.1/nginx_status"])
-            .output()
-            .await;
+        // the stub_status page of the local nginx, read over a plain TCP connection
+        if let Some(n) = Self::stub_status_connections().await {
+            return Ok(n);
+        }
 
-        if let Ok(output) = output {
-            if output.status.success() {
-                let content = String::from_utf8_lossy(&output.stdout);
-                // Parse "Active connections: N"
-                if let Some(line) = content.lines().next() {
-                    if let Some(count) = line.split(':').nth(1) {
-                        if let Ok(n) = count.trim().parse() {
-                            return Ok(n);
-                        }
+        // Fallback to counting nginx worker processes
+        let mut n = 0u32;
+        if let Ok(dir) = std::fs::read_dir("/proc") {
+            for e in dir.flatten() {
+                if let Ok(c) = std::fs::read_to_string(e.path().join("comm")) {
+                    if c.trim_end() == "nginx" {
+                        n += 1;
                     }
                 }
             }
         }
+        Ok(n)
+    }
 
-        // Fallback to counting nginx worker processes
-        let output = Command::new("pgrep")
-            .args(["-c", "nginx"])
-            .output()
+    async fn stub_status_connections() -> Option<u32> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut s = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            tokio::net::TcpStream::connect("127.0.0.1:80"),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        s.write_all(b"GET /nginx_status HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
             .await
-            .map_err(|e| Error::Internal(format!("Failed to count connections: {}", e)))?;
-
-        let count_str = String::from_utf8_lossy(&output.stdout);
-        Ok(count_str.trim().parse().unwrap_or(0))
+            .ok()?;
+        let mut body = String::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            s.read_to_string(&mut body),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        let body = body.split("\r\n\r\n").nth(1)?;
+        body.lines().next()?.split(':').nth(1)?.trim().parse().ok()
     }
 
     /// Add a user to htpasswd file
     pub async fn add_user(&self, share_id: &str, username: &str, password: &str) -> Result<()> {
-        let htpasswd_path = format!("{}/webdav-{}", self.htpasswd_dir, share_id);
-
-        // Check if file exists to determine -c flag
-        let create_flag = if !Path::new(&htpasswd_path).exists() {
-            vec!["-c"]
-        } else {
-            vec![]
-        };
-
-        let mut args = create_flag;
-        args.extend(["-b", &htpasswd_path, username, password]);
-
-        let output = Command::new("htpasswd")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to add user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to add user: {}", stderr)));
+        if username.is_empty() || username.contains([':', '\n', '\r']) {
+            return Err(Error::Validation("invalid user name".to_string()));
         }
+        let hash = pwhash::bcrypt::hash(password)
+            .map_err(|e| Error::Internal(format!("Failed to add user: {}", e)))?;
+        let mut content = self.read_users(share_id).await.unwrap_or_default();
+        content = Self::without_user(&content, username);
+        content.push_str(&format!("{}:{}\n", username, hash));
+        self.write_users(share_id, &content).await
+    }
 
-        Ok(())
+    async fn read_users(&self, share_id: &str) -> Option<String> {
+        tokio::fs::read_to_string(format!("{}/webdav-{}", self.htpasswd_dir, share_id))
+            .await
+            .ok()
+    }
+
+    fn without_user(content: &str, username: &str) -> String {
+        content
+            .lines()
+            .filter(|l| l.split(':').next() != Some(username))
+            .map(|l| format!("{l}\n"))
+            .collect()
     }
 
     /// Remove a user from htpasswd file
     pub async fn remove_user(&self, share_id: &str, username: &str) -> Result<()> {
-        let htpasswd_path = format!("{}/webdav-{}", self.htpasswd_dir, share_id);
-
-        if !Path::new(&htpasswd_path).exists() {
-            return Err(Error::NotFound("htpasswd file not found".to_string()));
-        }
-
-        let output = Command::new("htpasswd")
-            .args(["-D", &htpasswd_path, username])
-            .output()
+        let content = self
+            .read_users(share_id)
             .await
-            .map_err(|e| Error::Internal(format!("Failed to remove user: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to remove user: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            .ok_or_else(|| Error::NotFound("htpasswd file not found".to_string()))?;
+        self.write_users(share_id, &Self::without_user(&content, username))
+            .await
     }
 
     /// Update a user's password
@@ -1169,27 +1171,10 @@ location /webdav/{} {{
         username: &str,
         password: &str,
     ) -> Result<()> {
-        let htpasswd_path = format!("{}/webdav-{}", self.htpasswd_dir, share_id);
-
-        if !Path::new(&htpasswd_path).exists() {
+        if self.read_users(share_id).await.is_none() {
             return Err(Error::NotFound("htpasswd file not found".to_string()));
         }
-
-        let output = Command::new("htpasswd")
-            .args(["-b", &htpasswd_path, username, password])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to update password: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to update password: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        self.add_user(share_id, username, password).await
     }
 
     /// Verify user credentials
@@ -1199,19 +1184,21 @@ location /webdav/{} {{
         username: &str,
         password: &str,
     ) -> Result<bool> {
-        let htpasswd_path = format!("{}/webdav-{}", self.htpasswd_dir, share_id);
-
-        if !Path::new(&htpasswd_path).exists() {
+        let Some(content) = self.read_users(share_id).await else {
             return Ok(false);
-        }
-
-        let output = Command::new("htpasswd")
-            .args(["-vb", &htpasswd_path, username, password])
-            .output()
+        };
+        let Some(hash) = content.lines().find_map(|l| {
+            l.split_once(':')
+                .filter(|(u, _)| *u == username)
+                .map(|(_, h)| h.to_string())
+        }) else {
+            return Ok(false);
+        };
+        let password = password.to_string();
+        // crypt(3) formats (bcrypt, MD5, SHA-2) are checked here; an old `$apr1$` entry is served by nginx but not verified here
+        tokio::task::spawn_blocking(move || pwhash::unix::verify(password.as_bytes(), &hash))
             .await
-            .map_err(|e| Error::Internal(format!("Failed to verify user: {}", e)))?;
-
-        Ok(output.status.success())
+            .map_err(|e| Error::Internal(format!("Failed to verify user: {}", e)))
     }
 
     /// List users in htpasswd file
@@ -1259,17 +1246,11 @@ location /webdav/{} {{
             return Ok(vec![]);
         }
 
-        let output = Command::new("tail")
-            .args(["-n", &limit.to_string(), &log_path])
-            .output()
+        let text = tokio::fs::read_to_string(&log_path)
             .await
             .map_err(|e| Error::Internal(format!("Failed to read access log: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(vec![]);
-        }
-
-        let content = String::from_utf8_lossy(&output.stdout);
+        let all: Vec<&str> = text.lines().collect();
+        let content = all[all.len().saturating_sub(limit)..].join("\n");
         let connections: Vec<WebDavConnection> = content
             .lines()
             .filter_map(|line| self.parse_access_log_line(line))
@@ -1470,81 +1451,27 @@ location /webdav/{} {{
         group: &str,
         mode: &str,
     ) -> Result<()> {
-        // Set ownership
-        let output = Command::new("chown")
-            .args(["-R", &format!("{}:{}", owner, group), path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("chown failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("chown failed: {}", stderr)));
-        }
-
-        // Set permissions
-        let output = Command::new("chmod")
-            .args(["-R", mode, path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("chmod failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("chmod failed: {}", stderr)));
-        }
-
-        Ok(())
+        // ownership, then mode, both recursive, below the NAS roots of the helper's policy
+        privops::path_acl(path, Some(owner), Some(group), None, true, None).await?;
+        privops::path_acl(path, None, None, Some(privops::octal(mode)?), true, None).await
     }
 
     /// Enable WebDAV service at boot
     pub async fn enable(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["enable", "nginx"])
+        if privops::service("nginx", ServiceVerb::BootEnable).await? {
+            Ok(())
         } else {
-            ("rc-update", vec!["add", "nginx", "default"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to enable nginx: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to enable nginx: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to enable nginx".to_string()))
         }
-
-        Ok(())
     }
 
     /// Disable WebDAV service at boot
     pub async fn disable(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["disable", "nginx"])
+        if privops::service("nginx", ServiceVerb::BootDisable).await? {
+            Ok(())
         } else {
-            ("rc-update", vec!["del", "nginx", "default"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to disable nginx: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to disable nginx: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to disable nginx".to_string()))
         }
-
-        Ok(())
     }
 }
 

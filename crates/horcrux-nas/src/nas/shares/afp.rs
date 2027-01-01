@@ -2,8 +2,10 @@
 //!
 //! Manages Netatalk configuration for macOS file sharing and Time Machine support.
 
+use crate::nas::privops;
 use crate::nas::shares::NasShare;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ConfigTarget, ServiceVerb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::process::Command;
@@ -77,7 +79,7 @@ impl AfpManager {
     /// Create a new AFP manager
     pub fn new() -> Self {
         Self {
-            config_path: "/etc/netatalk/afp.conf".to_string(),
+            config_path: "/etc/netatalk/horcrux.d/nas.conf".to_string(),
             global_config: AfpGlobalConfig::default(),
             shares: Vec::new(),
         }
@@ -96,19 +98,7 @@ impl AfpManager {
     /// Disconnect a session by PID
     pub async fn disconnect_session(&self, pid: u32) -> Result<()> {
         // Send SIGTERM to the AFP session process
-        let output = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to kill AFP session: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to terminate AFP session {}: {}",
-                pid, stderr
-            )));
-        }
+        privops::terminate_session(pid, &["afpd"])?;
 
         Ok(())
     }
@@ -286,7 +276,7 @@ impl AfpManager {
 
     /// Write config file
     async fn write_config(&self, content: &str) -> Result<()> {
-        tokio::fs::write(&self.config_path, content)
+        privops::install(ConfigTarget::Netatalk, "nas", content)
             .await
             .map_err(|e| Error::Internal(format!("Failed to write afp.conf: {}", e)))
     }
@@ -296,17 +286,9 @@ impl AfpManager {
         if !self.is_running().await {
             return Ok(());
         }
-        // Send SIGHUP to netatalk
-        let output = Command::new("pkill")
-            .args(["-HUP", "netatalk"])
-            .output()
-            .await;
-
-        match output {
-            Ok(out) if out.status.success() => Ok(()),
-            Ok(_) => Ok(()), // netatalk might not be running
-            Err(e) => Err(Error::Internal(format!("Failed to reload Netatalk: {}", e))),
-        }
+        // netatalk might not be running any more: not an error
+        let _ = privops::service("netatalk", ServiceVerb::Reload).await;
+        Ok(())
     }
 
     /// Start Netatalk
@@ -329,12 +311,7 @@ impl AfpManager {
 
     /// Check if Netatalk is running
     pub async fn is_running(&self) -> bool {
-        let output = Command::new("pgrep").arg("netatalk").output().await;
-
-        match output {
-            Ok(out) => out.status.success(),
-            Err(_) => false,
-        }
+        privops::process_running("netatalk", false)
     }
 
     /// Get Netatalk status
@@ -382,24 +359,13 @@ impl AfpManager {
     pub async fn write_full_config(&self, shares: &[NasShare]) -> Result<()> {
         let config = self.generate_config(shares);
 
-        // Backup existing config
-        if tokio::fs::metadata(&self.config_path).await.is_ok() {
-            let backup_path = format!("{}.bak", self.config_path);
-            let _ = tokio::fs::copy(&self.config_path, &backup_path).await;
-        }
-
-        // Ensure directory exists
-        if let Some(parent) = std::path::Path::new(&self.config_path).parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
-        }
-
         self.write_config(&config).await?;
         self.reload().await
     }
 
     /// Get connected AFP clients
     pub async fn get_connections(&self) -> Result<Vec<AfpConnection>> {
-        let output = Command::new("afpstats").output().await;
+        let output = privops::probe("afpstats", &[]).await;
 
         if let Ok(out) = output {
             if out.status.success() {
@@ -409,7 +375,7 @@ impl AfpManager {
         }
 
         // Fallback: try macusers
-        let output = Command::new("macusers").output().await;
+        let output = privops::probe("macusers", &[]).await;
 
         if let Ok(out) = output {
             if out.status.success() {
@@ -461,15 +427,7 @@ impl AfpManager {
 
     /// Disconnect a specific client
     pub async fn disconnect_client(&self, pid: u32) -> Result<()> {
-        let output = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to disconnect client: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(Error::Internal("Failed to disconnect client".to_string()));
-        }
+        privops::terminate_session(pid, &["afpd"])?;
 
         Ok(())
     }
@@ -500,17 +458,13 @@ impl AfpManager {
                 service_name
             );
 
-            let avahi_path = "/etc/avahi/services/afpd.service";
-            let _ = tokio::fs::write(avahi_path, avahi_service).await;
+            let _ = privops::install(ConfigTarget::Avahi, "afpd", &avahi_service).await;
 
             // Reload avahi
-            let _ = Command::new("systemctl")
-                .args(["reload", "avahi-daemon"])
-                .output()
-                .await;
+            let _ = privops::service("avahi-daemon", ServiceVerb::Reload).await;
         } else {
             // Remove service file
-            let _ = tokio::fs::remove_file("/etc/avahi/services/afpd.service").await;
+            let _ = privops::remove(ConfigTarget::Avahi, "afpd").await;
         }
 
         Ok(())
@@ -543,16 +497,13 @@ impl AfpManager {
                 share_name, share_name
             );
 
-            let avahi_path = format!("/etc/avahi/services/timemachine-{}.service", share_name);
-            let _ = tokio::fs::write(&avahi_path, avahi_service).await;
+            let file = format!("timemachine-{}", privops::file_name(share_name));
+            let _ = privops::install(ConfigTarget::Avahi, &file, &avahi_service).await;
 
-            let _ = Command::new("systemctl")
-                .args(["reload", "avahi-daemon"])
-                .output()
-                .await;
+            let _ = privops::service("avahi-daemon", ServiceVerb::Reload).await;
         } else {
-            let avahi_path = format!("/etc/avahi/services/timemachine-{}.service", share_name);
-            let _ = tokio::fs::remove_file(&avahi_path).await;
+            let file = format!("timemachine-{}", privops::file_name(share_name));
+            let _ = privops::remove(ConfigTarget::Avahi, &file).await;
         }
 
         Ok(())
@@ -568,7 +519,7 @@ impl AfpManager {
 
         for bundle in sparse_bundles {
             // Get bundle size
-            let output = Command::new("du").args(["-sb", &bundle]).output().await;
+            let output = privops::probe("du", &["-sb", &bundle]).await;
 
             if let Ok(out) = output {
                 if out.status.success() {
@@ -603,8 +554,9 @@ impl AfpManager {
     }
 
     async fn find_sparse_bundles(path: &str) -> Result<Vec<String>> {
-        let output = Command::new("find")
-            .args([
+        let output = privops::probe(
+            "find",
+            &[
                 path,
                 "-maxdepth",
                 "2",
@@ -612,10 +564,10 @@ impl AfpManager {
                 "*.sparsebundle",
                 "-type",
                 "d",
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to find sparse bundles: {}", e)))?;
+            ],
+        )
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to find sparse bundles: {}", e)))?;
 
         if !output.status.success() {
             return Ok(Vec::new());
@@ -631,8 +583,9 @@ impl AfpManager {
         volume_path: &str,
         max_age_days: u32,
     ) -> Result<u32> {
-        let output = Command::new("find")
-            .args([
+        let output = privops::probe(
+            "find",
+            &[
                 volume_path,
                 "-maxdepth",
                 "2",
@@ -642,10 +595,10 @@ impl AfpManager {
                 "d",
                 "-mtime",
                 &format!("+{}", max_age_days),
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to find old backups: {}", e)))?;
+            ],
+        )
+        .await
+        .map_err(|e| Error::Internal(format!("Failed to find old backups: {}", e)))?;
 
         if !output.status.success() {
             return Ok(0);
@@ -664,7 +617,7 @@ impl AfpManager {
 
     /// Get Netatalk version
     pub async fn get_version(&self) -> Result<String> {
-        let output = Command::new("netatalk").args(["-V"]).output().await;
+        let output = privops::probe("netatalk", &["-V"]).await;
 
         if let Ok(out) = output {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -676,7 +629,7 @@ impl AfpManager {
         }
 
         // Try afpd
-        let output = Command::new("afpd").args(["-V"]).output().await;
+        let output = privops::probe("afpd", &["-V"]).await;
 
         if let Ok(out) = output {
             let stdout = String::from_utf8_lossy(&out.stdout);
@@ -774,35 +727,14 @@ impl AfpManager {
 
     /// Enable AFP globally
     pub async fn enable(&self) -> Result<()> {
-        // Enable service
-        let _ = Command::new("systemctl")
-            .args(["enable", "netatalk"])
-            .output()
-            .await;
-
-        let _ = Command::new("rc-update")
-            .args(["add", "netatalk", "default"])
-            .output()
-            .await;
-
+        let _ = privops::service("netatalk", ServiceVerb::BootEnable).await;
         self.start().await
     }
 
     /// Disable AFP globally
     pub async fn disable(&self) -> Result<()> {
         self.stop().await?;
-
-        // Disable service
-        let _ = Command::new("systemctl")
-            .args(["disable", "netatalk"])
-            .output()
-            .await;
-
-        let _ = Command::new("rc-update")
-            .args(["del", "netatalk"])
-            .output()
-            .await;
-
+        let _ = privops::service("netatalk", ServiceVerb::BootDisable).await;
         Ok(())
     }
 }

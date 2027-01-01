@@ -1432,6 +1432,8 @@ service_names!(ServiceUnit,
     NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
     Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",
     Docker => "docker", Incus => "incus",
+    Proftpd => "proftpd", Nginx => "nginx", AvahiDaemon => "avahi-daemon", Sshd => "sshd",
+    Rpcbind => "rpcbind", NfsMountd => "nfs-mountd",
 );
 service_names!(ServiceVerb,
     Start => "start", Stop => "stop", Restart => "restart",

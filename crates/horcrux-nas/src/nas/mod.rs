@@ -27,6 +27,7 @@
 pub mod auth;
 pub mod auto;
 pub mod monitoring;
+pub mod privops;
 pub mod scheduler;
 pub mod services;
 pub mod shares;

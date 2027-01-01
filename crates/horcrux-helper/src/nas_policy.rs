@@ -45,8 +45,12 @@ impl NasPolicy {
     /// Why a root is refused, if it is.
     pub fn bad_root(r: &std::path::Path) -> Option<String> {
         if !r.is_absolute()
-            || r.components()
-                .any(|c| matches!(c, std::path::Component::ParentDir | std::path::Component::CurDir))
+            || r.components().any(|c| {
+                matches!(
+                    c,
+                    std::path::Component::ParentDir | std::path::Component::CurDir
+                )
+            })
         {
             return Some(format!("{} is not a plain absolute path", r.display()));
         }

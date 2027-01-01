@@ -17,10 +17,10 @@ pub mod s3;
 #[cfg(feature = "timemachine")]
 pub mod timemachine;
 
+use crate::nas::privops;
 use crate::nas::ServiceStatus;
 use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 /// NAS service types
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -154,66 +154,41 @@ pub fn detect_init_system() -> InitSystem {
     }
 }
 
+/// The unit the helper knows a NAS service by (its policy list and the init scripts of both init systems).
+pub fn unit_name(service: &NasService) -> &'static str {
+    match service {
+        NasService::Winbindd => "winbind",
+        NasService::Rsyncd => "rsync",
+        NasService::Tgtd => "tgt",
+        s => s.service_name(),
+    }
+}
+
 /// Manage a NAS service
 pub async fn manage_service(service: &NasService, action: ServiceAction) -> Result<()> {
-    let init_system = detect_init_system();
-
-    match init_system {
-        InitSystem::Systemd => {
-            let output = Command::new("systemctl")
-                .args([action.as_str(), service.service_name()])
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to run systemctl: {}", e)))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!(
-                    "systemctl {} {} failed: {}",
-                    action.as_str(),
-                    service.service_name(),
-                    stderr
-                )));
-            }
-        }
-        InitSystem::OpenRC => {
-            let (cmd, args) = match action {
-                ServiceAction::Enable => {
-                    ("rc-update", vec!["add", service.openrc_name(), "default"])
-                }
-                ServiceAction::Disable => {
-                    ("rc-update", vec!["del", service.openrc_name(), "default"])
-                }
-                _ => ("rc-service", vec![service.openrc_name(), action.as_str()]),
-            };
-
-            let output = Command::new(cmd)
-                .args(&args)
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to run {}: {}", cmd, e)))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!(
-                    "{} {:?} failed: {}",
-                    cmd, args, stderr
-                )));
-            }
-        }
+    use horcrux_helper::proto::ServiceVerb;
+    let verb = match action {
+        ServiceAction::Start => ServiceVerb::Start,
+        ServiceAction::Stop => ServiceVerb::Stop,
+        ServiceAction::Restart => ServiceVerb::Restart,
+        ServiceAction::Reload => ServiceVerb::Reload,
+        ServiceAction::Enable => ServiceVerb::BootEnable,
+        ServiceAction::Disable => ServiceVerb::BootDisable,
+    };
+    if privops::service(unit_name(service), verb).await? {
+        Ok(())
+    } else {
+        Err(Error::Internal(format!(
+            "{} {} failed",
+            action.as_str(),
+            service.service_name()
+        )))
     }
-
-    Ok(())
 }
 
 /// Get service status
 pub async fn get_service_status(service: &NasService) -> Result<ServiceStatus> {
-    let init_system = detect_init_system();
-
-    let (running, enabled, pid) = match init_system {
-        InitSystem::Systemd => get_systemd_status(service).await?,
-        InitSystem::OpenRC => get_openrc_status(service).await?,
-    };
+    let (running, enabled, pid) = get_init_status(service).await?;
 
     // Get uptime and connections based on service type
     let (uptime_seconds, connections) = match service {
@@ -235,125 +210,40 @@ pub async fn get_service_status(service: &NasService) -> Result<ServiceStatus> {
     })
 }
 
-/// Check if a service is currently running by its raw process/unit name.
-///
-/// Tries systemd first (if present), then falls back to OpenRC's
-/// `rc-service`, matching Horcrux's Gentoo-first (OpenRC) target while
-/// still working on systemd-based test/dev hosts.
+/// Check if a service is currently running by its raw unit name (through the helper's service control).
 pub async fn is_service_running(name: &str) -> bool {
-    let systemd = Command::new("systemctl")
-        .args(["is-active", "--quiet", name])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    if systemd {
-        return true;
-    }
-
-    Command::new("rc-service")
-        .args([name, "status"])
-        .output()
-        .await
-        .map(|o| {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            stdout.contains("started") || stdout.contains("running")
-        })
-        .unwrap_or(false)
+    privops::running(name).await
 }
 
-/// Get systemd service status
-async fn get_systemd_status(service: &NasService) -> Result<(bool, bool, Option<u32>)> {
-    // Check if running
-    let is_active = Command::new("systemctl")
-        .args(["is-active", "--quiet", service.service_name()])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    // Check if enabled
-    let is_enabled = Command::new("systemctl")
-        .args(["is-enabled", "--quiet", service.service_name()])
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
-
-    // Get PID
-    let pid = if is_active {
-        let output = Command::new("systemctl")
-            .args([
-                "show",
-                "--property=MainPID",
-                "--value",
-                service.service_name(),
-            ])
-            .output()
-            .await
-            .ok();
-
-        output.and_then(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .trim()
-                .parse::<u32>()
-                .ok()
-                .filter(|&p| p > 0)
-        })
-    } else {
-        None
+/// Running, enabled at boot, and the pid from the service's pid file.
+async fn get_init_status(service: &NasService) -> Result<(bool, bool, Option<u32>)> {
+    use horcrux_helper::proto::ServiceVerb;
+    let unit = unit_name(service);
+    let is_active = privops::running(unit).await;
+    let is_enabled = match privops::call(horcrux_helper::proto::Op::ServiceControl {
+        unit: serde_json::from_value(unit.into()).map_err(|e| Error::Internal(e.to_string()))?,
+        verb: ServiceVerb::BootEnabled,
+    })
+    .await
+    {
+        // OpenRC answers the whole `rc-update show` table
+        Ok(v) if detect_init_system() == InitSystem::OpenRC => v["stdout"]
+            .as_str()
+            .is_some_and(|t| t.contains(service.openrc_name())),
+        Ok(v) => v["ok"] == true,
+        Err(_) => false,
     };
-
-    Ok((is_active, is_enabled, pid))
-}
-
-/// Get OpenRC service status
-async fn get_openrc_status(service: &NasService) -> Result<(bool, bool, Option<u32>)> {
-    // Check if running
-    let status_output = Command::new("rc-service")
-        .args([service.openrc_name(), "status"])
-        .output()
-        .await
-        .ok();
-
-    let is_active = status_output
-        .map(|o| {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            stdout.contains("started") || stdout.contains("running")
-        })
-        .unwrap_or(false);
-
-    // Check if enabled
-    let enabled_output = Command::new("rc-update")
-        .args(["show", "default"])
-        .output()
-        .await
-        .ok();
-
-    let is_enabled = enabled_output
-        .map(|o| {
-            let stdout = String::from_utf8_lossy(&o.stdout);
-            stdout.contains(service.openrc_name())
-        })
-        .unwrap_or(false);
-
-    // Get PID from /var/run
-    let pid_file = format!("/var/run/{}.pid", service.openrc_name());
-    let pid = tokio::fs::read_to_string(&pid_file)
+    let pid = tokio::fs::read_to_string(format!("/var/run/{}.pid", service.openrc_name()))
         .await
         .ok()
         .and_then(|s| s.trim().parse::<u32>().ok());
-
     Ok((is_active, is_enabled, pid))
 }
 
 /// Get SMB statistics
 #[cfg(feature = "smb")]
 async fn get_smb_stats() -> Result<(Option<u64>, u32)> {
-    let output = Command::new("smbstatus")
-        .args(["--shares", "--json"])
-        .output()
+    let output = privops::probe("smbstatus", &["--shares", "--json"])
         .await
         .ok();
 

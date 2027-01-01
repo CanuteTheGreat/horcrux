@@ -2,11 +2,11 @@
 //!
 //! Provides macOS Time Machine backup target functionality via AFP or SMB.
 
+use crate::nas::privops;
 use crate::nas::shares::NasShare;
 use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use tokio::process::Command;
 
 /// Time Machine target configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -228,29 +228,17 @@ impl TimeMachineManager {
             Error::Internal(format!("Failed to create Time Machine directory: {}", e))
         })?;
 
-        // Set ownership (typically to the share owner)
-        let output = Command::new("chown")
-            .args(["-R", "nobody:nogroup", &target.path])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if !out.status.success() {
-                // Non-fatal, continue
-            }
-        }
-
-        // Set permissions
-        let output = Command::new("chmod")
-            .args(["770", &target.path])
-            .output()
-            .await;
-
-        if let Ok(out) = output {
-            if !out.status.success() {
-                // Non-fatal, continue
-            }
-        }
+        // Ownership and mode (typically the share owner); not fatal, the directory exists
+        let _ = privops::path_acl(
+            &target.path,
+            Some("nobody"),
+            Some("nogroup"),
+            None,
+            true,
+            None,
+        )
+        .await;
+        let _ = privops::path_acl(&target.path, None, None, Some(0o770), false, None).await;
 
         Ok(())
     }
@@ -307,17 +295,13 @@ impl TimeMachineManager {
         }
 
         // Use plutil or plistutil to parse the plist
-        let output = Command::new("plutil")
-            .args(["-p", &plist_path.to_string_lossy()])
-            .output()
+        let output = privops::probe("plutil", &["-p", &plist_path.to_string_lossy()])
             .await
             .ok()?;
 
         if !output.status.success() {
             // Try plistutil (Linux)
-            let output = Command::new("plistutil")
-                .args(["-i", &plist_path.to_string_lossy()])
-                .output()
+            let output = privops::probe("plistutil", &["-i", &plist_path.to_string_lossy()])
                 .await
                 .ok()?;
 

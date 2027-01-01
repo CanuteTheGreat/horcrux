@@ -46,7 +46,7 @@ fn service_policy_precedes_every_tool() {
     assert!(!ctx.policy.allow_reboot);
     ctx.policy.services.push(ServiceUnit::Corosync);
     assert!(toml::from_str::<PolicyFile>("api_user='root'\nservices=['corosync']").is_ok());
-    for name in ["sshd", "horcrux-helperd", "--now", "corosync.service"] {
+    for name in ["cron", "horcrux-helperd", "--now", "corosync.service"] {
         assert!(
             toml::from_str::<PolicyFile>(&format!("api_user='root'\nservices = ['{name}']"))
                 .is_err()

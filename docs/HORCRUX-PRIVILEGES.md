@@ -871,3 +871,17 @@ Policy table `[nas]` (`roots`, `accounts`, `id_min`, `config`); defaults: no roo
   `sshd -t`, `exportfs -ra`); a refusal puts the old file back. Samba, Netatalk and rsyncd main files get one `include` line, once.
   A parameter outside the closed list (for example arbitrary `extra_parameters`) is refused, not passed on.
 Tests: `crates/horcrux-helper/tests/nas_hostile.rs` (fake tools, log empty on every refusal).
+
+NAS crate conversion (`crates/horcrux-nas/src/nas/privops.rs` is the only place that calls the helper): smb, nfs, afp, ftp, webdav,
+rsync, time machine, the auth module, ACLs and the scheduler now call typed ops; the share include files live at
+`/etc/samba/horcrux.d/nas.conf`, `/etc/exports.d/horcrux.exports`, `/etc/netatalk/horcrux.d/nas.conf`, `/etc/proftpd/conf.d/horcrux.conf`,
+`/etc/nginx/conf.d/webdav-<id>.conf`, `/etc/rsyncd.d/nas.conf`. `privops::probe` is the one counted `Command::new` of the crate, with a fixed
+program list for unprivileged queries (`smartctl` only as `--scan --json`). Service start/stop/reload go through `service_control`;
+pgrep became a /proc scan and session kills a checked `kill(2)`.
+Sites left in this group and why: `auto.rs` 2 (generic node runner and ssh, unprivileged); `scheduler.rs` 2 (`sh -c` of a user job,
+`zpool scrub -p` for which there is no pause op yet); `s3.rs` 4 (minio `--version` x2, mc client, the minio server child);
+`afp.rs` 1 (`dbd -r`); `ftp.rs` and `webdav.rs` 1 each (`openssl req`, needs a TLS install target); `webdav.rs` 1 (`certbot`);
+`smb.rs` 2 (`smbcontrol close-share`); `privops.rs` 1 (probe).
+Known limits: `idmapd.conf` is still written directly; webdav enable/disable still use sites-available/enabled; digest auth files are
+not supported; `$apr1$` htpasswd entries are not verified (bcrypt is written); rsync and proftpd secrets are group-readable by the API gid.
+Upgrade note: NAS accounts made earlier must join `horcrux-nas`.

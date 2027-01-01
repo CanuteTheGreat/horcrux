@@ -331,11 +331,7 @@ pub async fn collect_metrics() -> Result<NasMetrics> {
 /// Get SMB connection count
 #[cfg(feature = "smb")]
 async fn get_smb_connection_count() -> Result<u32> {
-    use tokio::process::Command;
-
-    let output = Command::new("smbstatus")
-        .args(["--shares", "--parseable"])
-        .output()
+    let output = crate::nas::privops::probe("smbstatus", &["--shares", "--parseable"])
         .await
         .map_err(|e| Error::Internal(format!("smbstatus failed: {}", e)))?;
 
@@ -551,15 +547,10 @@ impl MonitoringManager {
 
     /// Get disk health status
     pub async fn check_disk_health(&self) -> Result<Vec<DiskHealth>> {
-        use tokio::process::Command;
-
         let mut disks = Vec::new();
 
         // Try smartctl for disk health
-        let output = Command::new("smartctl")
-            .args(["--scan", "--json"])
-            .output()
-            .await;
+        let output = crate::nas::privops::probe("smartctl", &["--scan", "--json"]).await;
 
         if let Ok(out) = output {
             if out.status.success() {
@@ -579,10 +570,9 @@ impl MonitoringManager {
 
         // Fallback: list block devices
         if disks.is_empty() {
-            let output = Command::new("lsblk")
-                .args(["-d", "-n", "-o", "NAME,SIZE,MODEL,TYPE"])
-                .output()
-                .await;
+            let output =
+                crate::nas::privops::probe("lsblk", &["-d", "-n", "-o", "NAME,SIZE,MODEL,TYPE"])
+                    .await;
 
             if let Ok(out) = output {
                 if out.status.success() {
@@ -610,12 +600,7 @@ impl MonitoringManager {
 
     /// Get SMART health for a specific disk
     async fn get_smart_health(&self, device: &str) -> DiskHealth {
-        use tokio::process::Command;
-
-        let output = Command::new("smartctl")
-            .args(["-a", "--json", device])
-            .output()
-            .await;
+        let output = crate::nas::privops::smart_info(device).await;
 
         let mut health = DiskHealth {
             device: device.to_string(),
@@ -627,9 +612,8 @@ impl MonitoringManager {
             errors: 0,
         };
 
-        if let Ok(out) = output {
-            if out.status.success() {
-                let stdout = String::from_utf8_lossy(&out.stdout);
+        if let Ok((_, stdout)) = output {
+            {
                 if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout) {
                     // Model
                     health.model = json

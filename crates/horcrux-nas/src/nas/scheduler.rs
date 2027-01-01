@@ -863,19 +863,47 @@ impl NasScheduler {
 
     #[cfg(feature = "nas-zfs")]
     async fn guarded_scrub(pool: &str) -> Result<Option<serde_json::Value>> {
+        use crate::nas::privops;
         use tokio::process::Command;
         async fn zpool(args: &[&str]) -> Result<String> {
-            let output = Command::new("zpool")
-                .env("LC_ALL", "C")
-                .args(args)
-                .output()
-                .await?;
-            if !output.status.success() {
-                return Err(Error::Internal(
-                    String::from_utf8_lossy(&output.stderr).into_owned(),
-                ));
+            let pool_name = |p: &str| {
+                horcrux_helper::proto::PoolName::new(p)
+                    .map_err(|e| Error::Validation(e.to_string()))
+            };
+            match args {
+                ["status", _] => {
+                    let output = privops::probe("zpool", args).await?;
+                    if !output.status.success() {
+                        return Err(Error::Internal(
+                            String::from_utf8_lossy(&output.stderr).into_owned(),
+                        ));
+                    }
+                    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+                }
+                // start (or resume) a scrub: the helper's typed operation
+                ["scrub", pool] => {
+                    privops::call(horcrux_helper::proto::Op::ZpoolScrub {
+                        pool: pool_name(pool)?,
+                        stop: false,
+                    })
+                    .await?;
+                    Ok(String::new())
+                }
+                // pause: `zpool scrub -p` has no typed operation yet (it is a change of the pool, so it stays a privileged call)
+                _ => {
+                    let output = Command::new("zpool")
+                        .env("LC_ALL", "C")
+                        .args(args)
+                        .output()
+                        .await?;
+                    if !output.status.success() {
+                        return Err(Error::Internal(
+                            String::from_utf8_lossy(&output.stderr).into_owned(),
+                        ));
+                    }
+                    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+                }
             }
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
         }
         if pool.is_empty() || pool.starts_with('-') {
             return Err(Error::Validation("Invalid scrub pool".into()));
@@ -961,23 +989,18 @@ impl NasScheduler {
     /// Run scrub job
     #[cfg(feature = "nas-zfs")]
     async fn run_scrub_job(job: &ScheduledJob) -> Result<Option<serde_json::Value>> {
-        use tokio::process::Command;
-
         let pool = &job.target;
 
         if std::path::Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
             return Self::guarded_scrub(pool).await;
         }
-        let output = Command::new("zpool")
-            .args(["scrub", pool])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zpool scrub failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Scrub failed: {}", stderr)));
-        }
+        crate::nas::privops::call(horcrux_helper::proto::Op::ZpoolScrub {
+            pool: horcrux_helper::proto::PoolName::new(pool)
+                .map_err(|e| Error::Validation(e.to_string()))?,
+            stop: false,
+        })
+        .await
+        .map_err(|e| Error::Internal(format!("Scrub failed: {}", e)))?;
 
         Ok(Some(serde_json::json!({
             "pool": pool,
@@ -1056,18 +1079,15 @@ impl NasScheduler {
 
     /// Run SMART check job
     async fn run_smart_check_job(job: &ScheduledJob) -> Result<Option<serde_json::Value>> {
-        use tokio::process::Command;
-
         let device = &job.target;
 
-        let output = Command::new("smartctl")
-            .args(["-H", device])
-            .output()
+        let (_, stdout) = crate::nas::privops::smart_info(device)
             .await
             .map_err(|e| Error::Internal(format!("smartctl failed: {}", e)))?;
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let healthy = stdout.contains("PASSED") || stdout.contains("OK");
+        let healthy = serde_json::from_str::<serde_json::Value>(&stdout)
+            .ok()
+            .and_then(|j| j["smart_status"]["passed"].as_bool())
+            .unwrap_or(false);
 
         Ok(Some(serde_json::json!({
             "device": device,

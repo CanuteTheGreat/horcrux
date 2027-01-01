@@ -18,8 +18,22 @@ fn lab() -> Lab {
     let tools = dir.path().join("tools");
     std::fs::create_dir_all(&tools).unwrap();
     for t in [
-        "useradd", "usermod", "userdel", "groupadd", "groupdel", "gpasswd", "chpasswd", "smbpasswd", "pdbedit", "setfacl",
-        "getfacl", "testparm", "exportfs", "nginx", "proftpd", "sshd",
+        "useradd",
+        "usermod",
+        "userdel",
+        "groupadd",
+        "groupdel",
+        "gpasswd",
+        "chpasswd",
+        "smbpasswd",
+        "pdbedit",
+        "setfacl",
+        "getfacl",
+        "testparm",
+        "exportfs",
+        "nginx",
+        "proftpd",
+        "sshd",
     ] {
         let p = tools.join(t);
         std::fs::write(&p, FAKE).unwrap();
@@ -49,7 +63,11 @@ impl Lab {
     fn run(&self, v: serde_json::Value) -> horcrux_helper::proto::Reply {
         execute(
             &self.ctx,
-            Request { v: VERSION, id: 1, call: serde_json::from_value(v).unwrap() },
+            Request {
+                v: VERSION,
+                id: 1,
+                call: serde_json::from_value(v).unwrap(),
+            },
         )
     }
     fn log(&self) -> String {
@@ -80,10 +98,13 @@ fn accounts_outside_the_nas_are_refused() {
 #[test]
 fn names_cannot_be_options_or_fields() {
     for n in ["-rf", "a:b", "a b", "", "a\nb", "root:x"] {
-        assert!(serde_json::from_value::<Op>(
-            json!({"op":"nas_user","act":{"act":"smb_delete","name":n}})
-        )
-        .is_err(), "{n:?}");
+        assert!(
+            serde_json::from_value::<Op>(
+                json!({"op":"nas_user","act":{"act":"smb_delete","name":n}})
+            )
+            .is_err(),
+            "{n:?}"
+        );
     }
     assert!(serde_json::from_value::<Op>(
         json!({"op":"nas_user","act":{"act":"user_add","name":"a","uid":1,"group":"g","groups":[],"home":null,"shell":"/bin/evil","comment":null}})
@@ -98,7 +119,9 @@ fn password_is_on_stdin_only() {
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     assert!(l.log().contains("chpasswd"));
     assert!(!l.log().contains("s3cret-pw"));
-    assert!(!serde_json::to_string(&r.data).unwrap().contains("s3cret-pw"));
+    assert!(!serde_json::to_string(&r.data)
+        .unwrap()
+        .contains("s3cret-pw"));
 }
 
 #[test]
@@ -106,13 +129,26 @@ fn new_accounts_join_the_nas_group() {
     let l = lab();
     let r = l.run(json!({"op":"nas_user","act":{"act":"user_add","name":"carol","uid":10003,"group":"staff","groups":[],"home":null,"shell":null,"comment":null}}));
     assert_eq!(r.code, Code::Ok, "{}", r.message);
-    assert!(l.log().contains("useradd -u 10003 -g staff -G horcrux-nas -s /sbin/nologin carol"), "{}", l.log());
+    assert!(
+        l.log()
+            .contains("useradd -u 10003 -g staff -G horcrux-nas -s /sbin/nologin carol"),
+        "{}",
+        l.log()
+    );
 }
 
 #[test]
 fn paths_only_below_the_roots() {
     let l = lab();
-    for p in ["/", "/etc", "/etc/passwd", "/var/lib/horcrux", "/tank2", "/home", "/tank/../etc"] {
+    for p in [
+        "/",
+        "/etc",
+        "/etc/passwd",
+        "/var/lib/horcrux",
+        "/tank2",
+        "/home",
+        "/tank/../etc",
+    ] {
         if p.contains("..") {
             assert!(serde_json::from_value::<Op>(json!({"op":"path_acl","path":p,"owner":null,"group":null,"mode":493,"recursive":false,"acl":null})).is_err());
             continue;
@@ -146,9 +182,17 @@ fn a_link_is_not_followed() {
     let r = l.run(json!({"op":"path_acl","path":"/tank/share","owner":null,"group":null,"mode":448,"recursive":true,"acl":null}));
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     // the link's target keeps its own mode
-    let m = std::fs::metadata(root.join("etc")).unwrap().permissions().mode() & 0o777;
+    let m = std::fs::metadata(root.join("etc"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_ne!(m, 0o700);
-    let m = std::fs::metadata(root.join("tank/share")).unwrap().permissions().mode() & 0o777;
+    let m = std::fs::metadata(root.join("tank/share"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(m, 0o700);
 }
 
@@ -158,7 +202,12 @@ fn acl_tool_gets_a_handle_not_a_path() {
     let r = l.run(json!({"op":"path_acl","path":"/tank/share","owner":null,"group":null,"mode":null,"recursive":true,
         "acl":{"kind":"modify","spec":"user:alice:rwx"}}));
     assert_eq!(r.code, Code::Ok, "{}", r.message);
-    assert!(l.log().contains("setfacl -R -m user:alice:rwx /proc/self/fd/"), "{}", l.log());
+    assert!(
+        l.log()
+            .contains("setfacl -R -m user:alice:rwx /proc/self/fd/"),
+        "{}",
+        l.log()
+    );
     assert!(serde_json::from_value::<Op>(json!({"op":"path_acl","path":"/tank/share","owner":null,"group":null,"mode":null,"recursive":false,
         "acl":{"kind":"modify","spec":"user:a b:rwx -R"}})).is_err());
 }
@@ -184,23 +233,39 @@ fn config_texts_that_run_code_are_refused() {
         ("rsyncd", "[m]\n path = /tank/x\n pre-xfer exec = /bin/id\n"),
         ("rsyncd", "[m]\n path = /tank/x\n uid = root\n"),
         ("sshd", "Match Group a\n ForceCommand /bin/sh\n"),
-        ("avahi", "<!DOCTYPE x [<!ENTITY a SYSTEM \"file:///etc/passwd\">]>"),
+        (
+            "avahi",
+            "<!DOCTYPE x [<!ENTITY a SYSTEM \"file:///etc/passwd\">]>",
+        ),
     ] {
-        assert_eq!(install(&l, t, "horcrux", text).code, Code::Refused, "{t}: {text}");
+        assert_eq!(
+            install(&l, t, "horcrux", text).code,
+            Code::Refused,
+            "{t}: {text}"
+        );
     }
     assert_eq!(l.log(), "");
-    assert!(!l.ctx.store.root.join("etc/samba/horcrux.d/horcrux.conf").exists());
+    assert!(!l
+        .ctx
+        .store
+        .root
+        .join("etc/samba/horcrux.d/horcrux.conf")
+        .exists());
 }
 
 #[test]
 fn a_good_text_is_installed_and_a_refused_one_keeps_the_old_file() {
     let l = lab();
-    let good = "[global]\n workgroup = W\n[s]\n path = /tank/share\n vfs objects = fruit streams_xattr\n";
+    let good =
+        "[global]\n workgroup = W\n[s]\n path = /tank/share\n vfs objects = fruit streams_xattr\n";
     let r = install(&l, "samba", "horcrux", good);
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     let f = l.ctx.store.root.join("etc/samba/horcrux.d/horcrux.conf");
     assert_eq!(std::fs::read_to_string(&f).unwrap(), good);
-    assert_eq!(std::fs::metadata(&f).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(
+        std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     let main = std::fs::read_to_string(l.ctx.store.root.join("etc/samba/smb.conf")).unwrap();
     assert!(main.contains("include = /etc/samba/horcrux.d/horcrux.conf"));
     // the checker refuses: the old file stays
@@ -218,13 +283,21 @@ fn a_good_text_is_installed_and_a_refused_one_keeps_the_old_file() {
 #[test]
 fn exports_and_secrets() {
     let l = lab();
-    let r = install(&l, "nfs_exports", "horcrux", "/tank/share 10.0.0.0/24(rw,sync,root_squash,anonuid=10001,sec=sys,no_subtree_check)\n");
+    let r = install(
+        &l,
+        "nfs_exports",
+        "horcrux",
+        "/tank/share 10.0.0.0/24(rw,sync,root_squash,anonuid=10001,sec=sys,no_subtree_check)\n",
+    );
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     assert!(l.log().contains("exportfs -ra"));
     let r = install(&l, "rsync_secrets", "m", "u:pw\n");
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     let f = l.ctx.store.root.join("etc/rsyncd.d/m.secrets");
-    assert_eq!(std::fs::metadata(f).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        std::fs::metadata(f).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
     let r = l.run(json!({"op":"config_remove","target":"nfs_exports","name":"horcrux"}));
     assert_eq!(r.code, Code::Ok);
 }

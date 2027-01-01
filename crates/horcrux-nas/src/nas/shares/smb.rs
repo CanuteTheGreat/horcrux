@@ -2,9 +2,11 @@
 //!
 //! Manages Samba configuration and shares for Windows/cross-platform file sharing.
 
+use crate::nas::privops;
 use crate::nas::shares::NasShare;
 use crate::nas::CaseSensitivity;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ConfigTarget, NasUserAct, ServiceVerb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use tokio::process::Command;
@@ -178,7 +180,7 @@ impl SmbManager {
     /// Create a new SMB manager
     pub fn new() -> Self {
         Self {
-            config_path: "/etc/samba/smb.conf".to_string(),
+            config_path: "/etc/samba/horcrux.d/nas.conf".to_string(),
             global_config: SmbGlobalConfig::default(),
         }
     }
@@ -458,56 +460,39 @@ impl SmbManager {
 
     /// Read current config file
     async fn read_config(&self) -> Result<String> {
-        tokio::fs::read_to_string(&self.config_path)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to read smb.conf: {}", e)))
+        match tokio::fs::read_to_string(&self.config_path).await {
+            Ok(c) => Ok(c),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(Error::Internal(format!("Failed to read smb.conf: {}", e))),
+        }
     }
 
     /// Write config file
     async fn write_config(&self, config: &str) -> Result<()> {
-        tokio::fs::write(&self.config_path, config)
+        // the helper checks the text, installs it as an include file of smb.conf and runs testparm; a refusal keeps the old file
+        privops::install(ConfigTarget::Samba, "nas", config)
             .await
-            .map_err(|e| Error::Internal(format!("Failed to write smb.conf: {}", e)))
+            .map_err(|e| Error::Validation(format!("Invalid Samba configuration: {}", e)))
     }
 
     /// Test configuration syntax
     pub async fn test_config(&self) -> Result<bool> {
-        let output = Command::new("testparm")
-            .args(["-s", "--suppress-prompt"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("testparm failed: {}", e)))?;
-
-        Ok(output.status.success())
+        Ok(privops::probe_ok("testparm", &["-s", "--suppress-prompt"]).await)
     }
 
     /// Reload Samba configuration
     pub async fn reload(&self) -> Result<()> {
-        // Send SIGHUP to smbd
-        let output = Command::new("smbcontrol")
-            .args(["all", "reload-config"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("smbcontrol failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to reload Samba: {}",
-                stderr
-            )));
+        if privops::service("smbd", ServiceVerb::Reload).await? {
+            Ok(())
+        } else {
+            Err(Error::Internal("Failed to reload Samba".to_string()))
         }
-
-        Ok(())
     }
 
     /// Get active SMB connections
     pub async fn get_connections(&self) -> Result<Vec<SmbConnection>> {
         // Try JSON output first (Samba 4.x)
-        let output = Command::new("smbstatus")
-            .args(["--shares", "--json"])
-            .output()
-            .await;
+        let output = privops::probe("smbstatus", &["--shares", "--json"]).await;
 
         if let Ok(out) = output {
             if out.status.success() {
@@ -519,9 +504,7 @@ impl SmbManager {
         }
 
         // Fallback to parseable output
-        let output = Command::new("smbstatus")
-            .args(["--shares", "--parseable"])
-            .output()
+        let output = privops::probe("smbstatus", &["--shares", "--parseable"])
             .await
             .map_err(|e| Error::Internal(format!("smbstatus failed: {}", e)))?;
 
@@ -605,10 +588,7 @@ impl SmbManager {
     /// Get open files/locks
     pub async fn get_locks(&self) -> Result<Vec<SmbLock>> {
         // Try JSON output first
-        let output = Command::new("smbstatus")
-            .args(["--locks", "--json"])
-            .output()
-            .await;
+        let output = privops::probe("smbstatus", &["--locks", "--json"]).await;
 
         if let Ok(out) = output {
             if out.status.success() {
@@ -620,9 +600,7 @@ impl SmbManager {
         }
 
         // Fallback to parseable output
-        let output = Command::new("smbstatus")
-            .args(["--locks", "--parseable"])
-            .output()
+        let output = privops::probe("smbstatus", &["--locks", "--parseable"])
             .await
             .map_err(|e| Error::Internal(format!("smbstatus failed: {}", e)))?;
 
@@ -714,79 +692,36 @@ impl SmbManager {
 
     /// Add SMB user password
     pub async fn add_user(&self, username: &str, password: &str) -> Result<()> {
-        let mut child = Command::new("smbpasswd")
-            .args(["-a", "-s", username])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("smbpasswd failed: {}", e)))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(format!("{}\n{}\n", password, password).as_bytes())
-                .await?;
-        }
-
-        let status = child.wait().await?;
-        if !status.success() {
-            return Err(Error::Internal("smbpasswd failed".to_string()));
-        }
-
-        Ok(())
+        self.set_user_password(username, password).await
     }
 
     /// Enable SMB user
     pub async fn enable_user(&self, username: &str) -> Result<()> {
-        let output = Command::new("smbpasswd")
-            .args(["-e", username])
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to enable user: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        privops::user(NasUserAct::SmbSwitch {
+            name: privops::name(username)?,
+            enable: true,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Disable SMB user
     pub async fn disable_user(&self, username: &str) -> Result<()> {
-        let output = Command::new("smbpasswd")
-            .args(["-d", username])
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to disable user: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        privops::user(NasUserAct::SmbSwitch {
+            name: privops::name(username)?,
+            enable: false,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// Delete SMB user
     pub async fn delete_user(&self, username: &str) -> Result<()> {
-        let output = Command::new("smbpasswd")
-            .args(["-x", username])
-            .output()
-            .await?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to delete user: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        privops::user(NasUserAct::SmbDelete {
+            name: privops::name(username)?,
+        })
+        .await
+        .map(|_| ())
     }
 }
 
@@ -800,25 +735,8 @@ impl SmbManager {
     /// Write complete configuration to disk
     pub async fn write_full_config(&self, shares: &[NasShare]) -> Result<()> {
         let config = self.generate_config(shares)?;
-
-        // Backup existing config
-        if tokio::fs::metadata(&self.config_path).await.is_ok() {
-            let backup_path = format!("{}.bak", self.config_path);
-            let _ = tokio::fs::copy(&self.config_path, &backup_path).await;
-        }
-
+        // the helper keeps the old include file when testparm refuses the new one
         self.write_config(&config).await?;
-
-        // Test configuration before reloading
-        if !self.test_config().await? {
-            // Restore backup if test fails
-            let backup_path = format!("{}.bak", self.config_path);
-            if tokio::fs::metadata(&backup_path).await.is_ok() {
-                let _ = tokio::fs::copy(&backup_path, &self.config_path).await;
-            }
-            return Err(Error::Validation("Invalid Samba configuration".to_string()));
-        }
-
         self.reload().await
     }
 
@@ -968,18 +886,11 @@ impl SmbManager {
     }
 
     async fn check_process(name: &str) -> bool {
-        Command::new("pgrep")
-            .arg(name)
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+        privops::process_running(name, false)
     }
 
     async fn get_samba_version() -> Result<String> {
-        let output = Command::new("smbd")
-            .arg("--version")
-            .output()
+        let output = privops::probe("smbd", &["--version"])
             .await
             .map_err(|e| Error::Internal(format!("Failed to get Samba version: {}", e)))?;
 
@@ -989,55 +900,19 @@ impl SmbManager {
 
     /// Start Samba services
     pub async fn start(&self) -> Result<()> {
-        // Try systemd first
-        let systemd_result = Command::new("systemctl")
-            .args(["start", "smb", "nmb"])
-            .output()
-            .await;
-
-        if let Ok(output) = systemd_result {
-            if output.status.success() {
-                return Ok(());
-            }
+        let smbd = privops::service("smbd", ServiceVerb::Start).await?;
+        let _ = privops::service("nmbd", ServiceVerb::Start).await;
+        if smbd {
+            Ok(())
+        } else {
+            Err(Error::Internal("Failed to start Samba".to_string()))
         }
-
-        // Try OpenRC
-        let openrc_result = Command::new("rc-service")
-            .args(["samba", "start"])
-            .output()
-            .await;
-
-        if let Ok(output) = openrc_result {
-            if output.status.success() {
-                return Ok(());
-            }
-        }
-
-        // Direct start
-        let _ = Command::new("smbd").arg("-D").output().await;
-        let _ = Command::new("nmbd").arg("-D").output().await;
-
-        Ok(())
     }
 
     /// Stop Samba services
     pub async fn stop(&self) -> Result<()> {
-        // Try systemd first
-        let _ = Command::new("systemctl")
-            .args(["stop", "smb", "nmb"])
-            .output()
-            .await;
-
-        // Try OpenRC
-        let _ = Command::new("rc-service")
-            .args(["samba", "stop"])
-            .output()
-            .await;
-
-        // Direct kill
-        let _ = Command::new("pkill").arg("smbd").output().await;
-        let _ = Command::new("pkill").arg("nmbd").output().await;
-
+        let _ = privops::service("smbd", ServiceVerb::Stop).await;
+        let _ = privops::service("nmbd", ServiceVerb::Stop).await;
         Ok(())
     }
 
@@ -1170,40 +1045,28 @@ impl SmbManager {
 
     /// Set SMB user password (for existing users)
     pub async fn set_user_password(&self, username: &str, password: &str) -> Result<()> {
-        let mut child = Command::new("smbpasswd")
-            .args(["-s", username])
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("smbpasswd failed: {}", e)))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(format!("{}\n{}\n", password, password).as_bytes())
-                .await?;
-        }
-
-        let status = child.wait().await?;
-        if !status.success() {
-            return Err(Error::Internal("smbpasswd failed".to_string()));
-        }
-
-        Ok(())
+        privops::user(NasUserAct::SetPassword {
+            name: privops::name(username)?,
+            password: horcrux_helper::proto::NasPassword::new(password)
+                .map_err(|e| Error::Validation(e.to_string()))?,
+            unix: false,
+            smb: true,
+        })
+        .await
+        .map(|_| ())
     }
 
     /// List SMB users from passdb
     pub async fn list_users(&self) -> Result<Vec<SmbUser>> {
-        let output = Command::new("pdbedit")
-            .args(["-L", "-v"])
-            .output()
+        let reply = privops::user(NasUserAct::SmbQuery { name: None })
             .await
             .map_err(|e| Error::Internal(format!("pdbedit failed: {}", e)))?;
 
-        if !output.status.success() {
+        if reply["ok"] != true {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stdout = reply["stdout"].as_str().unwrap_or_default().to_string();
         let mut users = Vec::new();
         let mut current_user: Option<SmbUser> = None;
 

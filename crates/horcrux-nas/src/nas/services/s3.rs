@@ -2774,28 +2774,14 @@ fn generate_lifecycle_xml(rules: &[LifecycleRule]) -> String {
 
 /// Get disk usage for a path
 async fn get_disk_usage(path: &str) -> Result<(u64, u64, u64)> {
-    let output = Command::new("df")
-        .args(["-B1", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("df failed: {}", e)))?;
-
-    if !output.status.success() {
-        return Err(Error::Internal("df failed".to_string()));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    for line in stdout.lines().skip(1) {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
-            let total = parts[1].parse::<u64>().unwrap_or(0);
-            let used = parts[2].parse::<u64>().unwrap_or(0);
-            let available = parts[3].parse::<u64>().unwrap_or(0);
-            return Ok((total, used, available));
-        }
-    }
-
-    Err(Error::Internal("Failed to parse df output".to_string()))
+    // statvfs(2), as `df -B1` reads it
+    let st = nix::sys::statvfs::statvfs(path)
+        .map_err(|e| Error::Internal(format!("statvfs {path}: {e}")))?;
+    let unit = st.fragment_size() as u64;
+    let total = st.blocks() as u64 * unit;
+    let used = total.saturating_sub(st.blocks_free() as u64 * unit);
+    let available = st.blocks_available() as u64 * unit;
+    Ok((total, used, available))
 }
 
 #[cfg(test)]

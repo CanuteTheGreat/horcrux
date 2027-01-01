@@ -21,9 +21,33 @@ pub fn control_local(ctx: &Ctx, name: &ServiceName, verb: ServiceVerb) -> OpResu
     run_init(ctx, name.as_str(), verb, 900)
 }
 
+fn systemd_init() -> bool {
+    Path::new("/run/systemd/system").exists()
+        || !(Path::new("/sbin/rc-service").exists() || Path::new("/usr/sbin/rc-service").exists())
+}
+
+fn unit_exists(n: &str) -> bool {
+    [
+        "/etc/systemd/system",
+        "/usr/lib/systemd/system",
+        "/lib/systemd/system",
+    ]
+    .iter()
+    .any(|d| Path::new(d).join(format!("{n}.service")).exists())
+}
+
 fn run_init(ctx: &Ctx, name: &str, verb: ServiceVerb, secs: u32) -> OpResult {
     let systemd = Path::new("/run/systemd/system").exists()
         || !(Path::new("/sbin/rc-service").exists() || Path::new("/usr/sbin/rc-service").exists());
+    // the unit names differ between the init systems: NFS is `nfs` under OpenRC, Samba's daemons are `smb`/`nmb` under some systemd packagings
+    let name = match (systemd_init(), name) {
+        (false, "nfs-server" | "nfs-kernel-server" | "nfs-mountd") => "nfs",
+        (false, "rsync") => "rsyncd",
+        (false, "winbind") => "winbindd",
+        (true, "smbd") if !unit_exists("smbd") && unit_exists("smb") => "smb",
+        (true, "nmbd") if !unit_exists("nmbd") && unit_exists("nmb") => "nmb",
+        _ => name,
+    };
     let (tool, args): (&str, Vec<&str>) = if name == "corosync" && verb == ServiceVerb::Reload {
         ("corosync-cfgtool", vec!["-R"])
     } else if !systemd {

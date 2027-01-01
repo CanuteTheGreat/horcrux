@@ -3,8 +3,10 @@
 //! Manages ProFTPD configuration with TLS/SSL, virtual users,
 //! quotas, bandwidth limiting, and SFTP via OpenSSH.
 
+use crate::nas::privops;
 use crate::nas::shares::{FtpShareConfig, NasShare};
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ConfigTarget, NasUserAct, ServiceVerb};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
@@ -394,13 +396,17 @@ pub struct FtpManager {
     global_config: FtpGlobalConfig,
 }
 
+/// The include file of the packaged ProFTPD configuration that Horcrux owns; a manager made with other paths writes them itself.
+const MANAGED_CONF: &str = "/etc/proftpd/conf.d/horcrux.conf";
+const MANAGED_USERS: &str = "/etc/proftpd/ftpd.passwd";
+
 impl FtpManager {
     /// Create a new FTP manager
     pub fn new() -> Self {
         let use_systemd = Path::new("/run/systemd/system").exists();
 
         Self {
-            proftpd_conf: "/etc/proftpd/proftpd.conf".to_string(),
+            proftpd_conf: MANAGED_CONF.to_string(),
             proftpd_conf_d: "/etc/proftpd/conf.d".to_string(),
             virtual_users_file: "/etc/proftpd/ftpd.passwd".to_string(),
             sshd_config: "/etc/ssh/sshd_config".to_string(),
@@ -422,19 +428,7 @@ impl FtpManager {
     /// Disconnect a session by PID
     pub async fn disconnect_session(&self, pid: u32) -> Result<()> {
         // Send SIGTERM to the FTP session process
-        let output = Command::new("kill")
-            .args(["-TERM", &pid.to_string()])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to kill FTP session: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to terminate FTP session {}: {}",
-                pid, stderr
-            )));
-        }
+        privops::terminate_session(pid, &["proftpd"])?;
 
         Ok(())
     }
@@ -472,16 +466,6 @@ impl FtpManager {
     ) -> Result<()> {
         // Initialize directories
         self.init().await?;
-
-        // Backup existing config
-        if Path::new(&self.proftpd_conf).exists() {
-            let backup_path = format!(
-                "{}.bak.{}",
-                self.proftpd_conf,
-                chrono::Utc::now().timestamp()
-            );
-            tokio::fs::copy(&self.proftpd_conf, &backup_path).await.ok();
-        }
 
         let config = self.generate_full_config(server_config, shares);
         self.write_config(&config).await?;
@@ -863,6 +847,20 @@ impl FtpManager {
         result
     }
 
+    /// The virtual users file: through the helper for the packaged path, directly for a manager made with its own paths.
+    async fn write_users(&self, content: &str) -> Result<()> {
+        if self.virtual_users_file == MANAGED_USERS {
+            return privops::install(ConfigTarget::ProftpdUsers, "ftpd", content)
+                .await
+                .map_err(|e| {
+                    Error::Internal(format!("Failed to write virtual users file: {}", e))
+                });
+        }
+        tokio::fs::write(&self.virtual_users_file, content)
+            .await
+            .map_err(|e| Error::Internal(format!("Failed to write virtual users file: {}", e)))
+    }
+
     /// Read config file
     async fn read_config(&self) -> Result<String> {
         match tokio::fs::read_to_string(&self.proftpd_conf).await {
@@ -877,6 +875,17 @@ impl FtpManager {
 
     /// Write config file
     async fn write_config(&self, content: &str) -> Result<()> {
+        if self.proftpd_conf == MANAGED_CONF {
+            // an include file must not include its own directory
+            let text: String = content
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("Include "))
+                .map(|l| format!("{l}\n"))
+                .collect();
+            return privops::install(ConfigTarget::Proftpd, "horcrux", &text)
+                .await
+                .map_err(|e| Error::Validation(format!("ProFTPD configuration error: {}", e)));
+        }
         // Ensure directory exists
         if let Some(parent) = Path::new(&self.proftpd_conf).parent() {
             tokio::fs::create_dir_all(parent).await.ok();
@@ -889,9 +898,12 @@ impl FtpManager {
 
     /// Test ProFTPD configuration syntax
     pub async fn test_config(&self) -> Result<()> {
-        let output = Command::new("proftpd")
-            .args(["-t", "-c", &self.proftpd_conf])
-            .output()
+        let conf = if self.proftpd_conf == MANAGED_CONF {
+            "/etc/proftpd/proftpd.conf"
+        } else {
+            &self.proftpd_conf
+        };
+        let output = privops::probe("proftpd", &["-t", "-c", conf])
             .await
             .map_err(|e| Error::Internal(format!("Config test failed: {}", e)))?;
 
@@ -911,102 +923,41 @@ impl FtpManager {
         if !self.is_running().await {
             return Ok(());
         }
-
-        let output = Command::new("pkill")
-            .args(["-HUP", "proftpd"])
-            .output()
-            .await;
-
-        match output {
-            Ok(out) if out.status.success() => Ok(()),
-            Ok(_) => Ok(()), // proftpd might not be running
-            Err(e) => Err(Error::Internal(format!("Failed to reload ProFTPD: {}", e))),
-        }
+        // proftpd might not be running any more: not an error
+        let _ = privops::service("proftpd", ServiceVerb::Reload).await;
+        Ok(())
     }
 
     /// Start ProFTPD
     pub async fn start(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["start", "proftpd"])
+        if privops::service("proftpd", ServiceVerb::Start).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["proftpd", "start"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to start ProFTPD: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to start ProFTPD: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to start ProFTPD".to_string()))
         }
-
-        Ok(())
     }
 
     /// Stop ProFTPD
     pub async fn stop(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["stop", "proftpd"])
+        if privops::service("proftpd", ServiceVerb::Stop).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["proftpd", "stop"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to stop ProFTPD: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to stop ProFTPD: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to stop ProFTPD".to_string()))
         }
-
-        Ok(())
     }
 
     /// Restart ProFTPD
     pub async fn restart(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["restart", "proftpd"])
+        if privops::service("proftpd", ServiceVerb::Restart).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["proftpd", "restart"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to restart ProFTPD: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to restart ProFTPD: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to restart ProFTPD".to_string()))
         }
-
-        Ok(())
     }
 
     /// Check if ProFTPD is running
     pub async fn is_running(&self) -> bool {
-        let output = Command::new("pgrep").args(["-x", "proftpd"]).output().await;
-
-        match output {
-            Ok(out) => out.status.success(),
-            Err(_) => false,
-        }
+        privops::process_running("proftpd", true)
     }
 
     /// Get ProFTPD status
@@ -1015,9 +966,7 @@ impl FtpManager {
         let config_exists = Path::new(&self.proftpd_conf).exists();
 
         // Get version
-        let version = Command::new("proftpd")
-            .arg("--version")
-            .output()
+        let version = privops::probe("proftpd", &["--version"])
             .await
             .map(|o| {
                 let stdout = String::from_utf8_lossy(&o.stdout);
@@ -1065,9 +1014,7 @@ impl FtpManager {
 
     /// Get active connections using ftpwho
     pub async fn get_connections(&self) -> Result<Vec<FtpConnection>> {
-        let output = Command::new("ftpwho")
-            .args(["-v"])
-            .output()
+        let output = privops::probe("ftpwho", &["-v"])
             .await
             .map_err(|e| Error::Internal(format!("ftpwho failed: {}", e)))?;
 
@@ -1110,8 +1057,7 @@ impl FtpManager {
 
     /// Get connection count using ftpcount
     pub async fn get_connection_count(&self) -> Result<u32> {
-        let output = Command::new("ftpcount")
-            .output()
+        let output = privops::probe("ftpcount", &[])
             .await
             .map_err(|e| Error::Internal(format!("ftpcount failed: {}", e)))?;
 
@@ -1134,19 +1080,7 @@ impl FtpManager {
 
     /// Kill a specific connection
     pub async fn kill_connection(&self, pid: u32) -> Result<()> {
-        let output = Command::new("ftpkill")
-            .arg(pid.to_string())
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("ftpkill failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to kill session: {}",
-                stderr
-            )));
-        }
+        privops::terminate_session(pid, &["proftpd"])?;
 
         Ok(())
     }
@@ -1158,39 +1092,19 @@ impl FtpManager {
             .await
             .map_err(|e| Error::Internal(format!("Failed to create home directory: {}", e)))?;
 
-        // Use ftpasswd to add user
-        let output = Command::new("ftpasswd")
-            .args([
-                "--passwd",
-                "--file",
-                &self.virtual_users_file,
-                "--name",
-                &user.username,
-                "--uid",
-                &user.uid.to_string(),
-                "--gid",
-                &user.gid.to_string(),
-                "--home",
-                &user.home_dir,
-                "--shell",
-                &user.shell,
-                "--stdin",
-            ])
-            .stdin(std::process::Stdio::piped())
-            .output()
-            .await;
-
-        // If ftpasswd is not available, write directly to file
-        if output.is_err() || !output.as_ref().unwrap().status.success() {
-            self.write_virtual_user_manually(user).await?;
-        }
+        self.write_virtual_user_manually(user).await?;
 
         // Set home directory ownership
-        Command::new("chown")
-            .args(["-R", &format!("{}:{}", user.uid, user.gid), &user.home_dir])
-            .output()
-            .await
-            .ok();
+        privops::path_acl(
+            &user.home_dir,
+            Some(&user.uid.to_string()),
+            Some(&user.gid.to_string()),
+            None,
+            true,
+            None,
+        )
+        .await
+        .ok();
 
         Ok(())
     }
@@ -1234,11 +1148,7 @@ impl FtpManager {
             tokio::fs::create_dir_all(parent).await.ok();
         }
 
-        tokio::fs::write(&self.virtual_users_file, content)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to write virtual users file: {}", e)))?;
-
-        Ok(())
+        self.write_users(&content).await
     }
 
     /// Remove a virtual user
@@ -1258,11 +1168,7 @@ impl FtpManager {
             .join("\n")
             + "\n";
 
-        tokio::fs::write(&self.virtual_users_file, new_content)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to write virtual users file: {}", e)))?;
-
-        Ok(())
+        self.write_users(&new_content).await
     }
 
     /// List virtual users
@@ -1285,29 +1191,19 @@ impl FtpManager {
     }
 
     /// Create password hash for virtual user
+    #[allow(deprecated)] // MD5 crypt is what ProFTPD's AuthUserFile format takes
     pub async fn create_password_hash(&self, password: &str) -> Result<String> {
-        // Use OpenSSL to create MD5 crypt hash (compatible with ProFTPD)
-        let output = Command::new("openssl")
-            .args(["passwd", "-1", password])
-            .output()
+        // MD5 crypt (`$1$`), what `openssl passwd -1` makes and ProFTPD reads; computed here, no program
+        let password = password.to_string();
+        tokio::task::spawn_blocking(move || pwhash::md5_crypt::hash(password))
             .await
-            .map_err(|e| Error::Internal(format!("Failed to create password hash: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(Error::Internal(
-                "Failed to create password hash".to_string(),
-            ));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .map_err(|e| Error::Internal(format!("Failed to create password hash: {}", e)))?
+            .map_err(|e| Error::Internal(format!("Failed to create password hash: {}", e)))
     }
 
     /// Get uptime in seconds
     async fn get_uptime(&self) -> Result<u64> {
-        let output = Command::new("ps")
-            .args(["-eo", "pid,etime,comm"])
-            .output()
-            .await;
+        let output = privops::probe("ps", &["-eo", "pid,etime,comm"]).await;
 
         if let Ok(output) = output {
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1410,165 +1306,60 @@ impl FtpManager {
 
     /// Configure SFTP via OpenSSH
     pub async fn configure_sftp(&self, config: &SftpConfig) -> Result<()> {
-        let sshd_content = tokio::fs::read_to_string(&self.sshd_config)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to read sshd_config: {}", e)))?;
-
-        let mut new_content = String::new();
-        let mut in_match_block = false;
-        let mut sftp_added = false;
-
-        for line in sshd_content.lines() {
-            // Skip existing SFTP Match blocks
-            if line.contains("Match Group") && line.contains("sftpusers") {
-                in_match_block = true;
-                continue;
-            }
-
-            if in_match_block {
-                if line.starts_with("Match") || line.trim().is_empty() {
-                    in_match_block = false;
-                } else {
-                    continue;
-                }
-            }
-
-            // Replace existing Subsystem sftp
-            if line.trim().starts_with("Subsystem") && line.contains("sftp") {
-                if config.enabled && !sftp_added {
-                    new_content.push_str("Subsystem sftp internal-sftp\n");
-                    sftp_added = true;
-                }
-                continue;
-            }
-
-            new_content.push_str(line);
-            new_content.push('\n');
+        // a drop-in of sshd_config.d with the Match block; the helper checks it (`sshd -t`) and keeps the old one on a refusal
+        if !(config.enabled && !config.allowed_groups.is_empty()) {
+            return privops::remove(ConfigTarget::Sshd, "horcrux-sftp").await;
         }
-
-        // Add SFTP configuration if enabled
-        if config.enabled && !sftp_added {
-            new_content.push_str("\n# SFTP Configuration - Managed by Horcrux\n");
-            new_content.push_str("Subsystem sftp internal-sftp\n");
-        }
-
-        // Add Match block for SFTP users
-        if config.enabled && !config.allowed_groups.is_empty() {
-            new_content.push_str(&format!(
-                "\nMatch Group {}\n",
-                config.allowed_groups.join(",")
-            ));
-
-            if let Some(ref chroot) = config.chroot_directory {
-                new_content.push_str(&format!("    ChrootDirectory {}\n", chroot));
-            }
-
-            if config.force_command {
-                new_content.push_str("    ForceCommand internal-sftp\n");
-            }
-
-            if config.disable_shell {
-                new_content.push_str("    X11Forwarding no\n");
-                new_content.push_str("    AllowTcpForwarding no\n");
-            }
-        }
-
-        // Backup and write
-        let backup_path = format!(
-            "{}.bak.{}",
-            self.sshd_config,
-            chrono::Utc::now().timestamp()
+        let mut block = format!(
+            "# SFTP Configuration - Managed by Horcrux\nMatch Group {}\n",
+            config.allowed_groups.join(",")
         );
-        tokio::fs::copy(&self.sshd_config, &backup_path).await.ok();
-
-        tokio::fs::write(&self.sshd_config, new_content)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to write sshd_config: {}", e)))?;
-
-        // Test config
-        let output = Command::new("sshd")
-            .args(["-t"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("sshd test failed: {}", e)))?;
-
-        if !output.status.success() {
-            // Restore backup
-            tokio::fs::copy(&backup_path, &self.sshd_config).await.ok();
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Validation(format!(
-                "sshd configuration error: {}",
-                stderr
-            )));
+        if let Some(ref chroot) = config.chroot_directory {
+            block.push_str(&format!("    ChrootDirectory {}\n", chroot));
         }
-
-        Ok(())
+        if config.force_command {
+            block.push_str("    ForceCommand internal-sftp\n");
+        }
+        if config.disable_shell {
+            block.push_str("    X11Forwarding no\n");
+            block.push_str("    AllowTcpForwarding no\n");
+        }
+        privops::install(ConfigTarget::Sshd, "horcrux-sftp", &block)
+            .await
+            .map_err(|e| Error::Validation(format!("sshd configuration error: {}", e)))
     }
 
     /// Reload SSH daemon for SFTP changes
     pub async fn reload_sshd(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["reload", "sshd"])
+        if privops::service("sshd", ServiceVerb::Reload).await? {
+            Ok(())
         } else {
-            ("rc-service", vec!["sshd", "reload"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to reload sshd: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to reload sshd: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to reload sshd".to_string()))
         }
-
-        Ok(())
     }
 
     /// Create SFTP group for chroot users
     pub async fn create_sftp_group(&self, group_name: &str) -> Result<()> {
-        let output = Command::new("groupadd")
-            .args(["-f", group_name])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to create group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // Ignore "already exists" errors
-            if !stderr.contains("already exists") {
-                return Err(Error::Internal(format!(
-                    "Failed to create group: {}",
-                    stderr
-                )));
-            }
-        }
-
-        Ok(())
+        privops::user(NasUserAct::GroupAdd {
+            name: privops::name(group_name)?,
+            gid: None,
+            members: vec![],
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| Error::Internal(format!("Failed to create group: {}", e)))
     }
 
     /// Add user to SFTP group
     pub async fn add_user_to_sftp_group(&self, username: &str, group_name: &str) -> Result<()> {
-        let output = Command::new("usermod")
-            .args(["-aG", group_name, username])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to add user to group: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to add user to group: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        privops::user(NasUserAct::GroupMember {
+            group: privops::name(group_name)?,
+            user: privops::name(username)?,
+            add: true,
+        })
+        .await
+        .map(|_| ())
+        .map_err(|e| Error::Internal(format!("Failed to add user to group: {}", e)))
     }
 
     /// Generate TLS certificate for FTP
@@ -1608,13 +1399,6 @@ impl FtpManager {
             return Err(Error::Internal(format!("openssl failed: {}", stderr)));
         }
 
-        // Set secure permissions on key
-        Command::new("chmod")
-            .args(["600", &key_path])
-            .output()
-            .await
-            .ok();
-
         Ok(FtpTlsConfig {
             enabled: true,
             certificate: cert_path,
@@ -1629,52 +1413,20 @@ impl FtpManager {
 
     /// Enable FTP service at boot
     pub async fn enable(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["enable", "proftpd"])
+        if privops::service("proftpd", ServiceVerb::BootEnable).await? {
+            Ok(())
         } else {
-            ("rc-update", vec!["add", "proftpd", "default"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to enable proftpd: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to enable proftpd: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to enable proftpd".to_string()))
         }
-
-        Ok(())
     }
 
     /// Disable FTP service at boot
     pub async fn disable(&self) -> Result<()> {
-        let (cmd, args) = if self.use_systemd {
-            ("systemctl", vec!["disable", "proftpd"])
+        if privops::service("proftpd", ServiceVerb::BootDisable).await? {
+            Ok(())
         } else {
-            ("rc-update", vec!["del", "proftpd", "default"])
-        };
-
-        let output = Command::new(cmd)
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to disable proftpd: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to disable proftpd: {}",
-                stderr
-            )));
+            Err(Error::Internal("Failed to disable proftpd".to_string()))
         }
-
-        Ok(())
     }
 }
 

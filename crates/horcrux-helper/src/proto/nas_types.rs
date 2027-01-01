@@ -52,7 +52,9 @@ checked_string!(
     NasComment,
     |s| s.len() <= 100
         && !s.starts_with('-')
-        && !s.chars().any(|c| c.is_control() || matches!(c, ':' | ',' | '\\')),
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | ',' | '\\')),
     "an account comment"
 );
 checked_string!(
@@ -60,9 +62,15 @@ checked_string!(
     NasSshKey,
     |s| s.len() <= 4096
         && !s.chars().any(|c| c.is_control())
-        && ["ssh-ed25519 ", "ssh-rsa ", "ecdsa-sha2-", "sk-ssh-ed25519@", "sk-ecdsa-sha2-"]
-            .iter()
-            .any(|p| s.starts_with(p)),
+        && [
+            "ssh-ed25519 ",
+            "ssh-rsa ",
+            "ecdsa-sha2-",
+            "sk-ssh-ed25519@",
+            "sk-ecdsa-sha2-"
+        ]
+        .iter()
+        .any(|p| s.starts_with(p)),
     "an SSH public key"
 );
 checked_string!(
@@ -262,10 +270,7 @@ pub enum NasUserAct {
         add: bool,
     },
     /// The account's `~/.ssh/authorized_keys` (home below a NAS root): directory 0700, file 0600, both the account's own.
-    SshKeys {
-        name: NasName,
-        keys: Vec<NasSshKey>,
-    },
+    SshKeys { name: NasName, keys: Vec<NasSshKey> },
 }
 
 /// The ACL part of a `path_acl` request.
