@@ -33,7 +33,7 @@ HX_QGA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", ".
 # the ordinary update. Gentoo packages come as binaries only (a package the binhost does not have yet is skipped, never compiled); the Horcrux
 # packages come from the overlay (scripts and the prebuilt manager tarball, nothing is compiled), and the manager is named, because @world alone keeps the
 # installed one (an any-of dependency is satisfied by what is there).
-UPDATE_CMD = 'emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world && emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --oneshot --update app-emulation/horcrux-bin'
+UPDATE_CMD = 'emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world && emerge --getbinpkg --oneshot --update app-emulation/horcrux-bin'
 PHASES = ["install", "update", "role", "netvm", "svcvm", "domains", "policy", "frames", "vault", "crypt", "reboot", "update2"]
 CARD_MAC = "52:54:00:60:00:09"
 
@@ -178,6 +178,12 @@ def define(args):
             has_netvm = sh("horcrux netvm --help >/dev/null 2>&1; echo $?", 60)[1].strip().endswith("0")
             # the update-first rule: the image's manager predates the role/net VM commands; the ordinary update must bring them. If it did not, the
             # step that follows (role apply) would hit the old error, so this is the finding, named here and not three phases later.
+            if not (has_netvm and v0 != v1):
+                # why did Portage not offer the manager? the answers to the questions a person would ask first
+                save("manager-not-updated", sh("portageq best_visible / app-emulation/horcrux-bin 2>&1; echo ==; portageq match / app-emulation/horcrux-bin 2>&1; echo == pv; "
+                                               "emerge -pv --oneshot --update app-emulation/horcrux-bin 2>&1 | tail -25; echo == mask; cat /etc/portage/package.mask/horcrux-update-policy 2>&1 | head -30; "
+                                               "echo == repo; ls /var/db/repos/horcrux/app-emulation/horcrux-bin 2>&1; grep -h -E '^(KEYWORDS|SLOT)' /var/db/repos/horcrux/app-emulation/horcrux-bin/*.ebuild 2>&1 | sort | uniq -c; "
+                                               "echo == accept; cat /etc/portage/package.accept_keywords/* 2>/dev/null | head; grep -E '^(ACCEPT_KEYWORDS|FEATURES)' /etc/portage/make.conf", 300)[1])
             m.check("manager-updated-by-the-normal-update", has_netvm and v0 != v1,
                     "before the update:\n%s\nafter the update:\n%s\n`horcrux netvm` exists: %s" % (v0, v1, has_netvm))
             reboot("the update")
