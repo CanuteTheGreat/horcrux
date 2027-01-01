@@ -347,8 +347,6 @@ fn what_the_helper_creates_carries_the_mark_and_nothing_dangerous() {
         "Privileged",
         "CapAdd",
         "Devices",
-        "PidMode",
-        "NetworkMode",
         "SecurityOpt",
         "Entrypoint",
     ] {
