@@ -5,8 +5,8 @@ name: Occlumency USB VM and audio VM packages, installed from the PUBLIC binhost
 # sys-apps/horcrux-usbvm-image, sys-apps/horcrux-audiovm-image and the release key package. No CI artifact, no key of ours, no throw-away key. tools/svcvm/public-install-judge.sh then judges on the host:
 # the packages are the newest of the lane, the overlay carries the installed supervisor version, the key the host pins is the RELEASE key (the repo's, the site's and the installed one agree),
 # both signed manifests verify against that key alone, every file matches its manifest.
-# The host is STAGE A of the prepared images (tools/vmtest/vmtest/imgstore.py), the SAME lineage and recipe as occlumency-move-card.yml, so an image that workflow saved on the runner is taken as it is
-# (nothing is installed twice); each run takes a throw-away overlay.
+# The host is STAGE A of the prepared images (tools/vmtest/vmtest/imgstore.py), installed once per published image and kept on the runner (systemd: the image occlumency-move-card.yml saved, same
+# lineage and recipe); each run takes a throw-away overlay.
 # It tests what is published NOW, so a branch run tests main's packages. It does NOT prove: that the images boot (occlumency-svcvm.yml does, from the same packages), real hardware.
 # When: a change of its files, every Monday (after the weekly image rebuild), on demand. One leg after the other.
 on:
@@ -45,8 +45,10 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - {init: openrc,  url: "https://git.canutethegreat.com/CanuteTheGreat/horcrux/releases/download/upgrade-baseline-20261218/horcrux-gnome-light-openrc-20261218.iso", sha: a949111f8618407a01673f10514cb87f5241dbf7977528baa436c3c80ae162e1}
-          - {init: systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-systemd-daily-x86_64.iso", sha: ""}
+          # the published daily server images, as a user installs them (the update-first rule of the guide then brings the host current). systemd shares the saved image of occlumency-move-card.yml
+          # (same lineage, same recipe: nothing is installed twice); the move-card OpenRC image is an OLD baseline (20261218) whose ordinary update does not resolve, so OpenRC has its own
+          - {init: openrc,  lineage: public-install-openrc, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-openrc-daily-x86_64.iso", sha: ""}
+          - {init: systemd, lineage: move-card-systemd, url: "https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-systemd-daily-x86_64.iso", sha: ""}
     env:
       W: /tmp/pi
     steps:
@@ -61,12 +63,12 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm || { echo "::error::no /dev/kvm: the lab needs KVM"; exit 1; }
-      - name: Prepared image, stage A (a published image installed, first boot finished), built once per image on this runner, else the saved one (same lineage as move-card)
+      - name: Prepared image, stage A (a published image installed, first boot finished), built once per image on this runner, else the saved one (systemd: the lineage of move-card)
         env:
           VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: |
           cd tools/vmtest
-          python3 -B -u -m vmtest.imgstore ensure --stage A --lineage 'move-card-${{ matrix.init }}' --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' \
+          python3 -B -u -m vmtest.imgstore ensure --stage A --lineage '${{ matrix.lineage }}' --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' \
             --recipe 'vmtest/recipes.py,scenarios/migrate_move_card.py::define_base' --out $W/stage-a --env-prefix MC_BASE --files qcow2,key -- \
             bash -c 'bash "$1/ci/vmt-fetch-iso.sh" "$2" "$3" /tmp/image.iso && python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg mode=base --arg iso=/tmp/image.iso --arg out_base="$4" --arg out_key="$5" --out "$6"; rc=$?; rm -f /tmp/image.iso; exit $rc' \
             _ "$GITHUB_WORKSPACE" '${{ matrix.url }}' '${{ matrix.sha }}' @DISK@ @KEY@ $W/out-base
