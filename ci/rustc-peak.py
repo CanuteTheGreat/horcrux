@@ -48,21 +48,47 @@ def crate_budget(name):
         return 6.0
 
 
-def tree_anon(pid):
-    """RssAnon of pid and all its descendants, bytes (0 when unreadable)."""
-    total, todo = 0, [pid]
-    while todo:
-        p = todo.pop()
+def anon_bytes(pid, proportional):
+    # A linker fork inherits rustc's pages until exec. RssAnon counts those
+    # pages in both processes. Pss_Anon divides them among the mappings.
+    # Keep the cheap status read for a lone compiler and older kernels.
+    if proportional:
         try:
-            for l in open("/proc/%d/status" % p):
-                if l.startswith("RssAnon:"):
-                    total += int(l.split()[1]) * 1024
-                    break
-            for t in os.listdir("/proc/%d/task" % p):
-                todo += [int(c) for c in open("/proc/%d/task/%s/children" % (p, t)).read().split()]
+            with open(f"/proc/{pid}/smaps_rollup") as rollup:
+                for line in rollup:
+                    if line.startswith("Pss_Anon:"):
+                        return int(line.split()[1]) * 1024
         except (OSError, ValueError):
             pass
-    return total
+    try:
+        with open(f"/proc/{pid}/status") as status:
+            for line in status:
+                if line.startswith("RssAnon:"):
+                    return int(line.split()[1]) * 1024
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def tree_anon(pid):
+    """Discover the tree before sampling so parent and child use the same accounting."""
+    todo, seen = [pid], set()
+    while todo:
+        p = todo.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        try:
+            tasks = os.listdir(f"/proc/{p}/task")
+        except OSError:
+            continue
+        for t in tasks:
+            try:
+                with open(f"/proc/{p}/task/{t}/children") as children:
+                    todo.extend(map(int, children.read().split()))
+            except (OSError, ValueError):
+                continue
+    return sum(anon_bytes(p, len(seen) > 1) for p in seen)
 
 
 def cgroup_anon():
