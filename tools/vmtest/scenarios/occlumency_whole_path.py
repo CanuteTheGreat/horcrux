@@ -170,6 +170,12 @@ def define(args):
                        "horcrux updates check 2>&1 | tail -20", 900)
             save("update-policy", o)
             m.check("update-policy-allows-the-new-series", "rc=0" in o.split("==")[1], o[-600:])
+            # The update policy of a new install is Stable + In-series (docs/UPDATE-POLICY.md): it masks every manager newer than the installed
+            # series, and a daily image has no release above it, so the ordinary update would (rightly) keep the old manager (run 22478: the second emerge
+            # resolved 0 jobs). This lane tests main's manager, so the owner's choice "Daily, All" is made the documented way, before the update.
+            rc, out = sh("horcrux host update-policy set --track daily --updates all 2>&1; echo rc=$?; "
+                         "[ -x /usr/sbin/horcrux-update-policy ] && /usr/sbin/horcrux-update-policy apply 2>&1 | tail -3", 300)
+            m.check("update-policy-daily-all", "rc=0" in out, out[-500:])
             rc, log = bg("world", UPDATE_CMD, int(args.get("update_timeout", 14400)))
             src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and "::horcrux" not in l]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
