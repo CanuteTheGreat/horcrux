@@ -83,7 +83,9 @@ The host checks the image's signature against the key pinned on the host before 
 ## 5. The USB VM and the audio VM
 
 ```sh step
-emerge --getbinpkg --usepkgonly sys-apps/horcrux-svcvm
+emerge --getbinpkg --usepkgonly sys-apps/horcrux-svcvm sys-apps/horcrux-usbvm-image sys-apps/horcrux-audiovm-image
+horcrux svcvm image adopt usb
+horcrux svcvm image adopt audio
 horcrux svcvm setup --usb 0000:00:05.0 --audio 0000:00:06.0
 ```
 

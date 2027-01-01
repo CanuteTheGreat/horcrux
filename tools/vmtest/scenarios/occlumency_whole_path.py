@@ -329,13 +329,12 @@ def define(args):
             return
         # ---------------------------------------------------------------- USB VM and audio VM
         m.phase("the USB VM and the audio VM")
-        rc, log = bg("svcvm-pkg", "emerge --getbinpkg --usepkgonly --noreplace sys-apps/horcrux-svcvm", 1800)
+        # the USB VM and the audio VM boot from signed image packages (built by the net VM's pipeline), adopted like the net VM's image
+        rc, log = bg("svcvm-pkg", "emerge --getbinpkg --usepkgonly --noreplace sys-apps/horcrux-svcvm sys-apps/horcrux-usbvm-image sys-apps/horcrux-audiovm-image", 1800)
         m.check("svcvm-package-installed", rc == 0, log[-500:])
-        for nm in ("usbvm", "audiovm"):
-            for src, dst in (("svc.bzImage", "vmlinuz"), (f"initrd-{nm}.gz", "initrd.img")):
-                ok, o = fetch(src, f"/var/lib/horcrux/occlumency/{nm}/{dst}", 600)
-                m.check(f"lab-image-{nm}-{dst}", ok, o[-200:])
-        m.note("LAB-svcvm-images", True, "no signed package for the USB and audio VM images exists yet: the lab builds them with tools/svcvm/build-initramfs.sh and PROFILE=svc tools/kernel/build-kernel.sh")
+        for which in ("usb", "audio"):
+            rc, o = sh(f"horcrux svcvm image adopt {which}", 180)
+            m.check(f"svcvm-image-adopt-{which}", rc == 0, o[-400:])
         rc, o = sh(f"horcrux svcvm setup --usb {xhci} --audio {hda}", 120)
         m.check("svcvm-setup", rc == 0, o[-500:])
         save("svcvm-setup", o)
