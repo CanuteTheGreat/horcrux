@@ -149,6 +149,67 @@ mod dirfd {
             Ok(DirFd(unsafe { OwnedFd::from_raw_fd(fd) }))
         }
 
+        /// The file root, opened by walking from `/` one folder at a time with `openat(O_NOFOLLOW)`. Every folder on the
+        /// way is judged on its OPEN handle: it must belong to root or to the owner of the tree, and nobody else may be
+        /// able to write in it (group or other write bits, a sticky `/tmp`-like folder included). Otherwise another user could
+        /// rename a folder on the path and lead the root agent somewhere else. `base` is a canonical path.
+        pub fn open_root_checked(base: &Path, owner: Option<(u32, u32)>) -> Result<DirFd, String> {
+            Self::walk(Path::new("/"), base, owner)
+        }
+
+        /// The walk from `start` (always `/`; a test starts lower down) to `base`. `start` itself is judged only when it is `/`.
+        pub fn walk(start: &Path, base: &Path, owner: Option<(u32, u32)>) -> Result<DirFd, String> {
+            use std::path::Component;
+            let mut cur = Self::open_root(start).map_err(|e| e.to_string())?;
+            let mut at = start.to_path_buf();
+            if start == Path::new("/") {
+                cur.judge(&at, owner)?;
+            }
+            let rest = base
+                .strip_prefix(start)
+                .map_err(|_| "the folder is not under its start".to_string())?;
+            for part in rest.components() {
+                let Component::Normal(n) = part else { continue };
+                let name = n.to_str().ok_or("the folder path is not text")?;
+                at.push(name);
+                let cn = c(name).map_err(|e| e.to_string())?;
+                let fd = cur.open_child(&cn).map_err(|e| {
+                    format!(
+                        "files_root {}: cannot open {} without following links ({e})",
+                        base.display(),
+                        at.display()
+                    )
+                })?;
+                cur = DirFd(fd);
+                cur.judge(&at, owner)?;
+            }
+            Ok(cur)
+        }
+
+        fn judge(&self, at: &Path, owner: Option<(u32, u32)>) -> Result<(), String> {
+            let mut st: libc::stat = unsafe { std::mem::zeroed() };
+            cvt(unsafe { libc::fstat(self.0.as_raw_fd(), &mut st) }).map_err(|e| e.to_string())?;
+            if st.st_uid != 0 && Some(st.st_uid) != owner.map(|o| o.0) {
+                return Err(format!(
+                    "the file folder is refused: {} belongs to user {}, not to root or the owner of the folder. Choose a folder whose whole path only root and its owner can change",
+                    at.display(),
+                    st.st_uid
+                ));
+            }
+            if st.st_mode & 0o022 != 0 {
+                let sticky = if st.st_mode & 0o1000 != 0 {
+                    " (sticky, like /tmp)"
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "the file folder is refused: {} can be written by other users{sticky}. Choose a folder whose whole path only root and its owner can change, for example a folder in the user's home",
+                    at.display()
+                ));
+            }
+            Ok(())
+        }
+
         fn open_child(&self, name: &CString) -> io::Result<OwnedFd> {
             let fd = cvt(unsafe {
                 libc::openat(
@@ -281,6 +342,32 @@ mod dirfd {
     pub struct DirFd;
 }
 
+/// The root folder as an open handle; the whole path is judged (see `DirFd::open_root_checked`). Tests work in `/tmp`
+/// (writable by all), so they skip the judgement unless they ask for it.
+#[cfg(unix)]
+fn open_root_of(base: &Path, owner: Option<(u32, u32)>) -> Result<dirfd::DirFd, String> {
+    #[cfg(test)]
+    if !STRICT_ROOT.with(|s| s.get()) {
+        return dirfd::DirFd::open_root(base).map_err(|e| e.to_string());
+    }
+    dirfd::DirFd::open_root_checked(base, owner)
+}
+
+/// Refuse a file root whose path another user could change (checked when the root is chosen and again before each use).
+#[cfg(unix)]
+pub fn check_root(root: &Root) -> Result<(), String> {
+    let base = root
+        .dir
+        .canonicalize()
+        .map_err(|e| format!("files_root {}: {e}", root.dir.display()))?;
+    open_root_of(&base, root.owner).map(|_| ())
+}
+
+#[cfg(test)]
+thread_local! {
+    static STRICT_ROOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// The fixed folder for files that another domain was allowed to send: `<file root>/Incoming/<source domain>/`. Made on first use
 /// (mode 0700, owned like the file root); an existing entry of that name must be a real directory, never a link, owned by the
 /// user and closed to others. Returns the folder as an OPEN handle (Unix) and its path (for the answer only).
@@ -292,7 +379,7 @@ fn open_incoming(root: &Root, source: &str) -> Result<(Option<dirfd::DirFd>, Pat
     let path = base.join("Incoming").join(source);
     #[cfg(unix)]
     {
-        let r = dirfd::DirFd::open_root(&base).map_err(|e| e.to_string())?;
+        let r = open_root_of(&base, root.owner)?;
         let d = r.child("Incoming", root.owner)?.child(source, root.owner)?;
         Ok((Some(d), path))
     }
@@ -1323,6 +1410,89 @@ mod tests {
         );
         assert!(d.join(".x.pdf.part").exists(), "unfinished jobs stay");
         let _ = std::fs::remove_dir_all(d);
+    }
+
+    /// A tree of our own: `<tmp>/<tag>/a/b` with the mode of `a` chosen; returns (start, base, owner).
+    #[cfg(unix)]
+    fn judged_tree(tag: &str, mode_a: u32) -> (PathBuf, PathBuf, Option<(u32, u32)>) {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let start = tmp(tag);
+        let base = start.join("a").join("b");
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::set_permissions(start.join("a"), std::fs::Permissions::from_mode(mode_a)).unwrap();
+        std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let m = std::fs::metadata(&base).unwrap();
+        (start, base, Some((m.uid(), m.gid())))
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_files_root_behind_a_folder_others_can_write_is_refused() {
+        // group/other writable, and sticky like /tmp: both count as writable by somebody else
+        for (mode, word) in [
+            (0o775, "can be written"),
+            (0o777, "can be written"),
+            (0o1777, "sticky"),
+        ] {
+            let (start, base, owner) = judged_tree(&format!("wr{mode:o}"), mode);
+            let e = dirfd::DirFd::walk(&start, &base, owner)
+                .err()
+                .expect("must be refused");
+            assert!(
+                e.contains(word) && e.contains("Choose a folder"),
+                "{mode:o}: {e}"
+            );
+            let _ = std::fs::remove_dir_all(&start);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_files_root_behind_a_link_or_a_foreign_owner_is_refused_and_a_private_path_works() {
+        use std::os::unix::fs::symlink;
+        let (start, base, owner) = judged_tree("priv", 0o755);
+        assert!(dirfd::DirFd::walk(&start, &base, owner).is_ok());
+        // a link on the path is never followed
+        symlink(start.join("a"), start.join("l")).unwrap();
+        let e = dirfd::DirFd::walk(&start, &start.join("l").join("b"), owner)
+            .err()
+            .expect("link refused");
+        assert!(e.contains("without following links"), "{e}");
+        // the folders belong to somebody who is neither root nor the owner of the tree
+        let me = owner.unwrap().0;
+        let other = Some((me.wrapping_add(1).max(1), 0));
+        if me != 0 {
+            let e = dirfd::DirFd::walk(&start, &base, other)
+                .err()
+                .expect("foreign owner refused");
+            assert!(e.contains("belongs to user"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&start);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_real_check_judges_the_whole_path_from_slash() {
+        // the test folders live in /tmp, which is sticky and writable by all: refused when judged, working when not judged
+        use std::os::unix::fs::MetadataExt;
+        let home = tmp("strict");
+        let me = std::fs::metadata(&home).unwrap();
+        let root = Root {
+            dir: home.clone(),
+            owner: Some((me.uid(), me.gid())),
+        };
+        assert!(open_incoming(&root, "work").is_ok());
+        STRICT_ROOT.with(|s| s.set(true));
+        let tmp_is_open = std::fs::metadata(std::env::temp_dir()).unwrap().mode() & 0o022 != 0;
+        let r = open_incoming(&root, "work");
+        STRICT_ROOT.with(|s| s.set(false));
+        if tmp_is_open {
+            let e = r
+                .err()
+                .expect("a root under a writable temp folder is refused");
+            assert!(e.contains("can be written by other users"), "{e}");
+        }
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[cfg(unix)]

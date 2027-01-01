@@ -314,10 +314,15 @@ pub fn files_root(cfg: &Config, session_uid: Option<u32>) -> Option<crate::files
     use std::os::unix::fs::MetadataExt;
     let pick = |dir: &str| -> Option<crate::files::Root> {
         let m = std::fs::metadata(dir).ok().filter(|m| m.is_dir())?;
-        Some(crate::files::Root {
+        let root = crate::files::Root {
             dir: dir.into(),
             owner: Some((m.uid(), m.gid())),
-        })
+        };
+        if let Err(e) = crate::files::check_root(&root) {
+            eprintln!("files: {e}");
+            return None;
+        }
+        Some(root)
     };
     if cfg.files_root != "auto" {
         return pick(&cfg.files_root);
