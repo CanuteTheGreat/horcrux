@@ -59,54 +59,30 @@ impl DockerImageManager {
         Self { docker }
     }
 
-    pub async fn list_images(&self) -> Result<Vec<ImageInfo>> {
-        if let Some(docker) = &self.docker {
-            let images = docker
-                .list_images(Some(ListImagesOptions::<String> {
-                    all: true,
-                    ..Default::default()
-                }))
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker list images: {e}")))?;
-            return Ok(images
-                .into_iter()
-                .map(|i| ImageInfo {
-                    id: i.id,
-                    repo_tags: i.repo_tags,
-                    size: i.size,
-                    created: i.created,
-                })
-                .collect());
-        }
-        self.list_images_cli().await
+    /// The engine's API client. There is no CLI fallback (the Docker socket is
+    /// root-equivalent; no spawned `docker` reaches it on the API's behalf).
+    fn api(&self) -> Result<&Arc<Docker>> {
+        self.docker.as_ref().ok_or_else(|| {
+            horcrux_common::Error::System("Docker API unavailable (no usable Docker socket)".into())
+        })
     }
 
-    async fn list_images_cli(&self) -> Result<Vec<ImageInfo>> {
-        let output = Command::new("docker")
-            .args([
-                "images",
-                "--no-trunc",
-                "--format",
-                "{{.ID}}|{{.Repository}}:{{.Tag}}|{{.Size}}",
-            ])
-            .output()
+    pub async fn list_images(&self) -> Result<Vec<ImageInfo>> {
+        let images = self
+            .api()?
+            .list_images(Some(ListImagesOptions::<String> {
+                all: true,
+                ..Default::default()
+            }))
             .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker images: {e}")))?;
-        let text = String::from_utf8_lossy(&output.stdout);
-        Ok(text
-            .lines()
-            .filter_map(|l| {
-                let parts: Vec<&str> = l.splitn(3, '|').collect();
-                if parts.len() == 3 {
-                    Some(ImageInfo {
-                        id: parts[0].to_string(),
-                        repo_tags: vec![parts[1].to_string()],
-                        size: 0,
-                        created: 0,
-                    })
-                } else {
-                    None
-                }
+            .map_err(|e| horcrux_common::Error::System(format!("docker list images: {e}")))?;
+        Ok(images
+            .into_iter()
+            .map(|i| ImageInfo {
+                id: i.id,
+                repo_tags: i.repo_tags,
+                size: i.size,
+                created: i.created,
             })
             .collect())
     }
@@ -118,119 +94,55 @@ impl DockerImageManager {
     where
         F: FnMut(PullProgress) + Send,
     {
-        if let Some(docker) = &self.docker {
-            let options = Some(CreateImageOptions {
-                from_image: name,
-                tag,
-                ..Default::default()
-            });
-            let mut stream = docker.create_image(options, None, None);
-            while let Some(result) = stream.next().await {
-                let info = result
-                    .map_err(|e| horcrux_common::Error::System(format!("docker pull: {e}")))?;
-                on_progress(PullProgress {
-                    status: info.status.unwrap_or_default(),
-                    id: info.id,
-                    progress: info.progress,
-                });
-            }
-            info!("Pulled Docker image {}:{}", name, tag);
-            return Ok(());
-        }
-
-        // CLI fallback: stream docker CLI stdout lines as progress too.
-        let output = Command::new("docker")
-            .args(["pull", &format!("{name}:{tag}")])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker pull: {e}")))?;
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let docker = self.api()?;
+        let options = Some(CreateImageOptions {
+            from_image: name,
+            tag,
+            ..Default::default()
+        });
+        let mut stream = docker.create_image(options, None, None);
+        while let Some(result) = stream.next().await {
+            let info =
+                result.map_err(|e| horcrux_common::Error::System(format!("docker pull: {e}")))?;
             on_progress(PullProgress {
-                status: line.to_string(),
-                id: None,
-                progress: None,
+                status: info.status.unwrap_or_default(),
+                id: info.id,
+                progress: info.progress,
             });
         }
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker pull failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
+        info!("Pulled Docker image {}:{}", name, tag);
         Ok(())
     }
 
     pub async fn remove_image(&self, id: &str, force: bool) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .remove_image(
-                    id,
-                    Some(RemoveImageOptions {
-                        force,
-                        ..Default::default()
-                    }),
-                    None,
-                )
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker rmi: {e}")))?;
-            return Ok(());
-        }
-        let mut cmd = Command::new("docker");
-        cmd.arg("rmi");
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .arg(id)
-            .output()
+        self.api()?
+            .remove_image(
+                id,
+                Some(RemoveImageOptions {
+                    force,
+                    ..Default::default()
+                }),
+                None,
+            )
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker rmi: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker rmi failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
         Ok(())
     }
 
     pub async fn inspect_image(&self, id: &str) -> Result<serde_json::Value> {
-        if let Some(docker) = &self.docker {
-            let inspect = docker
-                .inspect_image(id)
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker inspect: {e}")))?;
-            return Ok(serde_json::to_value(inspect).unwrap_or(serde_json::Value::Null));
-        }
-        let output = Command::new("docker")
-            .args(["image", "inspect", id])
-            .output()
+        let inspect = self
+            .api()?
+            .inspect_image(id)
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
+        Ok(serde_json::to_value(inspect).unwrap_or(serde_json::Value::Null))
     }
 
     pub async fn tag_image(&self, id: &str, repo: &str, tag: &str) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .tag_image(id, Some(TagImageOptions { repo, tag }))
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker tag: {e}")))?;
-            return Ok(());
-        }
-        let output = Command::new("docker")
-            .args(["tag", id, &format!("{repo}:{tag}")])
-            .output()
+        self.api()?
+            .tag_image(id, Some(TagImageOptions { repo, tag }))
             .await
             .map_err(|e| horcrux_common::Error::System(format!("docker tag: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker tag failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
         Ok(())
     }
 }
