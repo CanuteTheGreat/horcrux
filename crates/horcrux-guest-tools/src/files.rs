@@ -1402,6 +1402,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(outside);
     }
 
+    /// Swap two names atomically (Linux); false when that is not possible here.
+    #[cfg(unix)]
+    fn exchange(a: &Path, b: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::ffi::CString;
+            use std::os::unix::ffi::OsStrExt;
+            let (Ok(a), Ok(b)) = (
+                CString::new(a.as_os_str().as_bytes()),
+                CString::new(b.as_os_str().as_bytes()),
+            ) else {
+                return false;
+            };
+            unsafe {
+                libc::syscall(
+                    libc::SYS_renameat2,
+                    libc::AT_FDCWD,
+                    a.as_ptr(),
+                    libc::AT_FDCWD,
+                    b.as_ptr(),
+                    libc::RENAME_EXCHANGE,
+                ) == 0
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (a, b);
+            false
+        }
+    }
+
     /// A guest user who swaps `Incoming` for a link to somewhere else as fast as they can, while files arrive: nothing may
     /// ever be written outside the folder.
     #[cfg(unix)]
@@ -1422,12 +1453,22 @@ mod tests {
         let swapper = {
             let (stop, home, outside) = (stop.clone(), home.clone(), outside.clone());
             std::thread::spawn(move || {
+                // `Incoming` and a link `L` to the outside trade places in ONE step (renameat2 RENAME_EXCHANGE), so there is never a moment
+                // with no `Incoming` (an upload would make a new folder there and the swapper would be stuck for good: the run then never
+                // sees a refusal). Where that call is missing, the name is taken away and put back, as before.
+                let _ = std::os::unix::fs::symlink(&outside, home.join("L"));
+                let (inc, l) = (home.join("Incoming"), home.join("L"));
                 while !stop.load(Ordering::Relaxed) {
-                    if std::fs::rename(home.join("Incoming"), home.join("I2")).is_ok() {
-                        let _ = std::os::unix::fs::symlink(&outside, home.join("Incoming"));
+                    if exchange(&inc, &l) {
                         std::thread::yield_now();
-                        let _ = std::fs::remove_file(home.join("Incoming"));
-                        let _ = std::fs::rename(home.join("I2"), home.join("Incoming"));
+                        exchange(&inc, &l);
+                        // and a short while as a folder again, so that uploads are seen both ways
+                        std::thread::sleep(Duration::from_micros(200));
+                    } else if std::fs::rename(&inc, home.join("I2")).is_ok() {
+                        let _ = std::os::unix::fs::symlink(&outside, &inc);
+                        std::thread::yield_now();
+                        let _ = std::fs::remove_file(&inc);
+                        let _ = std::fs::rename(home.join("I2"), &inc);
                     }
                 }
             })
@@ -1439,7 +1480,7 @@ mod tests {
         // The race is exercised when uploads went through (the folder was a folder) AND were refused (it was a link) while it was swapped. How many of each a
         // run gets depends on how the two threads share the CPUs (fresh-install-style starved VM, run 73012: 1500 uploads, none stored), so the loop runs until
         // both have happened enough times, never for a fixed count or a time; only a very generous bound ends a run that cannot get there.
-        let (want_stored, want_refused, min_tries, max_tries) = (20u32, 20u32, 1500u32, 2_000_000u32);
+        let (want_stored, want_refused, min_tries, max_tries) = (20u32, 20u32, 1500u32, 200_000u32);
         let mut i = 0u32;
         while i < min_tries || ((stored < want_stored || refused < want_refused) && i < max_tries) {
             f.handle(
