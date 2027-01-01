@@ -208,6 +208,7 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
   if [ -n "$lastpv" ]; then
     # -L: a release asset is a redirect. Without it the answer was empty with exit 0, the gate said "first payload" every time and every green main
     # was built and published (three versions on 2027-01-01). A version whose meta cannot be read is never "the first one": try again at the next tick.
+    # download-allow: our own release note of the last payload; only its commit id and date are read, nothing of it is run or shipped
     curl -fsSL --retry 3 --max-time 60 "https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-payload-$lastpv.meta" -o "$tmpd/meta" || : > "$tmpd/meta"
     last=$(sed -n 's/^commit=//p' "$tmpd/meta"); lastepoch=$(sed -n 's/^published=//p' "$tmpd/meta")
     if [ -z "$last" ] || [ -z "$lastepoch" ]; then
