@@ -1,5 +1,5 @@
 //! Container runtime detection end to end against the real binary, with a
-//! stand-in `falco` that prints Falco's JSON lines: settings validation, the
+//! stand-in `falco` that writes Falco's JSON lines to the output file of its configuration: settings validation, the
 //! generated falco.yaml, supervision (start, events, live filters, restart on
 //! a setting that needs it), the cgroup limits and the 424-free "not installed"
 //! status. The real Falco is exercised by the spike in docs/design/security-suite.md.
@@ -38,7 +38,7 @@ async fn runtime_detection_supervises_falco_and_keeps_events() {
     std::fs::write(
         &falco,
         format!(
-            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Falco version: 9.9.9'; exit 0; fi\necho start >> {}\ncp \"$2\" {}\ncat {}\nexec sleep 600\n",
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'Falco version: 9.9.9'; exit 0; fi\necho start >> {}\ncp \"$2\" {}\nout=$(sed -n 's/^  filename: \"\\(.*\\)\"$/\\1/p' \"$2\")\ncat {} >> \"$out\"\nexec sleep 600\n",
             starts.display(),
             conf_copy.display(),
             lines.display()

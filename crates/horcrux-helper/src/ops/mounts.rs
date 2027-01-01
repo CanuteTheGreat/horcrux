@@ -70,7 +70,7 @@ fn under_root(ctx: &Ctx, target: &AbsPath) -> Result<PathBuf, OpError> {
     Ok(t.to_path_buf())
 }
 
-fn mounted_at(ctx: &Ctx, dir: &Path) -> Option<String> {
+pub(super) fn mounted_at(ctx: &Ctx, dir: &Path) -> Option<String> {
     let text = std::fs::read_to_string(&ctx.store.proc_mounts).ok()?;
     let want = dir.to_str()?;
     text.lines().find_map(|l| {

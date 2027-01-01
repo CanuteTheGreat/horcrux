@@ -35,7 +35,7 @@ fn tool(set: &[String], var: &str, default: &str) -> Vec<String> {
 fn zfs_tool(ctx: &Ctx) -> Vec<String> {
     tool(&ctx.store.zfs, "HORCRUX_ZFS_BIN", "zfs")
 }
-fn zfs(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {
+pub(super) fn zfs(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {
     run(&zfs_tool(ctx), args)
 }
 fn zpool(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {

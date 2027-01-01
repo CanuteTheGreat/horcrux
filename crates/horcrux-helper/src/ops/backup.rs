@@ -187,6 +187,7 @@ fn scratch_dir(ctx: &Ctx, path: &AbsPath, must_exist: bool) -> Result<PathBuf, O
         .backup_roots
         .iter()
         .chain(&ctx.policy.rw_roots)
+        .chain(&ctx.policy.move_roots)
         .find(|r| parent.starts_with(r))
         .ok_or_else(|| {
             OpError::refused(format!(
@@ -231,6 +232,7 @@ fn scratch_dir(ctx: &Ctx, path: &AbsPath, must_exist: bool) -> Result<PathBuf, O
 }
 
 pub fn scratch(ctx: &Ctx, path: &AbsPath) -> OpResult {
+    super::tar::ensure_move_root(ctx, Path::new(path.as_str()));
     let p = scratch_dir(ctx, path, false)?;
     if !ctx.enforce {
         std::fs::create_dir_all(&p)

@@ -1461,6 +1461,8 @@ pub mod svc_net_types;
 pub use svc_net_types::*;
 pub mod sec_types;
 pub use sec_types::*;
+pub mod root_types;
+pub use root_types::*;
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
@@ -1522,6 +1524,39 @@ pub enum Op {
         dir: AbsPath,
         id: IfName,
         purge: bool,
+    },
+    /// Start the runtime sensor (Falco): the helper renders its configuration, keeps the JSON lines in a file only the API group
+    /// can read, runs one process in its own cgroup and supervises it. The program, plug-in and rule files must be the policy's.
+    SensorStart {
+        settings: SensorSettings,
+    },
+    SensorStop {},
+    SensorStatus {},
+    /// Unpack the tar FILE `archive` (in a scratch directory of the API) into the new directory `stage` below a policy `move_roots`
+    /// directory: numeric owners, extended attributes; members are checked one by one before they reach the extractor.
+    TarExtract {
+        archive: AbsPath,
+        stage: AbsPath,
+    },
+    /// Write the top level of `stage` (below a policy `move_roots` directory) into a new tar FILE in a scratch directory of the API.
+    TarCreate {
+        stage: AbsPath,
+        archive: AbsPath,
+    },
+    /// What the helper knows about an encrypted volume (read only).
+    CryptVolumeQuery {
+        volume: CryptVolume,
+    },
+    /// Create an encrypted volume (root-only key file, made by the helper) and mount it at a policy `crypt_mountpoints` directory.
+    CryptVolumeCreate {
+        volume: CryptVolume,
+        mountpoint: AbsPath,
+        size_bytes: u64,
+    },
+    /// Unlock and mount a volume the node created earlier. Idempotent.
+    CryptVolumeOpen {
+        volume: CryptVolume,
+        mountpoint: AbsPath,
     },
     /// The node's management link tool `--mgmt-apply -` (the tool path is the policy's), the record on its stdin.
     MgmtApply {
@@ -2373,6 +2408,14 @@ impl Op {
             Op::SysGroupMember { .. } => "sys_group_member",
             Op::ClusterQuery { .. } => "cluster_query",
             Op::DnsmasqRun { .. } => "dnsmasq_run",
+            Op::SensorStart { .. } => "sensor_start",
+            Op::SensorStop { .. } => "sensor_stop",
+            Op::SensorStatus { .. } => "sensor_status",
+            Op::TarExtract { .. } => "tar_extract",
+            Op::TarCreate { .. } => "tar_create",
+            Op::CryptVolumeQuery { .. } => "crypt_volume_query",
+            Op::CryptVolumeCreate { .. } => "crypt_volume_create",
+            Op::CryptVolumeOpen { .. } => "crypt_volume_open",
             Op::DnsmasqStop { .. } => "dnsmasq_stop",
             Op::MgmtApply { .. } => "mgmt_apply",
             Op::NetguardTryApply { .. } => "netguard_try_apply",
@@ -2629,6 +2672,11 @@ impl Op {
             Op::Mount { target, .. } | Op::Umount { target } => {
                 Some(format!("mount:{}", target.as_str()))
             }
+            Op::SensorStart { .. } | Op::SensorStop { .. } => Some("sensor".to_string()),
+            Op::TarExtract { stage, .. } | Op::TarCreate { stage, .. } => {
+                Some(format!("tar:{}", stage.as_str()))
+            }
+            Op::CryptVolumeCreate { .. } | Op::CryptVolumeOpen { .. } => Some("crypt".to_string()),
             other => other.vm().map(|v| v.as_str().to_string()),
         }
     }
@@ -2647,6 +2695,14 @@ impl Op {
             | Op::SysGroupMember { .. }
             | Op::ClusterQuery { .. }
             | Op::DnsmasqRun { .. }
+            | Op::SensorStart { .. }
+            | Op::SensorStop { .. }
+            | Op::SensorStatus { .. }
+            | Op::TarExtract { .. }
+            | Op::TarCreate { .. }
+            | Op::CryptVolumeQuery { .. }
+            | Op::CryptVolumeCreate { .. }
+            | Op::CryptVolumeOpen { .. }
             | Op::DnsmasqStop { .. }
             | Op::MgmtApply { .. }
             | Op::NetguardTryApply { .. }
@@ -2901,6 +2957,12 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         }
         Op::DnsmasqRun { net, .. } => {
             net.check().map_err(ProtoError::Refused)?;
+        }
+        Op::SensorStart { settings } => settings.check()?,
+        Op::CryptVolumeCreate { size_bytes, .. } if !crypt_size_ok(*size_bytes) => {
+            return Err(ProtoError::Refused(
+                "an encrypted volume is 2 GiB to 16 TiB".into(),
+            ));
         }
         Op::MgmtApply {
             record,

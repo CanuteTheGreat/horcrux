@@ -210,7 +210,8 @@ const SERVICE: &[&str] = &[
 const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "GUARDED: grype/trivy via run_scanner (helper_guard::admit Scanner, cgroup limit, one at a time); scanner version query is QUERY"),
     ("crates/horcrux-api-handlers/src/handlers/security/pentest.rs", "GUARDED: 7z/xz unpack through helper_guard::limit_only(Archive); gpg is QUERY"),
-    ("crates/horcrux-api-handlers/src/handlers/security/runtime.rs", "GUARDED: falco in its own cgroup (memory.max, no swap); version query is QUERY"),
+    ("crates/horcrux-helper/src/ops/falco.rs", "GUARDED: falco only (a program of the policy's falco_binaries), started by the helper in its own cgroup (memory.max, no swap), configuration rendered by the helper, one process at a time"),
+    ("crates/horcrux-helper/src/ops/tar.rs", "GUARDED: tar only (`tar_extract`, `tar_create`), through helper_guard::limit_only(Archive), idle priority, cleared environment; fixed argument layouts, members of an archive checked before extraction"),
     ("crates/horcrux-backup/src/backup/archive.rs", "GUARDED: tar, compressors, qemu-img through command() (helper_guard::limit_only Archive)"),
     ("crates/horcrux-auth/src/auth/sysgroups.rs", "QUERY: group tools"),
     ("crates/horcrux-container/src/container/lxc.rs", "RUNTIME and STORAGE: lxc tools, e2fsck/resize2fs/cp/tar of a rootfs"),
@@ -253,7 +254,6 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-helper/src/ops/ceph.rs", "STORAGE: rbd and ceph only (names after `--`), typed arguments; `rbd export | rbd import` is piped by the helper in fixed buffers, no shell"),
     ("crates/horcrux-isolate/src/lib.rs", "RUNTIME and QUERY: builds the launcher command of a sandboxed QEMU (the guest's configured memory applies); setpriv is run to check the account's access, short-lived"),
     ("crates/horcrux-api-handlers/src/handlers/probes.rs", "QUERY: fixed API-user probes for LDAP, AD, DNS and Kerberos"),
-    ("horcrux-api/src/api/guest_state/location.rs", "QUERY and STORAGE: cryptsetup, mount, zfs"),
     ("horcrux-api/src/api/node_shell.rs", "SERVICE: the operator's own shell session"),
 ];
 
@@ -271,9 +271,10 @@ const NEEDLES: &[(&str, &str)] = &[
         "crates/horcrux-api-handlers/src/handlers/security/pentest.rs",
         "helper_guard::limit_only",
     ),
+    ("crates/horcrux-helper/src/ops/falco.rs", "memory.max"),
     (
-        "crates/horcrux-api-handlers/src/handlers/security/runtime.rs",
-        "memory.max",
+        "crates/horcrux-helper/src/ops/tar.rs",
+        "helper_guard::limit_only",
     ),
     (
         "crates/horcrux-backup/src/backup/archive.rs",

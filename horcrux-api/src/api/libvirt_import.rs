@@ -37,7 +37,7 @@
 //! `POST /api/vms/import/libvirt/status {job}` for `percent`/`result`.
 use crate::api::ovf::{parse_xml, Node};
 use crate::api::probes::{libvirt_uri, unprivileged_probe, Probe, VirshRead};
-use crate::api::vm_import::{checked_format, qemu_img, qemu_img_error};
+use crate::api::vm_import::{checked_format, qemu_img};
 use crate::error::ApiError;
 use crate::AppState;
 use axum::{extract::State, http::StatusCode, routing::post, Json, Router};
@@ -45,7 +45,6 @@ use horcrux_common::VmConfig;
 use serde::{Deserialize, Serialize};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -1116,81 +1115,16 @@ pub fn verify_placement(
     Ok(())
 }
 
-/// `qemu-img convert -p` prints `    (12.34/100%)`.
-pub fn parse_progress(chunk: &str) -> Option<f32> {
-    let end = chunk.rfind("/100%)")?;
-    let start = chunk[..end].rfind('(')? + 1;
-    chunk[start..end].trim().parse().ok()
-}
-
 fn free_bytes(dir: &FsPath) -> u64 {
     nix::sys::statvfs::statvfs(dir)
         .map(|s| s.blocks_available() * s.fragment_size())
         .unwrap_or(u64::MAX)
 }
 
-/// A command at idle I/O and CPU priority (the owner works on this machine).
-fn low_priority(program: &str, args: &[&str]) -> Command {
-    let mut c = super::proxmox_import::low_priority(program);
-    c.args(args);
-    c
-}
-
-/// Copy `src` (qcow2) to `dst` as a new qcow2 with progress, verify it with
-/// `qemu-img compare`, then sync it. `report(fraction 0..1)`.
+/// Copy `src` (qcow2) to `dst` as a new qcow2, verify it with `qemu-img compare`, then sync it: two typed operations that run at
+/// idle priority in the helper (a root API runs them in its own process). `report(fraction 0..1)`.
 async fn copy_disk(src: &str, dst: &FsPath, report: &(dyn Fn(f32) + Sync)) -> Result<(), ApiError> {
-    use tokio::io::AsyncReadExt;
-    if horcrux_helper::client::is_remote() {
-        return super::vm_import::verified_image(src, "qcow2", dst, report).await;
-    }
-    let d = dst.to_string_lossy().to_string();
-    let mut child = low_priority(
-        "qemu-img",
-        &["convert", "-p", "-f", "qcow2", "-O", "qcow2", src, &d],
-    )
-    .stdout(std::process::Stdio::piped())
-    .stderr(std::process::Stdio::piped())
-    .spawn()
-    .map_err(|e| ApiError::Internal(format!("qemu-img convert: {e}")))?;
-    let mut out = child.stdout.take().expect("piped");
-    let mut buf = [0u8; 256];
-    loop {
-        let n = out.read(&mut buf).await.unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        if let Some(p) = parse_progress(&String::from_utf8_lossy(&buf[..n])) {
-            report(p / 100.0);
-        }
-    }
-    let o = child
-        .wait_with_output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("qemu-img convert: {e}")))?;
-    if !o.status.success() {
-        return Err(ApiError::Internal(qemu_img_error(
-            &format!("convert {src}"),
-            &String::from_utf8_lossy(&o.stderr),
-        )));
-    }
-    // verify the copy against the source before anything points at it
-    let c = low_priority("qemu-img", &crate::api::vm_import::compare_args(src, &d))
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("qemu-img compare: {e}")))?;
-    if !c.status.success() {
-        return Err(ApiError::Internal(format!(
-            "the copy of {src} differs from the source: {}{}",
-            String::from_utf8_lossy(&c.stdout).trim(),
-            String::from_utf8_lossy(&c.stderr).trim()
-        )));
-    }
-    tokio::fs::File::open(dst)
-        .await?
-        .sync_all()
-        .await
-        .map_err(ApiError::from)?;
-    Ok(())
+    super::vm_import::verified_image(src, "qcow2", dst, report).await
 }
 
 async fn run_import(
@@ -1786,16 +1720,6 @@ mod tests {
             e.contains("not enough free space") && e.contains("Nothing was copied"),
             "{e}"
         );
-    }
-
-    #[test]
-    fn qemu_img_progress_is_parsed() {
-        assert_eq!(parse_progress("    (12.34/100%)"), Some(12.34));
-        assert_eq!(
-            parse_progress("\r    (1.00/100%)\r    (55.50/100%)"),
-            Some(55.5)
-        );
-        assert_eq!(parse_progress("warning"), None);
     }
 
     #[tokio::test]

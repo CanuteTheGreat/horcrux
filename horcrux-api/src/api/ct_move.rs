@@ -27,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -95,6 +94,55 @@ fn stage_dir(state: &AppState, id: &str) -> std::path::PathBuf {
     state.container_manager.move_stage_dir(id)
 }
 
+/// A bundle is packed and unpacked by the privileged helper (`tar_create`, `tar_extract`: checked members, root-owned stage). The tar
+/// FILE lives in a scratch directory of the API next to the stage; the API only moves its bytes to and from the network.
+const BUNDLE_LIMIT: Duration = Duration::from_secs(6 * 3600);
+
+fn scratch_of(stage: &std::path::Path, id: &str) -> std::path::PathBuf {
+    stage
+        .parent()
+        .unwrap_or(std::path::Path::new("/"))
+        .join(format!(".stage-move-{id}"))
+}
+
+async fn helper_call(
+    op: horcrux_helper::proto::Op,
+    limit: Duration,
+) -> Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || horcrux_helper::client::backend().call_within(op, limit))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.message)
+}
+
+fn abs(p: &std::path::Path) -> Result<horcrux_helper::proto::AbsPath, String> {
+    horcrux_helper::proto::AbsPath::new(&p.to_string_lossy()).map_err(|e| e.to_string())
+}
+
+/// An empty scratch directory for the tar file.
+async fn scratch_fresh(scratch: &std::path::Path) -> Result<(), String> {
+    use horcrux_helper::proto::Op;
+    scratch_drop(scratch).await;
+    helper_call(
+        Op::BackupScratch {
+            path: abs(scratch)?,
+        },
+        Duration::from_secs(60),
+    )
+    .await
+    .map(|_| ())
+}
+
+async fn scratch_drop(scratch: &std::path::Path) {
+    if let Ok(path) = abs(scratch) {
+        let _ = helper_call(
+            horcrux_helper::proto::Op::BackupScratchRemove { path },
+            Duration::from_secs(300),
+        )
+        .await;
+    }
+}
+
 async fn peer_prepare(
     State(state): State<Arc<AppState>>,
     user: Option<Extension<AuthUser>>,
@@ -151,26 +199,31 @@ async fn peer_receive(
     body: Body,
 ) -> Result<Json<Received>, ApiError> {
     require_peer(&user)?;
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(ApiError::ValidationError("not a container id".into()));
+    }
     let stage = stage_dir(&state, &id);
     let _ = tokio::fs::remove_dir_all(&stage).await;
-    tokio::fs::create_dir_all(&stage)
+    let scratch = scratch_of(&stage, &id);
+    scratch_fresh(&scratch)
         .await
-        .map_err(|e| ApiError::Internal(format!("cannot create {}: {e}", stage.display())))?;
-    let mut tar = Command::new("tar")
-        .args(["--numeric-owner", "--xattrs", "-xf", "-", "-C"])
-        .arg(&stage)
-        .stdin(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| ApiError::Internal(format!("cannot run tar: {e}")))?;
-    let mut stdin = tar.stdin.take().expect("piped");
+        .map_err(|e| ApiError::Internal(format!("cannot prepare {}: {e}", scratch.display())))?;
+    let bundle = scratch.join("bundle.tar");
+    // 1. the body into the tar file (the API's own file)
+    let mut file = tokio::fs::File::create(&bundle)
+        .await
+        .map_err(|e| ApiError::Internal(format!("cannot create {}: {e}", bundle.display())))?;
     let mut stream = body.into_data_stream();
     let mut copy_err = None;
     while let Some(chunk) = stream.next().await {
         match chunk {
             Ok(c) => {
-                if let Err(e) = stdin.write_all(&c).await {
+                if let Err(e) = file.write_all(&c).await {
                     copy_err = Some(e.to_string());
                     break;
                 }
@@ -181,18 +234,26 @@ async fn peer_receive(
             }
         }
     }
-    drop(stdin);
-    let out = tar
-        .wait_with_output()
+    let flushed = file.flush().await;
+    drop(file);
+    // 2. the helper checks and unpacks it
+    let unpacked = match (&copy_err, flushed) {
+        (None, Ok(())) => helper_call(
+            horcrux_helper::proto::Op::TarExtract {
+                archive: abs(&bundle).map_err(ApiError::Internal)?,
+                stage: abs(&stage).map_err(ApiError::Internal)?,
+            },
+            BUNDLE_LIMIT,
+        )
         .await
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    if copy_err.is_some() || !out.status.success() {
+        .map(|_| ()),
+        (Some(e), _) => Err(e.clone()),
+        (None, Err(e)) => Err(e.to_string()),
+    };
+    scratch_drop(&scratch).await;
+    if let Err(e) = unpacked {
         let _ = tokio::fs::remove_dir_all(&stage).await;
-        return Err(ApiError::Internal(format!(
-            "bundle not received: {} {}",
-            copy_err.unwrap_or_default(),
-            String::from_utf8_lossy(&out.stderr).trim()
-        )));
+        return Err(ApiError::Internal(format!("bundle not received: {e}")));
     }
     let m: MoveManifest = serde_json::from_slice(
         &tokio::fs::read(stage.join("manifest.json"))
@@ -260,60 +321,53 @@ async fn peer_abort(
 
 // ------------------------------------------------------------- the driver
 
-/// Stream `stage` (a tar of its contents) to `url`.
+/// Send `stage` (a tar of its contents, made by the helper) to `url`.
 async fn upload_stage(
     stage: &std::path::Path,
+    id: &str,
     url: &str,
     token: &str,
     timeout: Duration,
 ) -> Result<(), String> {
-    // The stage holds regular files plus symlinks to big directories (an LXC
-    // container's directory): follow only those top-level links - `tar -h`
-    // would also follow the guest's own absolute symlinks (busybox's
-    // /sbin/reboot -> /bin/busybox ...) into the host.
-    let mut cmd = Command::new("tar");
-    cmd.args(["--numeric-owner", "--xattrs", "-cSf", "-"]);
-    let entries =
-        std::fs::read_dir(stage).map_err(|e| format!("cannot read {}: {e}", stage.display()))?;
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().to_string();
-        let path = e.path();
-        match std::fs::read_link(&path) {
-            Ok(target) => {
-                let parent = target.parent().unwrap_or(std::path::Path::new("/"));
-                let base = target
-                    .file_name()
-                    .map(|b| b.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                cmd.arg("-C").arg(parent);
-                cmd.arg(format!(
-                    "--transform=s,^{},{},",
-                    base.replace('.', "\\."),
-                    name
-                ));
-                cmd.arg(&base);
-            }
-            Err(_) => {
-                cmd.arg("-C").arg(stage).arg(&name);
-            }
-        }
-    }
-    let mut tar = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("cannot run tar: {e}"))?;
-    let stdout = tar.stdout.take().expect("piped");
-    let stream = futures::stream::unfold(stdout, |mut out| async move {
+    // The stage holds regular files plus symlinks to big directories (an LXC container's directory): the helper follows only those
+    // top-level links (and only into the container store) - `tar -h` would also follow the guest's own absolute symlinks
+    // (busybox's /sbin/reboot -> /bin/busybox ...) into the host.
+    let scratch = scratch_of(stage, id);
+    scratch_fresh(&scratch).await?;
+    let bundle = scratch.join("bundle.tar");
+    let r = send_bundle(stage, &bundle, url, token, timeout).await;
+    scratch_drop(&scratch).await;
+    r
+}
+
+async fn send_bundle(
+    stage: &std::path::Path,
+    bundle: &std::path::Path,
+    url: &str,
+    token: &str,
+    timeout: Duration,
+) -> Result<(), String> {
+    helper_call(
+        horcrux_helper::proto::Op::TarCreate {
+            stage: abs(stage)?,
+            archive: abs(bundle)?,
+        },
+        BUNDLE_LIMIT,
+    )
+    .await
+    .map_err(|e| format!("tar of the bundle failed: {e}"))?;
+    let file = tokio::fs::File::open(bundle)
+        .await
+        .map_err(|e| format!("cannot read {}: {e}", bundle.display()))?;
+    let stream = futures::stream::unfold(file, |mut f| async move {
         let mut buf = vec![0u8; 256 * 1024];
-        match out.read(&mut buf).await {
+        match f.read(&mut buf).await {
             Ok(0) => None,
             Ok(n) => {
                 buf.truncate(n);
-                Some((Ok::<_, std::io::Error>(buf), out))
+                Some((Ok::<_, std::io::Error>(buf), f))
             }
-            Err(e) => Some((Err(e), out)),
+            Err(e) => Some((Err(e), f)),
         }
     });
     let client = reqwest::Client::builder()
@@ -332,19 +386,8 @@ async fn upload_stage(
         .map_err(|e| format!("transfer failed: {e}"))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
-    let tar_out = tar.wait_with_output().await;
     if !status.is_success() {
         return Err(format!("{status}: {text}"));
-    }
-    if let Ok(o) = tar_out {
-        // Exit 1 is tar's "a file changed as it was read" (a log line in the
-        // stopped container's directory): the data went through.
-        if !o.status.success() && o.status.code() != Some(1) {
-            return Err(format!(
-                "tar of the bundle failed: {}",
-                String::from_utf8_lossy(&o.stderr).trim()
-            ));
-        }
     }
     Ok(())
 }
@@ -483,7 +526,7 @@ async fn run_move(
         );
     }
     let url = format!("{base}/api/ha/peer/ct/receive/{id}");
-    let sent = upload_stage(&stage, &url, &token, timeout + Duration::from_secs(600)).await;
+    let sent = upload_stage(&stage, id, &url, &token, timeout + Duration::from_secs(600)).await;
     match sent {
         Ok(()) => {
             // Running on the target: ours is the stopped leftover.

@@ -27,6 +27,7 @@ pub mod cmdline;
 pub mod conf;
 pub mod cpu;
 pub mod source;
+mod treecopy;
 
 use crate::error::ApiError;
 use crate::AppState;
@@ -37,7 +38,6 @@ use source::{Kind, Source};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use tokio::process::Command;
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
@@ -887,23 +887,6 @@ fn free_bytes(dir: &Path) -> u64 {
         .unwrap_or(u64::MAX)
 }
 
-pub(super) fn low_priority(program: &str) -> Command {
-    let mut c = Command::new("nice");
-    c.args(["-n", "19"]);
-    use std::os::unix::fs::PermissionsExt;
-    if std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| {
-            dir.join("ionice")
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
-    }) {
-        c.args(["ionice", "-c", "3"]);
-    }
-    c.arg(program);
-    c
-}
-
 /// Bytes of a local volume (block device, file).
 fn local_size(path: &str) -> u64 {
     use std::io::{Seek, SeekFrom};
@@ -963,61 +946,15 @@ async fn fetch_ssh(
     Ok(())
 }
 
-/// `src` (raw/qcow2/vmdk) -> qcow2 `dst`, verified with `qemu-img compare`.
+/// `src` (raw/qcow2/vmdk) -> qcow2 `dst`, verified with `qemu-img compare`: two typed operations (the conversion and the
+/// comparison run at idle priority in the helper, which a root API runs in its own process).
 async fn convert_verified(
     src: &str,
     fmt: &str,
     dst: &Path,
     report: &(dyn Fn(f32) + Sync),
 ) -> Result<(), ApiError> {
-    use tokio::io::AsyncReadExt;
-    if horcrux_helper::client::is_remote() {
-        return super::vm_import::verified_image(src, fmt, dst, report).await;
-    }
-    let d = dst.to_string_lossy().to_string();
-    let mut child = low_priority("qemu-img")
-        .args(["convert", "-p", "-f", fmt, "-O", "qcow2", src, &d])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| ApiError::Internal(format!("qemu-img convert: {e}")))?;
-    let mut out = child.stdout.take().expect("piped");
-    let mut buf = [0u8; 256];
-    loop {
-        let n = out.read(&mut buf).await.unwrap_or(0);
-        if n == 0 {
-            break;
-        }
-        if let Some(p) =
-            crate::api::libvirt_import::parse_progress(&String::from_utf8_lossy(&buf[..n]))
-        {
-            report(p / 100.0);
-        }
-    }
-    let o = child
-        .wait_with_output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("qemu-img convert: {e}")))?;
-    if !o.status.success() {
-        return Err(ApiError::Internal(crate::api::vm_import::qemu_img_error(
-            &format!("convert {src}"),
-            &String::from_utf8_lossy(&o.stderr),
-        )));
-    }
-    let c = low_priority("qemu-img")
-        .args(["compare", "-f", fmt, "-F", "qcow2", src, &d])
-        .output()
-        .await
-        .map_err(|e| ApiError::Internal(format!("qemu-img compare: {e}")))?;
-    if !c.status.success() {
-        return Err(ApiError::Internal(format!(
-            "the copy of {src} differs from the source: {}{}",
-            String::from_utf8_lossy(&c.stdout).trim(),
-            String::from_utf8_lossy(&c.stderr).trim()
-        )));
-    }
-    tokio::fs::File::open(dst).await?.sync_all().await?;
-    Ok(())
+    super::vm_import::verified_image(src, fmt, dst, report).await
 }
 
 /// Read a (small) volume: local, or over SSH.
@@ -1549,46 +1486,22 @@ async fn import_ct(
             )));
         }
         if ssh {
-            let tar = lxc_dir.join(format!(".import-{}-{}.tar", cfg.id, v.key));
-            undo.files.push(tar.clone());
-            ssh_to_file(
+            extract_mount_bundle(
+                state,
                 src,
                 &format!(
                     "tar --numeric-owner --xattrs -cpf - -C {} .",
                     source::sq(&r.path)
                 ),
-                &tar,
+                &format!("{}-{}", cfg.id, v.key),
+                &dst,
             )
-            .await?;
-            let o2 = low_priority("tar")
-                .args(["--numeric-owner", "--xattrs", "-xpf"])
-                .arg(&tar)
-                .arg("-C")
-                .arg(&dst)
-                .output()
-                .await?;
-            let _ = std::fs::remove_file(&tar);
-            if !o2.status.success() {
-                return Err(ApiError::Internal(format!(
-                    "extracting {}: {}",
-                    v.key,
-                    String::from_utf8_lossy(&o2.stderr).trim()
-                )));
-            }
+            .await
+            .map_err(|e| ApiError::Internal(format!("extracting {}: {e}", v.key)))?;
         } else {
-            let o2 = low_priority("cp")
-                .args(["-a", "--reflink=auto", "--"])
-                .arg(format!("{}/.", r.path.trim_end_matches('/')))
-                .arg(&dst)
-                .output()
-                .await?;
-            if !o2.status.success() {
-                return Err(ApiError::Internal(format!(
-                    "copying {}: {}",
-                    v.key,
-                    String::from_utf8_lossy(&o2.stderr).trim()
-                )));
-            }
+            treecopy::copy_tree(Path::new(r.path.trim_end_matches('/')), &dst)
+                .await
+                .map_err(|e| ApiError::Internal(format!("copying {}: {e}", v.key)))?;
             let (a, b) = (tree_count(Path::new(&r.path)), tree_count(&dst));
             if a != b {
                 return Err(ApiError::Internal(format!(
@@ -2080,6 +1993,79 @@ fn check_tar(path: &Path) -> Result<(), ApiError> {
 }
 
 /// Run `cmd` on the SSH source and save its stdout in `to`.
+/// The data of one mount point of a container, streamed over SSH as a tar into a file of the API's own in a scratch directory
+/// below the move root, unpacked by the helper (`tar_extract`: members checked, numeric owners, extended attributes) into a stage
+/// there, and moved to `dst` (the move root lies in the container store, so the rename stays on one file system).
+async fn extract_mount_bundle(
+    state: &Arc<AppState>,
+    src: &Source,
+    remote_cmd: &str,
+    tag: &str,
+    dst: &Path,
+) -> Result<(), String> {
+    use horcrux_helper::proto::{AbsPath, Op};
+    let safe: String = tag
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .take(60)
+        .collect();
+    let root = state
+        .container_manager
+        .move_stage_dir("x")
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or("no move directory")?;
+    let scratch = root.join(format!(".stage-import-{safe}"));
+    let stage = root.join(format!("import-{safe}"));
+    let abs = |p: &Path| AbsPath::new(&p.to_string_lossy()).map_err(|e| e.to_string());
+    let call = |op: Op| async move {
+        tokio::task::spawn_blocking(move || {
+            horcrux_helper::client::backend()
+                .call_within(op, std::time::Duration::from_secs(6 * 3600))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.message)
+    };
+    let _ = call(Op::BackupScratchRemove {
+        path: abs(&scratch)?,
+    })
+    .await;
+    call(Op::BackupScratch {
+        path: abs(&scratch)?,
+    })
+    .await?;
+    let tar = scratch.join("bundle.tar");
+    let done = async {
+        ssh_to_file(src, remote_cmd, &tar)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        call(Op::TarExtract {
+            archive: abs(&tar)?,
+            stage: abs(&stage)?,
+        })
+        .await?;
+        std::fs::remove_dir(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+        std::fs::rename(&stage, dst).map_err(|e| format!("{}: {e}", dst.display()))
+    }
+    .await;
+    let _ = call(Op::BackupScratchRemove {
+        path: abs(&scratch)?,
+    })
+    .await;
+    if done.is_err() {
+        let _ = std::fs::remove_dir_all(&stage);
+        let _ = std::fs::create_dir_all(dst);
+    }
+    done
+}
+
 async fn ssh_to_file(src: &Source, cmd: &str, to: &Path) -> Result<(), ApiError> {
     use tokio::io::AsyncReadExt;
     let argv = src
