@@ -423,7 +423,11 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             if "horcrux-bin" in wtxt:
                 m.note("migrate-cli-held-back-by-the-wait", True, f"the update of app-emulation/horcrux-bin waits for its ready-made package (at most 3 days), so the installed `horcrux` has no `role migrate` yet\n{wtxt[:600]}")
                 return
-        m.check("migrate-cli-present", rc == 0 and "check" in o, o[:300])
+        diag = ""
+        if not (rc == 0 and "check" in o) and not binpath:
+            # say why the updated machine has no `role migrate`: what is installed, what Portage would do with horcrux-bin now, what the wait holds, which repo carries it
+            _, diag = n.execute("qlist -Iv app-emulation/horcrux-bin; echo --pretend; emerge -pv --usepkg --getbinpkg --nodeps app-emulation/horcrux-bin 2>&1 | tail -6; echo --best; portageq best_visible / app-emulation/horcrux-bin 2>&1; echo --ebuilds; ls /var/db/repos/horcrux/app-emulation/horcrux-bin 2>&1 | tail -3; echo --wait; horcrux-wait-binary status 2>&1 | head -8; echo --world; grep -c horcrux /var/lib/portage/world", 120)
+        m.check("migrate-cli-present", rc == 0 and "check" in o, o[:300] + "\n" + diag[-1500:])
 
         # ---------------------------------------------------------------- 5. check: read-only, plain words
         m.phase("check")
