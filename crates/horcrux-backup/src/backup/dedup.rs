@@ -17,7 +17,7 @@ use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 pub const CHUNK_SIZE: usize = 4 * 1024 * 1024;
@@ -46,6 +46,9 @@ pub struct DedupStats {
     pub new_chunks: usize,
     /// Bytes of chunks written by this backup (after compression).
     pub new_bytes: u64,
+    /// Chunk files that were found on disk but damaged (empty, cut off, not a gzip of this chunk) and
+    /// were written again by this backup.
+    pub repaired_chunks: usize,
 }
 
 fn chunk_root(index: &Path) -> PathBuf {
@@ -81,6 +84,124 @@ fn read_full(f: &mut std::fs::File, buf: &mut [u8]) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// What is at a chunk's final name.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum ChunkFile {
+    Missing,
+    Whole,
+    Damaged,
+}
+
+/// Is the file at `path` the complete gzip of `raw`? One small read, no gunzip: a gzip file starts with the magic `1f 8b` and
+/// ends with the CRC-32 and the length (mod 2^32) of the RAW data, both little endian. We hold the raw chunk, so any empty, short or
+/// cut-off file, and any file of another chunk, fails one of these checks. (Whether every byte in the middle is intact is the job
+/// of `verify_chunks`, which re-hashes.) Anything that is not a plain file (a planted link) counts as damaged.
+fn check_chunk_file(path: &Path, raw: &[u8]) -> ChunkFile {
+    let md = match std::fs::symlink_metadata(path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ChunkFile::Missing,
+        Err(_) => return ChunkFile::Damaged,
+    };
+    // 10 byte header + 8 byte trailer + at least the end of the deflate stream
+    if !md.is_file() || md.len() < 20 {
+        return ChunkFile::Damaged;
+    }
+    let ok = (|| -> std::io::Result<bool> {
+        let mut f = std::fs::File::open(path)?;
+        let mut magic = [0u8; 2];
+        f.read_exact(&mut magic)?;
+        let mut tail = [0u8; 8];
+        f.seek(SeekFrom::End(-8))?;
+        f.read_exact(&mut tail)?;
+        let mut crc = flate2::Crc::new();
+        crc.update(raw);
+        let crc_now = crc.sum();
+        let crc_file = u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]);
+        let len_file = u32::from_le_bytes([tail[4], tail[5], tail[6], tail[7]]);
+        Ok(magic == [0x1f, 0x8b] && crc_file == crc_now && len_file == raw.len() as u32)
+    })();
+    if ok.unwrap_or(false) {
+        ChunkFile::Whole
+    } else {
+        ChunkFile::Damaged
+    }
+}
+
+/// A new, empty file of its own name next to `dest` (same folder, so the rename cannot cross a device): `.<leaf>.<counter>.<random>.tmp`,
+/// made with create-new (O_EXCL) and O_NOFOLLOW, mode 0600. Two threads, two processes or a crashed earlier run never share a name, and
+/// nobody can predict it. The caller removes it on failure: it is the caller's own file.
+fn create_tmp(dest: &Path) -> std::io::Result<(std::fs::File, PathBuf)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let leaf: String = dest
+        .file_name()
+        .map(|n| n.to_string_lossy().chars().take(80).collect())
+        .unwrap_or_default();
+    for _ in 0..32 {
+        let tmp = dir.join(format!(
+            ".{leaf}.{:x}.{:016x}.tmp",
+            SEQ.fetch_add(1, Ordering::Relaxed),
+            uuid::Uuid::new_v4().as_u128() as u64
+        ));
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC)
+            .open(&tmp)
+        {
+            Ok(f) => return Ok((f, tmp)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::Error::other("no unused temporary file name"))
+}
+
+fn sync_dir(dir: &Path) {
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+}
+
+/// Put one packed chunk at its final name, complete or not at all. The bytes go to a new file of its own name in the same folder and are
+/// fsynced BEFORE the file gets the final name, so the final name is never seen short or empty (by a reader, by a crash, by
+/// another thread). `replace` (the file there is damaged): rename over it. Otherwise the file is linked to the final name, which never
+/// replaces a chunk a concurrent writer has just put there (same name = same content). Returns true when this call stored the chunk.
+fn store_chunk(path: &Path, packed: &[u8], replace: bool) -> std::io::Result<bool> {
+    let (mut f, tmp) = create_tmp(path)?;
+    let done = f
+        .write_all(packed)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| {
+            drop(f);
+            if replace {
+                std::fs::rename(&tmp, path).map(|()| true)
+            } else {
+                match std::fs::hard_link(&tmp, path) {
+                    Ok(()) => Ok(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+                    // a file system without hard links: the name is still free, take it by rename
+                    Err(_) if std::fs::symlink_metadata(path).is_err() => {
+                        std::fs::rename(&tmp, path).map(|()| true)
+                    }
+                    Err(e) => Err(e),
+                }
+            }
+        });
+    // the temporary name is ours in every case (after a rename it is already gone)
+    let _ = std::fs::remove_file(&tmp);
+    if done.is_ok() {
+        sync_dir(path.parent().unwrap_or_else(|| Path::new(".")));
+    }
+    done
+}
+
 /// Cut `files` (relative to `dir`) into chunks and write the index `out`.
 pub fn write_dedup(dir: &Path, files: &[String], out: &Path) -> Result<DedupStats> {
     let root = chunk_root(out);
@@ -107,32 +228,49 @@ pub fn write_dedup(dir: &Path, files: &[String], out: &Path) -> Result<DedupStat
             let hash = hex::encode(Sha256::digest(&buf[..n]));
             let path = chunk_path(&root, &hash);
             stats.chunks += 1;
-            if !path.exists() {
+            // what is on disk under this name: whole (reuse it), not there (write it) or damaged (write it again)
+            let found = check_chunk_file(&path, &buf[..n]);
+            if found != ChunkFile::Whole {
                 std::fs::create_dir_all(path.parent().expect("chunk path has a parent"))
                     .map_err(io)?;
-                let tmp = path.with_extension(format!("tmp{}", std::process::id()));
                 let mut enc =
                     flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
                 enc.write_all(&buf[..n]).map_err(io)?;
                 let packed = enc.finish().map_err(io)?;
-                std::fs::write(&tmp, &packed).map_err(io)?;
-                std::fs::rename(&tmp, &path).map_err(io)?;
-                stats.new_chunks += 1;
-                stats.new_bytes += packed.len() as u64;
+                let replace = found == ChunkFile::Damaged;
+                if store_chunk(&path, &packed, replace).map_err(io)? {
+                    if replace {
+                        tracing::warn!(
+                            "backup chunk {hash}: the file on disk was damaged, written again"
+                        );
+                        stats.repaired_chunks += 1;
+                    } else {
+                        stats.new_chunks += 1;
+                        stats.new_bytes += packed.len() as u64;
+                    }
+                }
             }
             entry.size += n as u64;
             entry.chunks.push(hash);
         }
         index.files.push(entry);
     }
-    let partial = PathBuf::from(format!("{}.partial", out.display()));
     let json = serde_json::to_vec(&index)
         .map_err(|e| Error::System(format!("serialize backup index: {e}")))?;
-    let res = std::fs::write(&partial, &json).and_then(|_| std::fs::rename(&partial, out));
-    if let Err(e) = res {
-        let _ = std::fs::remove_file(&partial);
+    // a new file of its own name, fsync, rename: the index is the old one or the whole new one, never a part
+    let (mut f, tmp) = create_tmp(out).map_err(io)?;
+    let done = f
+        .write_all(&json)
+        .and_then(|()| f.sync_all())
+        .and_then(|()| {
+            drop(f);
+            std::fs::rename(&tmp, out)
+        });
+    if let Err(e) = done {
+        let _ = std::fs::remove_file(&tmp); // ours: made by create_tmp above
         return Err(io(e));
     }
+    sync_dir(out.parent().unwrap_or_else(|| Path::new(".")));
     Ok(stats)
 }
 
@@ -408,5 +546,349 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("newer"));
+    }
+
+    // ---- the chunk store under concurrency, crashes and a full disk -------------------------------------------------------
+
+    /// A source file of `2 chunks + seed * 1000` bytes whose first chunk is the same for every seed (so all writers hammer one
+    /// shared chunk) and whose other chunks differ.
+    fn source(root: &Path, seed: u32) -> (PathBuf, Vec<u8>) {
+        let dir = root.join(format!("s{seed}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut body = data(CHUNK_SIZE, 0);
+        body.extend(data(CHUNK_SIZE + seed as usize * 1000, 100 + seed));
+        std::fs::write(dir.join("disk.img"), &body).unwrap();
+        (dir, body)
+    }
+
+    /// The backup says ok: it must restore byte for byte.
+    fn assert_restores(idx: &Path, want: &[u8]) {
+        assert_eq!(
+            verify_chunks(idx).unwrap(),
+            want.len().div_ceil(CHUNK_SIZE),
+            "{idx:?}"
+        );
+        let out = tempfile::tempdir().unwrap();
+        extract_dedup(idx, out.path()).unwrap();
+        assert!(
+            std::fs::read(out.path().join("disk.img")).unwrap() == want,
+            "{idx:?} restores different bytes"
+        );
+    }
+
+    /// Only whole chunk files and our own `.tmp` files may be in the chunk store.
+    fn assert_store_is_clean(storage: &Path) {
+        fn walk(p: &Path, bad: &mut Vec<PathBuf>, root: &Path) {
+            for e in std::fs::read_dir(p).unwrap().flatten() {
+                let (path, name) = (e.path(), e.file_name().to_string_lossy().to_string());
+                if path.is_dir() {
+                    walk(&path, bad, root);
+                } else if valid_hash(&name) {
+                    if load_chunk(root, &name).is_err() {
+                        bad.push(path);
+                    }
+                } else if !(name.starts_with('.') && name.ends_with(".tmp")) {
+                    bad.push(path);
+                }
+            }
+        }
+        let root = storage.join(CHUNK_DIR);
+        let mut bad = Vec::new();
+        if root.is_dir() {
+            walk(&root, &mut bad, &root);
+        }
+        assert!(
+            bad.is_empty(),
+            "damaged or foreign files in the chunk store: {bad:?}"
+        );
+    }
+
+    #[test]
+    fn sixteen_threads_writing_the_same_chunks_never_damage_one() {
+        let storage = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let (dir, body) = source(src.path(), 1);
+        for round in 0..3 {
+            let s = storage.path().join(format!("r{round}"));
+            std::fs::create_dir_all(&s).unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(16));
+            let hs: Vec<_> = (0..16)
+                .map(|t| {
+                    let (gate, s, d) = (gate.clone(), s.clone(), dir.clone());
+                    std::thread::spawn(move || {
+                        gate.wait();
+                        write_dedup(
+                            &d,
+                            &["disk.img".to_string()],
+                            &s.join(format!("b{t}.hxidx")),
+                        )
+                    })
+                })
+                .collect();
+            for h in hs {
+                h.join().unwrap().expect("a concurrent backup failed");
+            }
+            for t in 0..16 {
+                assert_restores(&s.join(format!("b{t}.hxidx")), &body);
+            }
+            assert_store_is_clean(&s);
+            // nothing is left over from the writers: only chunks
+            let mut tmp = 0;
+            for e in walkdir_files(&s.join(CHUNK_DIR)) {
+                if e.to_string_lossy().ends_with(".tmp") {
+                    tmp += 1;
+                }
+            }
+            assert_eq!(
+                tmp, 0,
+                "temporary files left behind by writers that did not fail"
+            );
+        }
+    }
+
+    fn walkdir_files(p: &Path) -> Vec<PathBuf> {
+        let mut v = Vec::new();
+        for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
+            if e.path().is_dir() {
+                v.extend(walkdir_files(&e.path()));
+            } else {
+                v.push(e.path());
+            }
+        }
+        v
+    }
+
+    /// Empty, cut off, of another chunk, a planted link: all are found by the 10 byte check and written again.
+    #[test]
+    fn a_damaged_chunk_file_is_found_and_written_again() {
+        let storage = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let (dir, body) = source(src.path(), 2);
+        let first = storage.path().join("a.hxidx");
+        write_dedup(&dir, &["disk.img".into()], &first).unwrap();
+        let root = storage.path().join(CHUNK_DIR);
+        let idx = read_index(&first).unwrap();
+        let paths: Vec<PathBuf> = idx.files[0]
+            .chunks
+            .iter()
+            .map(|h| chunk_path(&root, h))
+            .collect();
+        assert_eq!(paths.len(), 3);
+        let good = std::fs::read(&paths[0]).unwrap();
+        // 1 empty, 2 cut off in the middle, 3 a link to a file of somebody else
+        std::fs::write(&paths[0], b"").unwrap();
+        std::fs::write(&paths[1], &std::fs::read(&paths[1]).unwrap()[..1000]).unwrap();
+        let victim = storage.path().join("victim");
+        std::fs::write(&victim, "not ours").unwrap();
+        std::fs::remove_file(&paths[2]).unwrap();
+        std::os::unix::fs::symlink(&victim, &paths[2]).unwrap();
+        let st = write_dedup(&dir, &["disk.img".into()], &storage.path().join("b.hxidx")).unwrap();
+        assert_eq!(st.repaired_chunks, 3, "{st:?}");
+        assert_eq!(st.new_chunks, 0);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), good);
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "not ours");
+        assert_restores(&storage.path().join("b.hxidx"), &body);
+        // and a whole chunk is left alone (same inode)
+        use std::os::unix::fs::MetadataExt;
+        let ino = std::fs::metadata(&paths[0]).unwrap().ino();
+        let st = write_dedup(&dir, &["disk.img".into()], &storage.path().join("c.hxidx")).unwrap();
+        assert_eq!((st.repaired_chunks, st.new_chunks), (0, 0));
+        assert_eq!(std::fs::metadata(&paths[0]).unwrap().ino(), ino);
+    }
+
+    /// The child of the kill and disk-full tests: does nothing in a normal run. `HX_DEDUP_CHILD` = `mode|storage|sources|ok-log`.
+    #[test]
+    fn child_writer() {
+        let Ok(spec) = std::env::var("HX_DEDUP_CHILD") else {
+            return;
+        };
+        let v: Vec<&str> = spec.split('|').collect();
+        let (mode, storage, srcs, oklog) = (
+            v[0],
+            PathBuf::from(v[1]),
+            PathBuf::from(v[2]),
+            PathBuf::from(v[3]),
+        );
+        if mode == "fsize" {
+            // the disk fills up: a write beyond 1 MiB of one file fails (EFBIG), like ENOSPC
+            unsafe {
+                nix::libc::signal(nix::libc::SIGXFSZ, nix::libc::SIG_IGN);
+                let l = nix::libc::rlimit {
+                    rlim_cur: 1 << 20,
+                    rlim_max: 1 << 20,
+                };
+                assert_eq!(nix::libc::setrlimit(nix::libc::RLIMIT_FSIZE, &l), 0);
+            }
+        }
+        for i in 0u32.. {
+            let seed = i % 4;
+            let name = format!("b{}-{i}.hxidx", std::process::id());
+            let r = write_dedup(
+                &srcs.join(format!("s{seed}")),
+                &["disk.img".into()],
+                &storage.join(&name),
+            );
+            match r {
+                Ok(_) => {
+                    use std::io::Write;
+                    let mut f = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&oklog)
+                        .unwrap();
+                    f.write_all(format!("{name} {seed}\n").as_bytes()).unwrap();
+                }
+                Err(_) if mode == "fsize" => return, // the failure is the point
+                Err(e) => panic!("{e}"),
+            }
+            if mode == "fsize" && i > 50 {
+                panic!("the write limit never hit");
+            }
+        }
+    }
+
+    fn child(mode: &str, storage: &Path, srcs: &Path, oklog: &Path) -> std::process::Child {
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "backup::dedup::tests::child_writer",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(
+                "HX_DEDUP_CHILD",
+                format!(
+                    "{mode}|{}|{}|{}",
+                    storage.display(),
+                    srcs.display(),
+                    oklog.display()
+                ),
+            )
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Every backup the child reported ok restores byte for byte; what it was doing when it died may not.
+    fn check_ok_backups(storage: &Path, oklog: &Path, bodies: &[Vec<u8>]) -> usize {
+        let text = std::fs::read_to_string(oklog).unwrap_or_default();
+        let mut n = 0;
+        for line in text.lines() {
+            let (name, seed) = line.split_once(' ').unwrap();
+            assert_restores(&storage.join(name), &bodies[seed.parse::<usize>().unwrap()]);
+            n += 1;
+        }
+        n
+    }
+
+    #[test]
+    fn kill_minus_nine_in_the_middle_of_writes_leaves_no_damaged_chunk_and_every_ok_backup_restores(
+    ) {
+        let storage = tempfile::tempdir().unwrap();
+        let srcs = tempfile::tempdir().unwrap();
+        let bodies: Vec<Vec<u8>> = (0..4).map(|s| source(srcs.path(), s).1).collect();
+        let oklog = storage.path().join("ok.log");
+        let mut ok = 0;
+        for cycle in 0..12u64 {
+            let mut c = child("run", storage.path(), srcs.path(), &oklog);
+            // a different moment every cycle: the writes take a few hundred milliseconds each
+            std::thread::sleep(std::time::Duration::from_millis(400 + (cycle * 331) % 1800));
+            c.kill().unwrap(); // SIGKILL
+            c.wait().unwrap();
+            ok = check_ok_backups(storage.path(), &oklog, &bodies);
+        }
+        assert!(
+            ok > 0,
+            "no backup finished in 12 cycles: the test did not run"
+        );
+        // whatever the killed writers left: only our own .tmp files, and every chunk under a final name is whole
+        assert_store_is_clean(storage.path());
+        // the next backup on the same store works and restores
+        let (dir, body) = source(srcs.path(), 3);
+        write_dedup(
+            &dir,
+            &["disk.img".into()],
+            &storage.path().join("after.hxidx"),
+        )
+        .unwrap();
+        assert_restores(&storage.path().join("after.hxidx"), &body);
+    }
+
+    #[test]
+    fn a_write_that_fails_half_way_leaves_no_partial_chunk_and_no_false_ok() {
+        let storage = tempfile::tempdir().unwrap();
+        let srcs = tempfile::tempdir().unwrap();
+        let bodies: Vec<Vec<u8>> = (0..4).map(|s| source(srcs.path(), s).1).collect();
+        let oklog = storage.path().join("ok.log");
+        let mut c = child("fsize", storage.path(), srcs.path(), &oklog);
+        assert!(
+            c.wait().unwrap().success(),
+            "the child must see the write fail, not finish or crash"
+        );
+        check_ok_backups(storage.path(), &oklog, &bodies);
+        assert_store_is_clean(storage.path());
+        assert!(!storage.path().join("b-failed.hxidx").exists());
+        // no index is left for the failed backup either
+        for e in std::fs::read_dir(storage.path()).unwrap().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.ends_with(".hxidx") {
+                assert!(
+                    std::fs::read_to_string(storage.path().join("ok.log"))
+                        .unwrap_or_default()
+                        .contains(&n),
+                    "index {n} of a backup that did not say ok"
+                );
+            }
+        }
+    }
+
+    /// A real small file system (needs root and mount; skipped where the test cannot mount one).
+    #[test]
+    fn a_full_tmpfs_fails_the_backup_cleanly_and_the_next_one_works() {
+        let mnt = tempfile::tempdir().unwrap();
+        let st = std::process::Command::new("mount")
+            .args(["-t", "tmpfs", "-o", "size=7m", "tmpfs"])
+            .arg(mnt.path())
+            .status();
+        if !st.map(|s| s.success()).unwrap_or(false) {
+            eprintln!("SKIPPED: cannot mount a tmpfs here (needs root)");
+            return;
+        }
+        struct Umount(PathBuf);
+        impl Drop for Umount {
+            fn drop(&mut self) {
+                let _ = std::process::Command::new("umount").arg(&self.0).status();
+            }
+        }
+        let _u = Umount(mnt.path().to_path_buf());
+        let srcs = tempfile::tempdir().unwrap();
+        let bodies: Vec<Vec<u8>> = (0..4).map(|s| source(srcs.path(), s).1).collect();
+        let mut oks = Vec::new();
+        let mut failed = 0;
+        for seed in 0..4u32 {
+            // random data does not compress: 2 chunks = 8 MiB do not fit in 7 MiB
+            let name = format!("t{seed}.hxidx");
+            match write_dedup(
+                &srcs.path().join(format!("s{seed}")),
+                &["disk.img".into()],
+                &mnt.path().join(&name),
+            ) {
+                Ok(_) => oks.push((name, seed)),
+                Err(_) => failed += 1,
+            }
+        }
+        assert!(failed > 0, "the tmpfs never got full");
+        assert_store_is_clean(mnt.path());
+        for (name, seed) in &oks {
+            assert_restores(&mnt.path().join(name), &bodies[*seed as usize]);
+        }
+        for e in std::fs::read_dir(mnt.path()).unwrap().flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            assert!(
+                n == CHUNK_DIR || oks.iter().any(|(o, _)| *o == n),
+                "index {n} left by a failed backup"
+            );
+        }
     }
 }
