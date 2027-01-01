@@ -3465,6 +3465,7 @@ dependencies = [
  "hex",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-helper",
  "horcrux-vm",
  "nix 0.29.0",
  "rand 0.8.8",
@@ -3666,7 +3667,6 @@ dependencies = [
 name = "horcrux-monitoring"
 version = "0.2.0-dev"
 dependencies = [
- "bollard",
  "chrono",
  "futures",
  "hex",
