@@ -1,9 +1,10 @@
 #!/bin/bash
-# build-initramfs.sh ROLE OUT.cpio.gz   ROLE: usbvm-hostile | domain      (LAB ONLY: the USB VM and the audio VM of a host are the packages sys-apps/horcrux-usbvm-image and
+# build-initramfs.sh ROLE OUT.cpio.gz   ROLE: usbvm-hostile | domain | shell-control      (LAB ONLY: the USB VM and the audio VM of a host are the packages sys-apps/horcrux-usbvm-image and
 # horcrux-audiovm-image, built by tools/svcvm/package-image/build.sh; this script makes the two things a package must not contain)
 #   usbvm-hostile  the USB VM's own init and agent compiled with -DHX_LAB_HOSTILE (a lying, flooding, hanging, crashing USB VM) + the marker /hx-lab-hostile that makes /init
 #                  honour hx_hostile=; the lab runs it with the PACKAGED USB VM kernel (image_source = "files")
 #   domain         a guest of the host with a vsock device that plays a tone to the host's sound relay (tools/svcvm/pcm.c)
+#   shell-control  an image with a shell on its console: the CONTROL of the no-login test (it must be answered; the packages must not)
 # From the host's busybox-static (apt: busybox-static) and our static programs.
 set -euo pipefail
 ROLE=${1:?role}; OUT=$(realpath -m "${2:?out}")
@@ -16,6 +17,7 @@ for a in sh ash mount umount sleep cat echo printf head tr cut sed grep ls kill 
 case "$ROLE" in
 usbvm-hostile) gcc -O2 -static -DHX_LAB_HOSTILE -o "$T/bin/hx-usb-agent" "$HERE/usb-agent.c"; cp "$HERE/init-usbvm.sh" "$T/init"; : > "$T/hx-lab-hostile" ;;
 domain)  gcc -O2 -static -o "$T/bin/hx-pcm" "$HERE/pcm.c" -lm; cp "$HERE/init-domain.sh" "$T/init" ;;
+shell-control) printf '#!/bin/sh\nmount -t proc proc /proc; mount -t devtmpfs dev /dev\necho "OCCU|boot|control"\nexec sh </dev/console >/dev/console 2>&1\n' > "$T/init" ;;
 *) echo "unknown role $ROLE" >&2; exit 2 ;;
 esac
 chmod 755 "$T/init"

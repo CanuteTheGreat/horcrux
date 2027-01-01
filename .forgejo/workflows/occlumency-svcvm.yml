@@ -9,6 +9,10 @@ name: Occlumency USB VM and audio VM (nested KVM)
 # a crashing / lying / flooding / hanging / boot-looping USB VM touches no domain and not the host, a domain's tone reaches the codec output and a muted domain's does not,
 # capture is closed, and a changed / unsigned / wrong-key / older / wrong-kind image is refused with its real reason and the VM stays down. It does NOT prove: real hardware, real DMA isolation, real IOMMU groups, a real keyboard or sound card, or that data flows from the USB VM to a domain
 # (it does not yet: docs/OCCLUMENCY-USB-AUDIO.md "What this does not prove").
+# TWO HOST LEGS, the same 99 checks on both (tools/svcvm/l1-run.py; leg.* and hardening.* are counted apart): `openrc` = packages of the OpenRC binhost lane, the lab's own init is PID 1 of L1 and starts the
+# supervisor; `systemd` = packages of the systemd lane (stage3 amd64-systemd), real systemd is PID 1 of L1 and the supervisor runs as the unit the package horcrux-svcvm installs (its capability bound,
+# PrivateTmp and address-family limits are in force). Both legs run on a change of their paths and every Monday (schedule); the Debian base of L1 is installed once per leg and kept on the runner
+# (ci/svcvm-l1-base.sh, image store), the legs run one after the other (max-parallel 1: the VM queue is long).
 on:
   push:
     branches: ['**']
@@ -16,6 +20,8 @@ on:
       - 'tools/svcvm/**'
       - 'tools/kernel/**'
       - 'tools/image/**'
+      - 'ci/svcvm-l1-base.sh'
+      - 'tools/vmtest/vmtest/imgstore.py'
       - 'tools/netvm/fetch-packaged-image.sh'
       - 'ci/image-inventory.py'
       - 'gentoo/sys-apps/horcrux-usbvm-image/**'
@@ -29,6 +35,8 @@ on:
       - 'gentoo/sys-apps/horcrux-occlumency/files/vfio-claim'
       - 'docs/OCCLUMENCY-USB-AUDIO.md'
       - '.forgejo/workflows/occlumency-svcvm.yml'
+  schedule:
+    - cron: '41 3 * * 1'
   workflow_dispatch: {}
 
 concurrency:
@@ -98,8 +106,13 @@ jobs:
     if: >-
       github.event_name != 'push' || github.ref == 'refs/heads/main' ||
       contains(toJSON(github.event.commits), '".forgejo/workflows/occlumency-svcvm.yml"')
-    name: USB VM and audio VM in nested KVM (policy, hostile VMs contained, sound routed and muted)
+    name: USB VM and audio VM in nested KVM, ${{ matrix.init }} host (policy, hostile VMs contained, sound routed and muted, no login)
     needs: kernel
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        init: [openrc, systemd]
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 240
@@ -136,13 +149,21 @@ jobs:
         run: |
           bash tools/svcvm/test_wait_lib.sh
           python3 -I tools/svcvm/test_lab_cmdlines.py
+          python3 -I tools/svcvm/test_legs.py
       - name: Unit tests (USB policy engine, audio policy, protocol parsers, store)
         run: cargo test -p horcrux-svcvm --features supervisor
       - name: Build the horcrux CLI
         run: cargo build -p horcrux-cli
-      - name: Install the USB VM and audio VM image PACKAGES from the binhost (a normal emerge, binary packages, release-key-signed manifests)
-        run: bash tools/netvm/fetch-packaged-image.sh /tmp/pkg-image sys-apps/horcrux-usbvm-image sys-apps/horcrux-audiovm-image
-      - name: Nested test (L0 -> L1 = the hardened host kernel -> L2 = the PACKAGED USB VM and audio VM, hostile USB VM, refused images, domains)
+      - name: Install the USB VM and audio VM image PACKAGES from the binhost lane of this leg (a normal emerge, binary packages, release-key-signed manifests; on the systemd leg also the unit of horcrux-svcvm)
+        run: FETCH_INIT=${{ matrix.init }} FETCH_SVC_UNIT=${{ matrix.init == 'systemd' && '1' || '' }} bash tools/netvm/fetch-packaged-image.sh /tmp/pkg-image sys-apps/horcrux-usbvm-image sys-apps/horcrux-audiovm-image
+      - name: The L1 base (Debian + qemu, installed once per recipe and kept on this runner; the weekly run installs it again from the mirror)
+        env:
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
+        run: bash ci/svcvm-l1-base.sh ${{ matrix.init }} /tmp/l1-base
+      - name: Nested test (L0 -> L1 = the hardened host kernel, ${{ matrix.init }} -> L2 = the PACKAGED USB VM and audio VM, hostile USB VM, refused images, domains, no login)
+        env:
+          HX_L1_INIT: ${{ matrix.init }}
+          SVC_DIR: ${{ matrix.init == 'systemd' && '/tmp/pkg-image/svc' || '' }}
         run: bash tools/svcvm/ci-run.sh "$W" /tmp/hk/bzImage "$GITHUB_WORKSPACE/target/debug/horcrux" /tmp/pkg-image/usbvm /tmp/pkg-image/audiovm
       - name: Evidence (always)
         if: always()
@@ -152,7 +173,7 @@ jobs:
       - uses: actions/upload-artifact@v3
         if: always()
         with:
-          name: svcvm-report
+          name: svcvm-report-${{ matrix.init }}
           retention-days: 3
           path: |
             /tmp/occ-svcvm/result/result.json
