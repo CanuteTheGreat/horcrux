@@ -768,9 +768,9 @@ fn scan_mount_attaches_virtual_disks_read_only_and_gives_them_back() {
     );
     lab.fake(
         "mount",
-        "mp=$(eval echo \\${$#}); case \"$*\" in *p2*) mkdir -p \"$mp/etc\"; : > \"$mp/etc/os-release\";; esac",
+        "mp=$(eval echo \\${$#}); case \"$*\" in */dev/nbd0p2\\ *) mkdir -p \"$mp/etc\"; : > \"$mp/etc/os-release\";; esac",
     );
-    // (the stand-in unmount removes what the stand-in mount made)
+    // (the stand-in unmount removes what the stand-in mount made; the case names the device, not 'p2': the random temp dir name can contain it and then the boot partition looks like the root)
     lab.fake("umount", "rm -rf \"$(eval echo \\${$#})/etc\"");
     let r = lab.run(req(&disk));
     assert_eq!(r.code, Code::Ok, "{} {}", r.message, lab.calls());
