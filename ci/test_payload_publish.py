@@ -350,7 +350,9 @@ class GateStep(unittest.TestCase):
         # only what the BUILD needs from the payload's commit: NOT tools/vmtest/scenarios/payload_update.py, NOT the workflow
         for f in ("build/live-iso/project/Dockerfile.app", "ci/job-stall-guard.sh", "ci/apt-install.sh", "tools/vmtest/x.py", "gentoo/app-emulation/horcrux-bin/b"):
             open(os.path.join(self.work, f), "w").write("1\n")
-        open(os.path.join(self.work, "Cargo.toml"), "w").write('[workspace.package]\nversion = "0.2.0"\n')
+        shutil.copy(os.path.join(ROOT, "Cargo.toml"), os.path.join(self.work, "Cargo.toml"))   # the real one: the version is read by ci/relkit.py only
+        base = subprocess.run(["python3", "-I", os.path.join(HERE, "relkit.py"), "base"], cwd=self.work, capture_output=True, text=True, check=True).stdout.strip()
+        self.PV = "%s_pre%s" % (base, self.STAMP)
         self.commit("payload commit")
         self.sha = self.g("rev-parse", "HEAD")
         self.g("push", "-q", "origin", "main")
