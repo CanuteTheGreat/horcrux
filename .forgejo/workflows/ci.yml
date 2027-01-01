@@ -2711,6 +2711,10 @@ jobs:
         # USE-disabled features' routes are really absent (404), enabled
         # ones are served, GET /api/features reports exactly the USE set, and
         # a docker container / qemu VM is refused when not compiled in.
+        # Nothing runs or reads an image of this stage: the build itself is the
+        # test (the RUN of gentoo/ci/use-matrix.sh). `type=cacheonly` keeps the
+        # layers in the BuildKit cache and skips writing an image (the export
+        # took 308-478 s on Dec 31 2026), so there is also nothing to `docker rmi`.
         run: |
           daemon_arch="$(docker info --format '{{.Architecture}}' 2>/dev/null || true)"
           case "$daemon_arch" in
@@ -2722,12 +2726,7 @@ jobs:
             --target use-matrix \
             --build-arg TARGETARCH="$target_arch" \
             --build-arg HORCRUX_USE="cli systemd docker -incus -qemu -viewer -monitoring -webui" \
-            -t horcrux/use-matrix:${{ github.sha }} .
-          docker rmi horcrux/use-matrix:${{ github.sha }} || true
-
-      - name: Remove this run's image
-        if: always()
-        run: docker rmi horcrux/use-matrix:${{ github.sha }} >/dev/null 2>&1 || true
+            --output type=cacheonly .
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
