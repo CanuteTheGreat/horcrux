@@ -21,7 +21,7 @@ Order table (lowest first; proved with `ci/relkit.py check-order`, the unit test
 
 | Portage version | What it is |
 |---|---|
-| `0.1.0` | fallback ebuild (image built from a local tarball) |
+| (template) | `files/horcrux-bin.ebuild.template`: no version, no release, not an ebuild of the overlay (until 2026-12-31 it was `0.1.0` and counted as the first Stable release, see UPDATE-POLICY.md); image builds from a local tarball use the newest cut ebuild |
 | `0.1.0_p<stamp>` | the OLD scheme daily, installed on every machine today |
 | `0.2.0_pre<stamp>` | dailies before the first release (Cargo `0.2.0-dev`) |
 | `0.2.0` | first release |

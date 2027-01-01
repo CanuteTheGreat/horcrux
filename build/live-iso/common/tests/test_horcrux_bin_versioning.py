@@ -27,8 +27,9 @@ def _bump(tmp, stamp, sx="", sa=""):
 class BumpHorcruxBin(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        for f in ("bump-horcrux-bin.sh", "horcrux-bin-0.1.0.ebuild"):
-            with open(os.path.join(D, f)) as s, open(os.path.join(self.tmp, f), "w") as o:
+        os.makedirs(os.path.join(self.tmp, "files"))
+        for f, to in (("bump-horcrux-bin.sh", "bump-horcrux-bin.sh"), ("files/horcrux-bin.ebuild.template", "files/horcrux-bin.ebuild.template")):
+            with open(os.path.join(D, f)) as s, open(os.path.join(self.tmp, to), "w") as o:
                 o.write(s.read())
         shutil.copy(os.path.join(REPO, "ci", "relkit.py"), self.tmp)
         shutil.copy(os.path.join(REPO, "ci", "overlay-aliases.py"), self.tmp)
@@ -74,6 +75,19 @@ class BumpHorcruxBin(unittest.TestCase):
         self.assertIn('HORCRUX_MANAGER_SHA256_x86_64="%s"' % H("4"), body)
         self.assertIn('HORCRUX_MANAGER_SHA256_aarch64=""', body)
 
+    def test_the_template_is_no_version_and_only_a_release_carries_the_release_marker(self):
+        """2026-12-31: the plain 0.1.0 template counted as the first Stable release and held every default install back"""
+        self.assertFalse(os.path.exists(os.path.join(D, "horcrux-bin-0.1.0.ebuild")), "the template must not be an ebuild of the overlay")
+        self.assertTrue(os.path.exists(os.path.join(D, "files", "horcrux-bin.ebuild.template")))
+        r = _bump(self.tmp, "202612311219", H("a"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        daily = open(os.path.join(self.tmp, "horcrux-bin-0.2.0_pre202612311219.ebuild")).read()
+        self.assertNotIn("horcrux-release-date", daily)
+        r = subprocess.run(["bash", os.path.join(self.tmp, "bump-horcrux-bin.sh"), "--dir", self.tmp, "--release", "0.2.0", "--sha256-x86_64", H("b")], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rel = open(os.path.join(self.tmp, "horcrux-bin-0.2.0.ebuild")).read()
+        self.assertRegex(rel.splitlines()[0], r"^# horcrux-release-date: \d{4}-\d{2}-\d{2}$")
+
     def test_dailies_sort_above_the_old_scheme_and_below_the_release(self):
         # an installed 0.1.0_p<stamp> machine upgrades to the first _pre daily; the release is above every daily
         open(os.path.join(self.tmp, "horcrux-bin-0.1.0_p202612232020.ebuild"), "w").write("x")
@@ -95,7 +109,7 @@ class BumpHorcruxBin(unittest.TestCase):
 @unittest.skipUnless(HAVE, "Horcrux repo tree only")
 class BaseEbuild(unittest.TestCase):
     def test_the_base_ebuild_carries_the_checksum_placeholders_and_verifies_fetched_tarballs(self):
-        eb = open(os.path.join(D, "horcrux-bin-0.1.0.ebuild")).read()
+        eb = open(os.path.join(D, "files", "horcrux-bin.ebuild.template")).read()
         self.assertRegex(eb, r'(?m)^HORCRUX_MANAGER_SHA256_x86_64=""$')
         self.assertRegex(eb, r'(?m)^HORCRUX_MANAGER_SHA256_aarch64=""$')
         self.assertIn("sha256sum", eb)
@@ -116,7 +130,7 @@ class RepublishedAsset(unittest.TestCase):
     tarball must still install the newer one (it used to die in src_unpack and block `emerge -u @world`)."""
 
     def _run(self, want):
-        eb = open(os.path.join(D, "horcrux-bin-0.1.0.ebuild")).read()
+        eb = open(os.path.join(D, "files", "horcrux-bin.ebuild.template")).read()
         m = re.search(r"(?ms)^_tarball_name\(\).*?^src_unpack\(\) \{.*?^\}\n", eb)
         self.assertIsNotNone(m, "src_unpack not found")
         with tempfile.TemporaryDirectory() as w:

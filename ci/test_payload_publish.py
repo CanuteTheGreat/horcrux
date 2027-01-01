@@ -48,7 +48,7 @@ class Wiring(unittest.TestCase):
             self.assertIn("/cache/target/release/%s" % b, d)
             self.assertIn("usr/bin/%s" % b, d)
         self.assertIn("-p horcrux-helper", d)
-        eb = read("gentoo", "app-emulation", "horcrux-bin", "horcrux-bin-0.1.0.ebuild")
+        eb = read("gentoo", "app-emulation", "horcrux-bin", "files", "horcrux-bin.ebuild.template")
         # what the ebuild installs conditionally on the tarball having it
         for b in re.findall(r"\[\[ -x \$\{S\}/usr/bin/(horcrux-[a-z]+) \]\]", eb):
             self.assertIn("usr/bin/%s" % b, d, "the ebuild expects %s in the tarball" % b)
@@ -73,7 +73,8 @@ class BumpAndEbuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as w:
             d = os.path.join(w, "app-emulation", "horcrux-bin")
             os.makedirs(d)
-            shutil.copy(os.path.join(BIN, "horcrux-bin-0.1.0.ebuild"), d)
+            os.makedirs(os.path.join(d, "files"))
+            shutil.copy(os.path.join(BIN, "files", "horcrux-bin.ebuild.template"), os.path.join(d, "files"))
             sx, sa = "a" * 64, "b" * 64
             r = subprocess.run(["bash", os.path.join(BIN, "bump-horcrux-bin.sh"), "--dir", d, "--immutable", "--base", "0.2.0", "--stamp", "202612301710",
                                 "--sha256-x86_64", sx, "--sha256-aarch64", sa], capture_output=True, text=True)
@@ -87,7 +88,7 @@ class BumpAndEbuild(unittest.TestCase):
             self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
 
     def _src_unpack(self, want, immutable):
-        eb = read("gentoo", "app-emulation", "horcrux-bin", "horcrux-bin-0.1.0.ebuild")
+        eb = read("gentoo", "app-emulation", "horcrux-bin", "files", "horcrux-bin.ebuild.template")
         m = re.search(r"(?ms)^_tarball_name\(\).*?^src_unpack\(\) \{.*?^\}\n", eb)
         with tempfile.TemporaryDirectory() as w:
             tree = os.path.join(w, "tree")

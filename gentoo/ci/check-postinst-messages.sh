@@ -8,7 +8,7 @@
 set -u
 root=$(cd "$(dirname "$0")/../.." && pwd)
 fail=0
-BIN=$root/gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild
+BIN=$root/gentoo/app-emulation/horcrux-bin/files/horcrux-bin.ebuild.template
 
 # run_case <ebuild> <init: openrc|systemd> <enabled: yes|no> <replacing versions> [USE flags]  -> output in $OUT, state dir in $ER
 run_case() {

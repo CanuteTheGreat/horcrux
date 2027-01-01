@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cut a new, strictly newer horcrux-bin version for a new manager tarball (see the STALE BINPKGS note in horcrux-bin-0.1.0.ebuild).
+# Cut a new, strictly newer horcrux-bin version for a new manager tarball (see the STALE BINPKGS note in files/horcrux-bin.ebuild.template).
 #   bump-horcrux-bin.sh [--dir DIR] [--stamp YYYYMMDDHHMM] [--base X.Y.Z] [--sha256-x86_64 H] [--sha256-aarch64 H] [--keep N] [--immutable]
 #   (--immutable: the tarball is the payload's versioned asset horcrux-manager-<version>-<arch>.tar.zst, see ci/payload-publish.sh)
 #   bump-horcrux-bin.sh --release X.Y.Z [--dir DIR] [--sha256-x86_64 H] [--sha256-aarch64 H]
@@ -7,7 +7,7 @@
 # (main carries X.Y.Z-dev between releases, so a daily sorts above the last release and below the release it leads up to), stamp = UTC build
 # time of the tarball (default now). KEYWORDS are the template's; channels are decided on the machine (sys-apps/horcrux-repo-config: horcrux-channel).
 # A RELEASE is horcrux-bin-X.Y.Z.ebuild whose tarball is the one the vX.Y.Z release publishes (horcrux-manager-vX.Y.Z-<arch>.tar.zst).
-# Both copy horcrux-bin-0.1.0.ebuild (the template, also the lowest-version fallback of image builds from a local tarball), fill in the
+# Both copy files/horcrux-bin.ebuild.template (the template: NOT an ebuild of the overlay, so it is no version and no release, 2026-12-31), fill in the
 # tarball checksums and prune: all but the newest N (default 3) dailies, all but the newest 2 releases become ALIAS ebuilds (never deleted). Idempotent: when the newest daily
 # already carries these checksums nothing changes (exit 0, prints "unchanged <file>"). A version not newer than the newest existing one is
 # refused (exit 2): Portage versions only go up, an older one would be invisible to `emerge -u`.
@@ -33,7 +33,7 @@ aliaser=""; for c in "$dir/overlay-aliases.py" "$(dirname "$relkit")/overlay-ali
 [ -n "$aliaser" ] || { echo "ci/overlay-aliases.py not found" >&2; exit 66; }
 vcmp() { python3 -I "$relkit" vercmp "$1" "$2"; }
 for h in "$sx" "$sa"; do [ -z "$h" ] || [ "${#h}" = 64 ] || { echo "sha256 must be 64 hex digits" >&2; exit 64; }; done
-tmpl="$dir/horcrux-bin-0.1.0.ebuild"
+tmpl="$dir/files/horcrux-bin.ebuild.template"
 [ -s "$tmpl" ] || { echo "no $tmpl" >&2; exit 66; }
 fill() { sed -e "s/^HORCRUX_MANAGER_SHA256_x86_64=\"\"/HORCRUX_MANAGER_SHA256_x86_64=\"$sx\"/" -e "s/^HORCRUX_MANAGER_SHA256_aarch64=\"\"/HORCRUX_MANAGER_SHA256_aarch64=\"$sa\"/" ${immutable:+-e 's/^HORCRUX_MANAGER_IMMUTABLE=""/HORCRUX_MANAGER_IMMUTABLE="1"/'} "$1"; }
 # versions of every real ebuild of a package dir (the template 0.1.0 is not one), highest first
@@ -66,7 +66,10 @@ fi
 [ ! -e "$dir/horcrux-bin-$pv.ebuild" ] || [ -n "$rel" ] || { echo "version $pv already exists" >&2; exit 2; }
 if [ -n "$newest" ] && [ "$(vcmp "$pv" "$newest")" != 1 ]; then echo "version $pv is not newer than the existing $newest" >&2; exit 2; fi
 out="$dir/horcrux-bin-$pv.ebuild"
-fill "$tmpl" > "$out"
+# A release says so in its ebuild (`# horcrux-release-date:`): horcrux-update-policy counts a plain X.Y.Z ebuild as a Stable build only with it, so a
+# template or a hand-made X.Y.Z can never become "the release" by accident (the 0.1.0 template held every default install back, 2026-12-31).
+mark=""; [ -z "$rel" ] || mark="# horcrux-release-date: $(date -u +%Y-%m-%d)"
+{ [ -z "$mark" ] || echo "$mark"; fill "$tmpl"; } > "$out"
 echo "created $out"
 # A pruned build is NEVER deleted: it becomes an alias (ci/overlay-aliases.py), the identity of the build with no source and no phases. A machine
 # that was installed or updated to it keeps a visible ebuild, so a plain `emerge -uUND @world` does not plan a downgrade to the 0.1.0 template or stop
@@ -84,8 +87,8 @@ prune() { # dir pkg: keep N dailies, 2 releases, the rest become aliases
 prune "$dir" horcrux-bin
 # the os-release moves with every manager build: VERSION/BUILD_ID come from the horcrux-release ebuild's PV (sys-apps/horcrux-release)
 relpkg="$dir/../../sys-apps/horcrux-release"
-if [ -f "$relpkg/horcrux-release-0.1.0.ebuild" ]; then
-  cp "$relpkg/horcrux-release-0.1.0.ebuild" "$relpkg/horcrux-release-$pv.ebuild"
+if [ -f "$relpkg/files/horcrux-release.ebuild.template" ]; then
+  { [ -z "$mark" ] || echo "$mark"; cat "$relpkg/files/horcrux-release.ebuild.template"; } > "$relpkg/horcrux-release-$pv.ebuild"
   echo "created $relpkg/horcrux-release-$pv.ebuild"
   prune "$relpkg" horcrux-release
 fi

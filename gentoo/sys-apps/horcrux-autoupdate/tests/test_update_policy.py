@@ -37,12 +37,15 @@ class Fixture(unittest.TestCase):
     def tearDown(self):
         self.t.cleanup()
 
-    def overlay(self, *versions, kw="amd64", pkg="app-emulation/horcrux-bin", extra=""):
+    def overlay(self, *versions, kw="amd64", pkg="app-emulation/horcrux-bin", extra="", template=False):
+        """a release or release candidate carries the marker bump-horcrux-bin.sh --release writes; template=True: a plain X.Y.Z ebuild without it"""
         cat, pn = pkg.split("/")
         os.makedirs(f"{self.repo}/{pkg}", exist_ok=True)
         for v in versions:
+            daily = "_pre" in v or "_p" in v
+            mark = "" if daily or template or "horcrux-release-date" in extra else "# horcrux-release-date: 2026-12-29\n"
             with open(f"{self.repo}/{pkg}/{pn}-{v}.ebuild", "w") as f:
-                f.write(f'{extra}\nKEYWORDS="{kw}"\n')
+                f.write(f'{mark}{extra}\nKEYWORDS="{kw}"\n')
 
     def install(self, v, pkg="app-emulation/horcrux-bin", repo="horcrux"):
         cat, pn = pkg.split("/")
@@ -325,6 +328,89 @@ class Aliases(Fixture):
         self.install("0.1.0_p202612260008")
         self.assertNotIn("=app-emulation/horcrux-bin-0.1.0_p202612260008", self.mask("stable", "in-series"))
         self.assertEqual(self.m.installed_best("app-emulation/horcrux-bin"), "0.1.0_p202612260008")
+
+
+class NoReleaseYet(Fixture):
+    """2026-12-31: every default install (Stable, In-series) stayed on 0.1.0_p202612260008 while 0.2.0_pre202612311219 was published: the plain 0.1.0
+    TEMPLATE counted as the first Stable release, so the "Stable has no release yet: Daily keeps going" fallback never came, and In-series then stopped
+    the 0.1 -> 0.2 series step on its own."""
+    BIN = "app-emulation/horcrux-bin"
+    A = "=app-emulation/horcrux-bin-"
+
+    def setUp(self):
+        super().setUp()
+        self.overlay("0.1.0", template=True)                       # the old template, as an old overlay still carries it
+        self.overlay("0.1.0_p202612260008", "0.2.0_pre202612311219")
+        self.install("0.1.0_p202612260008")
+
+    def masked(self, track, updates):
+        return {x[len(self.A):] for x in self.mask(track, updates) if x.startswith(self.A)}
+
+    def test_a_plain_x_y_z_ebuild_without_the_release_marker_is_no_stable_build(self):
+        t = {x["track"]: x for x in self.m.tracks_index()}
+        self.assertFalse(t["stable"]["available"])
+        self.assertFalse(t["testing"]["available"])
+        self.assertEqual(t["daily"]["version"], "0.2.0_pre202612311219")
+        self.assertEqual(self.m.effective_track("stable", self.m.tracks_index()), "daily")
+
+    def test_the_default_install_gets_the_newest_daily_and_the_template_is_never_offered(self):
+        m = self.masked("stable", "in-series")          # the defaults of a new install
+        self.assertNotIn("0.2.0_pre202612311219", m)     # the step 0.1 -> 0.2 comes: no release exists, so In-series is not a reason to stop
+        self.assertIn("0.1.0", m)                        # and the template is not a downgrade target
+        st = self.m.build_status({"track": "stable", "updates": "in-series"})
+        self.assertEqual(st["next_version"], "0.2.0_pre202612311219")
+        self.assertTrue(st["fallback"])
+
+    def test_what_the_owner_chose_stays_chosen(self):
+        self.assertIn("0.2.0_pre202612311219", self.masked("stable", "none"))        # no updates stays no updates
+        self.assertIn("0.2.0_pre202612311219", self.masked("daily", "in-series"))    # Daily is a track that exists: the series rule holds
+        self.assertNotIn("0.2.0_pre202612311219", self.masked("daily", "all"))
+
+    def test_the_first_real_release_brings_the_normal_rules_back(self):
+        self.overlay("0.1.1")                                           # marked: a real release
+        m = self.masked("stable", "in-series")
+        self.assertIn("0.2.0_pre202612311219", m)                       # Stable exists now: dailies are not on the track
+        self.assertNotIn("0.1.1", m)
+        self.overlay("0.2.0")
+        m = self.masked("stable", "in-series")
+        self.assertIn("0.2.0", m)                                       # a new series is a release of another series: In-series holds it
+        self.assertNotIn("0.1.1", m)
+        self.assertFalse(self.m.build_status({"track": "stable", "updates": "in-series"})["fallback"])
+
+    def test_release_marker_read_from_the_bump_script_format(self):
+        self.overlay("0.2.0", extra="# horcrux-release-date: 2026-12-31")
+        v = {e["version"]: e for e in self.m.overlay_versions(self.BIN)}
+        self.assertEqual(v["0.2.0"]["date"], "2026-12-31")
+        self.assertNotIn("0.1.0", v)                                    # the template is hidden from every list
+        self.assertIn("0.1.0", {e["version"] for e in self.m.overlay_versions(self.BIN, aliases=True)})
+
+    def test_a_newer_version_and_why_it_is_not_installed_is_said(self):
+        def why(track, updates, inst=None):
+            st = self.m.build_status({"track": track, "updates": updates})
+            return st["pending"], st["notes"]
+        p, notes = why("daily", "none")
+        self.assertEqual(p["reason"], "updates-none")
+        self.assertIn("0.2.0_pre202612311219", p["text"])
+        self.assertIn("Updates is None", p["text"])
+        self.assertIn(p["text"], notes)
+        p, _ = why("daily", "in-series")
+        self.assertEqual(p["reason"], "series")
+        self.assertIn("Set Updates to All", p["text"])
+        p, _ = why("daily", "all")
+        self.assertEqual(p["reason"], "next-run")
+        # a release exists on Stable: the newer daily is on another track, and the page says which
+        self.overlay("0.1.1")
+        self.install("0.1.1")
+        p, _ = why("stable", "all")
+        self.assertEqual(p["reason"], "track")
+        self.assertIn("Daily track", p["text"])
+        self.assertIn("Stable", p["text"])
+
+    def test_nothing_pending_nothing_said(self):
+        self.install("0.2.0_pre202612311219")
+        st = self.m.build_status({"track": "stable", "updates": "in-series"})
+        self.assertIsNone(st["pending"])
+
 
 if __name__ == "__main__":
     unittest.main()

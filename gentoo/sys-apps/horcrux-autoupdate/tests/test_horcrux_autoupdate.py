@@ -584,6 +584,18 @@ class Scheduling(Base):
         self.assertFalse(self.m.due(c, {"started": int(time.time()) - 3600}))
         self.assertTrue(self.m.due(c, {"started": int(time.time()) - 25 * 3600}))
 
+    def test_the_package_can_ask_for_one_more_pass(self):
+        """pkg_postinst of a new horcrux-autoupdate found that the new policy lets a newer manager through: the next hourly trigger runs at once, once"""
+        c = self.conf()
+        st = {"started": int(time.time()) - 60}
+        self.assertFalse(self.m.due(c, st))
+        os.makedirs(self.m.STATE_DIR, exist_ok=True)
+        open(self.m.run_again_file(), "w").close()
+        self.assertTrue(self.m.due(c, st))
+        self.m._do_run(c, "cron", runner=lambda *a, **k: (0, ""))
+        self.assertFalse(os.path.exists(self.m.run_again_file()), "the request is used up by the run it started")
+        self.assertFalse(self.m.due(c, {"started": int(time.time()) - 60}))
+
     def test_cron_skips_when_not_due_and_when_emerge_runs(self):
         self.m.write_status({"result": "ok", "started": int(time.time()) - 60, "last_success": int(time.time())})
         self.assertEqual(self.m.cmd_run(None, True), 0)

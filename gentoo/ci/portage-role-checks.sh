@@ -6,6 +6,8 @@
 emerge-webrsync -q >/dev/null 2>&1
 mkdir -p /var/db/repos/horcrux/metadata /var/db/repos/horcrux/profiles /etc/portage/package.accept_keywords /etc/portage/package.use /etc/portage/repos.conf
 cp -a /src/gentoo/app-emulation /src/gentoo/sys-apps /var/db/repos/horcrux/
+# the overlay carries no plain 0.1.0 ebuild any more (it was no release); this check builds one from the template
+cp /src/gentoo/app-emulation/horcrux-bin/files/horcrux-bin.ebuild.template /var/db/repos/horcrux/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild
 printf "masters = gentoo\nthin-manifests = true\n" > /var/db/repos/horcrux/metadata/layout.conf; echo horcrux > /var/db/repos/horcrux/profiles/repo_name
 printf "[horcrux]\nlocation = /var/db/repos/horcrux\nmasters = gentoo\n" > /etc/portage/repos.conf/horcrux.conf
 R=/src/gentoo/sys-apps/horcrux-repo-config/files

@@ -139,7 +139,7 @@ class ProductBlockers(unittest.TestCase):
 
     def test_manager_is_a_keyworded_package_installed_by_the_core_layer(self):
         import glob
-        eb = _rd("gentoo", "app-emulation", "horcrux-bin", "horcrux-bin-0.1.0.ebuild")
+        eb = _rd("gentoo", "app-emulation", "horcrux-bin", "files", "horcrux-bin.ebuild.template")
         kw = [l for l in eb.splitlines() if l.startswith("KEYWORDS=")][0]
         self.assertNotIn("~", kw, "the manager must not be masked by a testing keyword (the original blocker)")
         for arch in ("amd64", "arm64"):
@@ -157,7 +157,7 @@ class ProductBlockers(unittest.TestCase):
 
     def test_tarball_contract_between_image_build_and_ebuild(self):
         app = _rd("build", "live-iso", "project", "Dockerfile.app")
-        eb = _rd("gentoo", "app-emulation", "horcrux-bin", "horcrux-bin-0.1.0.ebuild")
+        eb = _rd("gentoo", "app-emulation", "horcrux-bin", "files", "horcrux-bin.ebuild.template")
         self.assertIn("horcrux-manager-$(uname -m).tar.zst", app)
         self.assertIn("horcrux-manager-$(uname -m).tar.zst", eb.replace('horcrux-manager-$(uname -m)', 'horcrux-manager-$(uname -m)'))
         for member in ("usr/bin/horcrux-api", "usr/bin/horcrux ", "usr/share/horcrux/ui", "etc/init.d/horcrux-api"):

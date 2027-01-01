@@ -75,7 +75,7 @@ class OsRelease(unittest.TestCase):
         self.assertNotEqual(subprocess.run(["bash", GEN, PV, "owner-ws"], capture_output=True).returncode, 0)
 
     def test_no_machine_use_flags(self):
-        for f in ("horcrux-release-0.1.0.ebuild", [x for x in real_ebuilds(PKG) if "_p" in x][-1]):
+        for f in ("files/horcrux-release.ebuild.template", [x for x in real_ebuilds(PKG) if "_p" in x][-1]):
             e = open(os.path.join(PKG, f)).read()
             self.assertRegex(e, r'(?m)^IUSE="gnome-light kde xfce"$')
             self.assertRegex(e, r"(?m)^REQUIRED_USE=\"\?\? \( gnome-light kde xfce \)\"$")
@@ -85,7 +85,7 @@ class OsRelease(unittest.TestCase):
                     self.assertNotRegex(open(os.path.join(r, f)).read(), r"sys-apps/horcrux-release \S*(owner-ws|hogshead|gringotts|surface|test-machine)", f)
 
     def test_ebuild_installs_the_file_and_masks_baselayout(self):
-        e = open(os.path.join(PKG, "horcrux-release-0.1.0.ebuild")).read()
+        e = open(os.path.join(PKG, "files/horcrux-release.ebuild.template")).read()
         self.assertIn("doins \"${T}\"/os-release", e)
         self.assertIn("/usr/lib", e)
         self.assertIn("INSTALL_MASK=\"/usr/lib/os-release\"", open(os.path.join(PKG, "files", "horcrux-baselayout.conf")).read())
@@ -96,7 +96,7 @@ class OsRelease(unittest.TestCase):
         import re
         import subprocess
         import tempfile
-        e = open(os.path.join(PKG, "horcrux-release-0.1.0.ebuild")).read()
+        e = open(os.path.join(PKG, "files/horcrux-release.ebuild.template")).read()
         post = re.search(r"(?ms)^pkg_postinst\(\) \{.*?^\}", e).group(0)
         with tempfile.TemporaryDirectory() as d:
             db = os.path.join(d, "var/db/pkg/sys-apps/baselayout-2.18-r1")

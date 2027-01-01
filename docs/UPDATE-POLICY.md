@@ -33,8 +33,33 @@ the policy above allows breaking changes there. A newer series is shown, never i
 fixes (a newer series is out; only one line is maintained) the page says so plainly.
 
 * **Defaults.** New installs: Stable, In-series. Existing systems keep what they do today: automatic updates on = All, `ENABLED=no` =
-  None, track Daily (every package version was a daily until the first release). Until the first release exists Stable is not offered
-  and a machine that asks for it follows Daily, with a note on the page.
+  None, track Daily (every package version was a daily until the first release).
+* **Only a real release is Stable (2026-12-31).** A plain `X.Y.Z` ebuild counts as a Stable (or, with `_rcN`, Testing) build only when it says so: its first line
+  is `# horcrux-release-date: YYYY-MM-DD`, written by `bump-horcrux-bin.sh --release` when the weekly release job cuts it from the tarball the `vX.Y.Z` tag
+  published. The ebuild template is not an ebuild of the overlay at all any more (`gentoo/app-emulation/horcrux-bin/files/horcrux-bin.ebuild.template`,
+  `gentoo/sys-apps/horcrux-release/files/horcrux-release.ebuild.template`): it is no version, no release, never offered. Until 2026-12-31 the template
+  `horcrux-bin-0.1.0.ebuild` was a published ebuild and counted as "the first Stable release", so Stable was never empty and a default install stayed on 0.1.x.
+* **No release yet: Daily keeps going, and In-series does not stop it (2026-12-31).** While the chosen track has no build (Stable asked for, only dailies published),
+  the machine follows the nearest track that has one (Daily) and the page says "Stable has no release yet; following Daily until it has one". While that
+  fallback is active the series rule does not hold the update back: 0.1.x -> 0.2.0_pre must come, on Stable + In-series too. As soon as the first real release
+  exists the normal rules apply again (Stable = releases, In-series = inside the installed series). What an owner **chose** stays: **None stays None** (nothing is
+  installed), and a track that has builds keeps its series rule (Daily + In-series never crosses a series).
+* **A newer build that is not installed says why (2026-12-31).** `horcrux updates` (and `horcrux-update-policy status`) and System > Updates show, under the
+  versions, one sentence for the newest build that exists for this machine and is not installed: "Version X is available but not installed: Updates is None ..." /
+  "... Updates is In-series and you are on series 0.1, which gets no more fixes. Set Updates to All ..." / "Version X exists on the Daily track; you follow Stable ..." /
+  "Version X is available and will be installed by the next update run". The same text is `pending.text` in `horcrux-update-policy status --json`
+  and `/api/system/updates/status` (`pending.reason`: `updates-none`, `series`, `track`, `next-run`). Silence was the real harm of the 0.1.x case.
+* **Installs from before 2026-12-31 heal by themselves.** The old policy tool (horcrux-autoupdate before -r22) rewrites its mask at the next sync (it no longer
+  sees the template, so its `# track stable` lines become `# updates in-series`) but its In-series check still hides `0.2.0_pre...`; that mask names only
+  `app-emulation/horcrux-bin` and `sys-apps/horcrux-release`, never `sys-apps/horcrux-autoupdate`. So the normal update (`emerge --sync; emerge -avuUND @world`, or the
+  scheduled run) first takes the new horcrux-autoupdate; its `pkg_postinst` applies the new policy at once (the mask is rewritten with the new rules), and when that
+  lets a newer manager through it says in one line "Version X is available and will be installed by the next update run. Run the update once more (horcrux update,
+  or emerge -avuUND @world); the scheduled update does it within the hour." and asks for a run at the next hourly trigger (`/var/lib/horcrux-autoupdate/run-again`,
+  used up by that run). The SECOND update brings the manager; nobody has to do anything but wait an hour, and nothing is silent.
+* **The release alarm.** `gentoo/ci/check-default-install-updates.py` (run after every overlay publication by `overlay-sync.yml`, and as a unit test on every push) and the
+  real-Portage `tools/update-policy-proof/overlay_resolves.py` (daily; `release_alarm`) install the stub of every build a published image can carry with the DEFAULT
+  settings and require that the normal update takes the newest published horcrux-bin. While no release exists that is the newest daily, whatever the series. Red =
+  the published packages do not reach the machines: the release is not out, whatever the overlay says.
 * **No downgrade.** Choosing a track whose newest build is older than the installed one keeps the installed build until the track passes it.
 * **Held in Portage itself.** `horcrux-update-policy` writes `/etc/portage/package.mask/horcrux-update-policy` from the setting (after every
   change, every Horcrux overlay sync and before every update), so `emerge -uDN @world` by hand respects it too. It masks every version of
@@ -84,7 +109,7 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
 | Channel | What it is | How often |
 |---|---|---|
 | Tagged release `vX.Y.Z` (track Stable; `_rc` = Testing) | Release binaries and web UI on the release page, release notes from the CHANGELOG, live ISOs built from the tag | When a green `main` is released with `ci/release.sh` |
-| Daily (track Daily) | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` (the old scheme; the versioning scheme names later ones `X.Y.Z_pre<stamp>`) in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
+| Daily (track Daily) | `app-emulation/horcrux-bin-0.1.0_pYYYYMMDDHHMM` (the old scheme; the versioning scheme names later ones `X.Y.Z_pre<stamp>`; never the ebuild template) in the Horcrux overlay and the daily live ISOs | After each passing live-ISO build of `main` |
 | Live ebuild | `app-emulation/horcrux-9999`, built from `main` | Every commit |
 
 A tagged release is only cut from a `main` commit whose full CI run (`ci.yml`) is green. Installed machines follow releases by default; the version numbering, the order of all builds and the channel switch are in [VERSIONING.md](VERSIONING.md).

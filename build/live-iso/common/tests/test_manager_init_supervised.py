@@ -31,7 +31,7 @@ class ManagerAssetPublished(unittest.TestCase):
         self.assertIn('docker cp "$_mc:/out/usr/share/horcrux/prebuilt/." "$OUT/mgr/"', b)
         p = open(os.path.join(ROOT, "build/live-iso/common/publish-github.sh")).read()
         self.assertIn('horcrux-manager-daily-$ARCH.tar.zst', p)
-        e = open(os.path.join(ROOT, "gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild")).read()
+        e = open(os.path.join(ROOT, "gentoo/app-emulation/horcrux-bin/files/horcrux-bin.ebuild.template")).read()
         self.assertIn("horcrux-manager-daily-$(uname -m).tar.zst", e)
 
 
@@ -41,7 +41,7 @@ class HostConfdNotOverwritten(unittest.TestCase):
     stock file, which dropped the lab's active lines when accepted"""
 
     def test_template_drops_the_packaged_confd_where_the_host_has_one(self):
-        e = open(os.path.join(ROOT, "gentoo/app-emulation/horcrux-bin/horcrux-bin-0.1.0.ebuild")).read()
+        e = open(os.path.join(ROOT, "gentoo/app-emulation/horcrux-bin/files/horcrux-bin.ebuild.template")).read()
         m = re.search(r"pkg_preinst\(\) \{(.*?)\n\}", e, re.S)
         self.assertTrue(m, "pkg_preinst missing")
         self.assertIn("-e ${EROOT}/etc/conf.d/horcrux-api", m.group(1))

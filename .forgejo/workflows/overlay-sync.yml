@@ -90,7 +90,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-          sparse-checkout: gentoo/ci
+          sparse-checkout: |
+            gentoo/ci
+            gentoo/sys-apps/horcrux-autoupdate/files
       - name: Clone horcrux-overlay as machines get it and check every ebuild name
         env:
           OVERLAY_DEPLOY_KEY: ${{ secrets.OVERLAY_DEPLOY_KEY }}
@@ -103,3 +105,7 @@ jobs:
           rm -f ~/.ssh/overlay_key
           echo "published overlay tip: $(git -C /tmp/published rev-parse --short HEAD)"
           python3 -I gentoo/ci/check-ebuild-names.py /tmp/published
+          # RELEASE ALARM (2026-12-31): a machine with the default update settings (Stable, In-series), from any build a published image can carry, must be
+          # offered the newest published horcrux-bin by the normal update. Red = the published packages do not reach the machines (the 0.1.0 template
+          # counted as a Stable release and the default installs stayed on 0.1.x for days, and nothing said so).
+          python3 -I gentoo/ci/check-default-install-updates.py /tmp/published

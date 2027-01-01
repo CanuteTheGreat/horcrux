@@ -1432,6 +1432,10 @@ def _do_run(conf, reason="manual", runner=None):
     runner = runner or sh  # looked up at call time: a test (or a caller) that replaces sh is honored
     os.makedirs(LOG_DIR, exist_ok=True)
     started = now()
+    try:
+        os.unlink(run_again_file())
+    except OSError:
+        pass
     st = {"version": VERSION, "host": socket.gethostname(), "started": started, "started_iso": iso(started), "result": "running",
           "trigger": reason, "steps": {}, "last_success": read_status().get("last_success")}
     logpath = os.path.join(LOG_DIR, time.strftime("run-%Y%m%d-%H%M%S.log"))
@@ -1665,7 +1669,15 @@ def post_update_check(conf, log, runner):
     return False, f"POST_UPDATE_CMD failed {tries}x: " + " | ".join(out[-2:])
 
 
+def run_again_file():
+    return os.path.join(STATE_DIR, "run-again")
+
+
 def due(conf, st):
+    """a run is due INTERVAL_HOURS after the last attempt, or at once when the package asked for another pass: its post-install found that the new
+    update policy lets a newer manager through that the old one held back (the old policy tool's mask stopped the first pass; 2026-12-31)"""
+    if os.path.exists(run_again_file()):
+        return True
     last = st.get("started") or 0
     return now() - last >= float(conf["INTERVAL_HOURS"]) * 3600
 

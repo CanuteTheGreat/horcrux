@@ -10,6 +10,7 @@ Series = the major number from 1.0 on (1.2 -> 1.5, not 2.0), 0.MINOR before 1.0 
   horcrux-update-policy tracks [--json]   the tracks this machine can really follow, read from the synced Horcrux overlay
   horcrux-update-policy apply [--manual]  write the Portage mask from the setting (/etc/portage/package.mask/horcrux-update-policy)
   horcrux-update-policy gate              cluster check before an update: one node at a time, a new series only when the mixed state is supported
+  horcrux-update-policy pending           one line when a newer build can be installed and is not yet (used by the package's post-install)
   horcrux-update-policy check             manual Check: sync the Horcrux overlay, rewrite the mask, show what an update would install
 
 The mask is what makes the policy hold in Portage itself: a hand-run `emerge -uDN @world` installs nothing the policy forbids. It names every
@@ -172,9 +173,14 @@ def is_alias_text(text):
     return text.lstrip().startswith("# horcrux-alias")
 
 
+RELEASE_MARK = re.compile(r"^#\s*horcrux-release(?:-date)?:", re.M)
+
+
 def overlay_versions(pkg, arch=None, repo=None, aliases=False):
-    """[{version, kind, keyworded, date, alias}] of every ebuild of pkg in the overlay; the aliases of pruned builds only with aliases=True
-    (the mask needs them, no track, "newest" or update target ever does)"""
+    """[{version, kind, keyworded, date, alias, released}] of every ebuild of pkg in the overlay; the aliases of pruned builds and the ebuilds that are
+    no release (`released` False) only with aliases=True (the mask needs them, no track, "newest" or update target ever does).
+    A daily is released by being published; a release or release candidate only when its ebuild says so (`# horcrux-release: YYYY-MM-DD`, written by
+    bump-horcrux-bin.sh --release): a plain X.Y.Z ebuild without it (the old 0.1.0 template, 2026-12-31) is no Stable build."""
     repo = repo or repo_path()
     cat, pn = pkg.split("/")
     arch = arch or machine_arch()
@@ -192,13 +198,14 @@ def overlay_versions(pkg, arch=None, repo=None, aliases=False):
         except OSError:
             text = ""
         alias = is_alias_text(text)
-        if alias and not aliases:
+        released = kind_of(v) == "daily" or bool(RELEASE_MARK.search(text))
+        if (alias or not released) and not aliases:
             continue
         kw = re.search(r'^KEYWORDS="([^"]*)"', text, re.M)
         words = kw.group(1).split() if kw else []
         keyworded = arch in words or "~" + arch in words
-        d = re.search(r"^#\s*horcrux-release-date:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
-        out.append({"version": v, "kind": kind_of(v), "keyworded": keyworded, "alias": alias,
+        d = re.search(r"^#\s*horcrux-release(?:-date)?:\s*(\d{4}-\d{2}-\d{2})", text, re.M)
+        out.append({"version": v, "kind": kind_of(v), "keyworded": keyworded, "alias": alias, "released": released,
                     "date": stamp_date(v) or (d.group(1) if d else None)})
     return sorted(out, key=lambda e: functools.cmp_to_key(vercmp)(e["version"]))
 
@@ -283,6 +290,10 @@ def desired_mask(policy, tracks=None, manual=False, arch=None, repo=None):
         updates = "in-series"
     tracks = tracks or tracks_index(arch=arch, repo=repo)
     eff = effective_track(policy["track"], tracks)
+    # No release of the chosen kind exists yet (Stable asked for, only dailies published): the machine follows Daily because nothing else exists, and
+    # the series rule does not stop that (0.1.x -> 0.2.0_pre must come). The moment a first real release exists the normal rules apply; a track that
+    # was chosen and has builds (Daily + In-series) keeps the series rule, and None stays None.
+    fallback = policy["track"] != eff
     atoms, notes = [], []
     for pkg in TRACKED:
         inst = installed_best(pkg)
@@ -293,12 +304,14 @@ def desired_mask(policy, tracks=None, manual=False, arch=None, repo=None):
             why = None
             if e["alias"]:
                 why = "pruned build, kept only for the machine that has it installed"
+            elif not e["released"]:
+                why = "not a release (a template, never offered)"
             elif e["kind"] not in allowed_kinds(eff):
                 why = f"track {eff}"
             elif inst and vercmp(v, inst) > 0:
                 if updates == "none":
                     why = "updates none"
-                elif updates == "in-series" and series_of(v) != series_of(inst):
+                elif updates == "in-series" and series_of(v) != series_of(inst) and not fallback:
                     why = "updates in-series"
             if why:
                 atoms.append((f"={pkg}-{v}", why))
@@ -390,23 +403,45 @@ def build_status(policy=None, tracks=None):
     if policy["track"] != eff:
         notes.append(f"{LABELS[policy['track']].split(' (')[0]} has no release yet; following {LABELS[eff].split(' (')[0]} until it has one.")
     top = newest([e["version"] for e in vs])
+    fallback = policy["track"] != eff
     newer_series = None
     in_scope = None
+    pending = None   # the newest build that exists for this machine and is NOT installed, and why (2026-12-31: silence was the real harm)
     if inst:
         ahead = [e["version"] for e in vs if vercmp(e["version"], inst) > 0]
         ns = [v for v in ahead if series_of(v) != series_of(inst)]
         newer_series = {"series": series_text(series_of(newest(ns))), "version": newest(ns)} if ns else None
-        ok = [v for v in ahead if policy["updates"] == "all" or (policy["updates"] == "in-series" and series_of(v) == series_of(inst))]
+        ok = [v for v in ahead if policy["updates"] == "all" or (policy["updates"] == "in-series" and (series_of(v) == series_of(inst) or fallback))]
         in_scope = newest(ok)
         if top and vercmp(top, inst) < 0 and not ahead:
             notes.append(f"Staying on {inst} until {LABELS[eff].split(' (')[0]} passes it; nothing is downgraded.")
-        if newer_series and policy["updates"] == "in-series":
+        if newer_series and policy["updates"] == "in-series" and not fallback:
             notes.append(f"A newer series is available ({newer_series['series']}); In-series never installs it.")
             if not [v for v in ahead if series_of(v) == series_of(inst)]:
                 notes.append(f"Series {out['series']} gets no more fixes; {newer_series['series']} is available.")
         if policy["updates"] == "none":
             notes.append("Nothing is installed and nothing is checked automatically. Security fixes will not arrive. Check and Update still work when you press them.")
-    out.update({"newer_series": newer_series, "next_version": in_scope, "notes": notes,
+        here = LABELS[eff].split(" (")[0]
+        every = [e for e in overlay_versions(MAIN_PKG) if e["keyworded"] and vercmp(e["version"], inst) > 0]
+        if top and vercmp(top, inst) > 0:
+            if policy["updates"] == "none":
+                pending = {"version": top, "reason": "updates-none",
+                           "text": f"Version {top} is available but not installed: Updates is None. Press Update to install it now, or set Updates to In-series or All."}
+            elif policy["updates"] == "in-series" and series_of(top) != series_of(inst) and not fallback:
+                inside = newest([v for v in ahead if series_of(v) == series_of(inst)])
+                pending = {"version": top, "reason": "series",
+                           "text": f"Version {top} (series {series_text(series_of(top))}) is available but not installed: Updates is In-series and you are on series {out['series']}"
+                                   + (f", which has {inside} left to take. " if inside else ", which gets no more fixes. ") + "Set Updates to All to move to the new series."}
+            else:
+                pending = {"version": top, "reason": "next-run",
+                           "text": f"Version {top} is available and will be installed by the next update run."}
+        elif every and not ahead:
+            best = max(every, key=lambda e: functools.cmp_to_key(vercmp)(e["version"]))
+            pending = {"version": best["version"], "reason": "track",
+                       "text": f"Version {best['version']} exists on the {best['kind'].capitalize()} track; you follow {here}. Change the track to get it."}
+        if pending:
+            notes.append(pending["text"])
+    out.update({"newer_series": newer_series, "next_version": in_scope, "pending": pending, "fallback": fallback, "notes": notes,
                 "last_check": hhmm(st.get("started")), "last_check_epoch": st.get("started"), "last_result": st.get("result"), "last_error": st.get("error"),
                 "next_run": hhmm(next_run(policy, st)) if policy["updates"] != "none" else None,
                 "next_run_epoch": next_run(policy, st) if policy["updates"] != "none" else None,
@@ -525,6 +560,7 @@ def main(argv=None):
     p = sub.add_parser("gate")
     p.add_argument("--manual", action="store_true")
     sub.add_parser("check")
+    sub.add_parser("pending", help="one line when a newer build is installable and not installed yet (nothing otherwise)")
     sub.add_parser("policy", help="the setting in force, as JSON")
     a = ap.parse_args(argv)
     if a.cmd == "policy":
@@ -551,6 +587,11 @@ def main(argv=None):
             return 2
         changed, n = write_mask(read_policy(), manual=a.manual)
         print(f"mask {'rewritten' if changed else 'unchanged'}: {n} atom(s)")
+        return 0
+    if a.cmd == "pending":
+        p = build_status().get("pending")
+        if p and p["reason"] == "next-run":
+            print(p["text"])
         return 0
     if a.cmd == "gate":
         return cmd_gate(a)

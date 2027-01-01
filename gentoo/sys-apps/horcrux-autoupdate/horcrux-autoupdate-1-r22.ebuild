@@ -9,6 +9,11 @@ DESCRIPTION="Automatic Portage updates for every Horcrux install: daily sync + @
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r22 (2026-12-31, updates that stayed back): horcrux-update-policy counts a plain X.Y.Z ebuild as a Stable/Testing build only when it carries
+#   `# horcrux-release-date:` (bump-horcrux-bin.sh --release writes it); the 0.1.0 TEMPLATE is no release, so "Stable has no release yet: Daily keeps going" works again.
+#   While that fallback is active In-series does not stop a new series (0.1 -> 0.2 must come); a chosen track that has builds keeps the series rule, None stays None.
+#   `horcrux updates` and the web page name a newer build that is not installed and why (status.json "pending"). pkg_postinst applies the policy at once and, when it
+#   now lets a newer manager through, says "run the update once more" and makes the next hourly run due (run-again).
 # -r21 (an owner desktop, 2026-12-31, quiet post-sync hooks): 65-horcrux-wait-binary runs `horcrux-wait-binary apply --quiet` (one line with name, reason and date only when something is
 #   held that was not held before; only what really COMPILES here is held: never a -bin, QA_PREBUILT, a file-only package or anything of our overlay; pkg_postinst releases an old hold; horcrux-autoupdate repairs the GNOME keyring PAM stack after etc-update), the plan runs in a clean environment (Portage's hook environment made it fail where a shell's did not) and a plan that does not resolve names its
 #   first useful line. 50-horcrux-md5-cache marks a repository with a generated md5-cache `volatile = true` (/etc/portage/repos.conf/zz-horcrux-volatile.conf):
@@ -102,5 +107,17 @@ pkg_postinst() {
 	fi
 	# a hold of the old rule (it held app-emulation/horcrux-bin, whose binary the binhost never carries) is released at once, without a plan
 	"${EROOT}"/usr/sbin/horcrux-wait-binary prune || true
+	# The update policy is applied NOW (the mask is rewritten from the new rules), not at the next sync: an install from before 2026-12-31 kept
+	# a mask that held app-emulation/horcrux-bin back (the 0.1.0 template counted as a Stable release and In-series refused the step 0.1 -> 0.2).
+	# This run could not take the manager that the mask hid when it planned; say so and ask for one more pass, which the scheduled run does within the hour.
+	if [[ -z ${ROOT} && -x ${EROOT}/usr/sbin/horcrux-update-policy ]]; then
+		"${EROOT}"/usr/sbin/horcrux-update-policy apply >/dev/null 2>&1 || true
+		local pending
+		pending=$("${EROOT}"/usr/sbin/horcrux-update-policy pending 2>/dev/null)
+		if [[ -n ${pending} ]]; then
+			ewarn "${pending} Run the update once more (horcrux update, or emerge -avuUND @world); the scheduled update does it within the hour."
+			mkdir -p "${EROOT}"/var/lib/horcrux-autoupdate && : > "${EROOT}"/var/lib/horcrux-autoupdate/run-again
+		fi
+	fi
 	elog "Status: horcrux-autoupdate status | check. Settings: /etc/horcrux/autoupdate.conf. It never reboots: see /var/lib/horcrux-autoupdate/reboot-required."
 }

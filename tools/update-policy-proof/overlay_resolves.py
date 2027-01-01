@@ -82,11 +82,23 @@ def series(v):
 ON_TRACK = {"stable": {"stable"}, "testing": {"stable", "testing"}, "daily": {"stable", "testing", "daily"}}
 
 
+def followed_track(real, track):
+    """the track that is followed: the chosen one when it has a build, else the nearest that has one (Stable asked for and only dailies
+    published: Daily keeps going, docs/UPDATE-POLICY.md)"""
+    order = {"stable": ["stable", "testing", "daily"], "testing": ["testing", "stable", "daily"], "daily": ["daily", "testing", "stable"]}[track]
+    for t in order:
+        if any(kind(v) in ON_TRACK[t] for v in real):
+            return t
+    return track
+
+
 def expect_target(inst, real, track, updates):
     if updates == "none":
         return None
-    cand = [v for v in real if kind(v) in ON_TRACK[track] and vcmp(v, inst) > 0
-            and (updates == "all" or series(v) == series(inst))]
+    eff = followed_track(real, track)
+    fallback = eff != track        # no release exists for the chosen track: In-series does not stop a new series while that is so
+    cand = [v for v in real if kind(v) in ON_TRACK[eff] and vcmp(v, inst) > 0
+            and (updates == "all" or fallback or series(v) == series(inst))]
     best = None
     for v in cand:
         if best is None or vcmp(v, best) > 0:
@@ -265,6 +277,33 @@ def check(label, v, track, updates, real):
         print(f"ok   {label} -> {('update to ' + want) if want else 'no change'}", flush=True)
 
 
+def release_alarm(states, real):
+    """RELEASE ALARM (2026-12-31): a machine installed from a published image, with the DEFAULT settings (Stable, In-series) and no setting ever
+    touched, must get the newest published horcrux-bin from the normal update. Independent of the model above: while no release exists at all
+    (no X.Y.Z, no candidate) the newest published build is the target from every older installed build, whatever its series. Red here = the
+    published packages do not reach the machines: the release is not out, whatever the overlay says."""
+    if any(kind(v) != "daily" for v in real):
+        print("ok   release alarm: a release exists, the per-track cases above cover the default install")
+        return
+    newest = real[-1]
+    for name, v in states:
+        if vcmp(v, newest) >= 0:
+            continue
+        install_state(v)
+        label = f"RELEASE ALARM [{name} {v}] default settings get {newest}"
+        env = {"HX_UP_POLICY_JSON": json.dumps({"track": "stable", "updates": "in-series"}), "HX_UP_REPO": HX}
+        r = run([POLICY, "apply"], env=env)
+        rc, out = plan()
+        lines = [ln for ln in out.splitlines() if re.match(r"^\[(ebuild|binary)[^\]]*\]\s+app-emulation/horcrux-bin-[0-9]", ln)]
+        ok = r.returncode == 0 and rc == 0 and lines and f"horcrux-bin-{newest}" in lines[0].split("::")[0]
+        CASES.append({"case": label, "ok": bool(ok), "want": newest, "problems": [] if ok else [lines[0][:110] if lines else "nothing planned"]})
+        if ok:
+            print(f"ok   {label}", flush=True)
+        else:
+            FAILS.append(label)
+            print(f"FAIL {label}: plan: {lines[0][:110] if lines else 'nothing planned for the manager'} (the normal update does not bring the newest published build)")
+
+
 def selftest():
     """The check must fail on an invalid name: put one into the overlay and require that the scan says so (and then that it is clean again)."""
     load_aliases()
@@ -302,7 +341,11 @@ def main():
     if "--scan-only" in sys.argv:
         return 0
     files = overlay_files(PKGS[0])
-    real = sorted((v for v, p in files.items() if not ALIASES.is_alias(open(p).read()) and not v.startswith("9999")), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
+    def released(v, p):
+        # a daily is released by being published; a release or candidate only with the marker bump-horcrux-bin.sh --release writes (a plain X.Y.Z is a template)
+        return kind(v) == "daily" or re.search(r"(?m)^#\s*horcrux-release(-date)?:", open(p).read()) is not None
+    real = sorted((v for v, p in files.items() if not ALIASES.is_alias(open(p).read()) and not v.startswith("9999") and released(v, p)),
+                  key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
     real_dailies = [v for v in real if kind(v) == "daily"]
     ever = set(files)
     if REPO and ALIASES.has_history(REPO):
@@ -327,6 +370,7 @@ def main():
         install_state(v)
         for track, updates in settings:
             check(f"[{name} {v}] {track}/{updates}", v, track, updates, real)
+    release_alarm(states, real)
     # a change of track: the system follows daily, its build is pruned later, then it moves to stable or testing and back
     if pruned:
         v = pruned[-1]
