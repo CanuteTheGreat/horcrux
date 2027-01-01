@@ -73,7 +73,9 @@ with an *emulated* xHCI controller carrying a hub, three keyboards and a disk, a
   inject keystrokes for devices behind its controller. That is why a new keyboard asks, why approved keyboards go only to the console, and why you should keep the
   passphrase keyboard on a controller the role did not claim.
 * A real sound card's mixer, latency and format quirks; only s16le/48000/2 is accepted, other formats are refused rather than converted.
-* The ebuild by an `emerge` (the package is not on the binhost yet).
+* The supervisor package (`sys-apps/horcrux-svcvm`) installed by an `emerge` from the binhost on a real host. Its ebuild is checked by `tools/svcvm/test_package.py`; the two image packages are published and the lab fetches them from the binhost, but the lab does not emerge the supervisor ebuild.
+* The lab ran on an OpenRC host only. The two image packages are published on both the OpenRC and the systemd binhost lanes, but the nested lab was not run on a systemd host.
+* Images that are as small as they could be: see the slack listed under "The images".
 
 ## Privileges
 
@@ -81,7 +83,36 @@ The two service files are listed in `PRIVILEGES.md`. The unit has `CAP_SETUID/SE
 (ACLs on exactly the files the QEMU command line names), `CAP_SYS_RESOURCE` (memlock for a VFIO guest), `CAP_KILL` (end a hung VM); `AF_UNIX` and `AF_VSOCK` sockets only; no
 network capability. `ConditionPathExists=/etc/horcrux/occlumency/svcvm.toml` keeps it inert on a host that did not choose the role.
 
+## The images (signed packages)
+
+The USB VM and the audio VM are `sys-apps/horcrux-usbvm-image` and `sys-apps/horcrux-audiovm-image`, built by the same pipeline as the net VM image
+(`tools/image/lib.sh`, `ci/bump-image.sh`, `ci/publish-image.sh`, workflow `occlumency-images.yml`: matrix netvm, usbvm, audiovm). Nothing is compiled: each image is
+assembled from published Gentoo packages. Each VM has its **own kernel** (`PROFILE=usbvm` or `PROFILE=audiovm` of `tools/kernel/build-kernel.sh`), and the kernel,
+the initramfs and their sizes and hashes are in the signed `manifest.json`. The signature is made by the release key's process. The archive goes to the `daily` release,
+the binhost lane cuts the ebuild from the newest archive, and the pipeline runs again every 6 hours and rebuilds when a package inside is newer (at most 7 days old, else the job is red).
+A branch signs with a throw-away key; the real key is used on main only.
+
+The host checks the image **at every start** (`horcrux secure svcvm image verify` does the same check by hand): signature against the pinned key
+(`/usr/share/openpgp-keys/errantsolutions.asc`, from `sec-keys/openpgp-keys-errantsolutions`), then the manifest and its kind, then every file's size and sha256, then the age.
+A refused image keeps the VM down: USB stays locked, sound stays off, and the page and the command line say the real reason. The lab shows six refusals per VM
+(a changed initramfs, a changed kernel, a wrong key, an unsigned image, an image of the other kind, an older image) and that the host's USB bus stays empty.
+
+Sizes of the first published pair (version `0.2.0_pre202612311337`):
+
+| | kernel | initramfs | unpacked initramfs | archive |
+|---|---|---|---|---|
+| USB VM | 3,761,152 B | 1,784,559 B | 3,625,477 B (9 files, 17 links) | 5,550,080 B |
+| audio VM | 3,589,120 B | 2,906,177 B | 6,089,994 B (91 files, 16 links) | 6,502,400 B |
+
+Inside the USB VM: busybox with 13 applet links (`basename cat echo grep head ls mount poweroff readlink sed sh sleep tr`), libc and the loader, libpam, libpam_misc,
+libresolv, `hx-usb-agent`, `init`, `etc/passwd` and `etc/hx-image-version`. The audio VM adds `aplay`, `amixer`, libasound, libm, a trimmed `/usr/share/alsa` and `hx-audio-agent`.
+Neither has a login program, a kernel module, a network tool, a disk tool or the other VM's programs. The kernels have no network device.
+`ci/image-inventory.py` fails the build when a program outside the allowed list is inside an image (data files are judged by content, not by name).
+
+Slack that is left: the whole busybox binary is in (1.2 MB) although only 13 applets are linked; libpam and libresolv come in with the agents' libc linkage and are not used;
+"no login" rests on the serial console being output only and on an init that never starts a login, not on the absence of every shell (`sh` is needed by `init`).
+
 ## Kernels
 
-The guest kernel profile `svc` (`tools/kernel/svc.config` on top of the test-guest config) carries the USB host stack, HID, SCSI disk, input, ALSA and Intel HDA. They are
-in the **guest** profile only. The host kernel fragment is unchanged, so the published kernel line count (`docs/occlumency-kernel-count.json`) is unchanged.
+The guest kernel profiles `usbvm` and `audiovm` (`tools/kernel/{usbvm,audiovm}.config` on top of `svcvm-base.config`) carry only what their VM needs (the USB host stack, HID and SCSI disk for the USB VM; ALSA and Intel HDA for the audio VM) and no network device. They are
+in the **guest** profiles only. The host kernel fragment is unchanged, so the published kernel line count (`docs/occlumency-kernel-count.json`) is unchanged.
