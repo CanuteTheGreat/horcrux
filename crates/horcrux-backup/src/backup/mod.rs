@@ -908,9 +908,19 @@ impl BackupManager {
             io_gate.clone().filter(|_| job_id.is_some()),
         )
         .await?;
+        let mut repaired_note: Option<String> = None;
         if let Some(st) = &dedup_stats {
             // what this backup added to the storage: its index + new chunks
             size += st.new_bytes;
+            if st.repaired_chunks > 0 {
+                // chunk files from earlier backups that were found empty, cut off or wrong and written again: the operator
+                // must hear of it (older backups that point at those chunks are whole again, and the cause needs a look)
+                tracing::warn!(
+                    "Backup {backup_id}: {} damaged chunk(s) repaired in the chunk store",
+                    st.repaired_chunks
+                );
+                repaired_note = Some(format!("{} damaged chunk(s) repaired", st.repaired_chunks));
+            }
         }
         let backup = Backup {
             id: backup_id,
@@ -928,7 +938,10 @@ impl BackupManager {
             path: archive_path,
             storage: storage_label,
             config_included: true,
-            notes: config.notes.filter(|n| !n.trim().is_empty()),
+            notes: match (config.notes.filter(|n| !n.trim().is_empty()), repaired_note) {
+                (Some(n), Some(r)) => Some(format!("{n}\n{r}")),
+                (n, r) => n.or(r),
+            },
             protected: config.protected,
             sha256,
             job_id,

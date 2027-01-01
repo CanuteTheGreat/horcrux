@@ -202,10 +202,51 @@ fn store_chunk(path: &Path, packed: &[u8], replace: bool) -> std::io::Result<boo
     done
 }
 
+const LOCK_FILE: &str = ".hxchunks.lock";
+
+/// The lock of a chunk store (a file next to the chunk folder; gc removes the chunk folder, so it cannot live in there). A backup
+/// holds it SHARED from the first chunk to the written index; gc takes it EXCLUSIVE. Without it gc could delete a chunk a running
+/// backup has just decided to reuse: that chunk is old (the grace time looks at the file's age) and not in any index yet, because
+/// the running backup has none. `flock` works between threads (separate open files) and between processes. Returns None when the
+/// file system has no locks (the caller goes on without: same as before this lock existed).
+fn lock_store(storage: &Path, exclusive: bool) -> std::io::Result<Option<std::fs::File>> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_CLOEXEC)
+        .open(storage.join(LOCK_FILE))?;
+    let op = if exclusive {
+        nix::libc::LOCK_EX | nix::libc::LOCK_NB
+    } else {
+        nix::libc::LOCK_SH
+    };
+    loop {
+        // SAFETY: plain flock on a descriptor we own
+        if unsafe { nix::libc::flock(f.as_raw_fd(), op) } == 0 {
+            return Ok(Some(f));
+        }
+        let e = std::io::Error::last_os_error();
+        match e.raw_os_error() {
+            Some(nix::libc::EINTR) => continue,
+            Some(nix::libc::EWOULDBLOCK) => return Err(e), // gc: a backup is writing
+            Some(nix::libc::ENOLCK) | Some(nix::libc::ENOSYS) | Some(nix::libc::EOPNOTSUPP) => {
+                return Ok(None)
+            }
+            _ => return Err(e),
+        }
+    }
+}
+
 /// Cut `files` (relative to `dir`) into chunks and write the index `out`.
 pub fn write_dedup(dir: &Path, files: &[String], out: &Path) -> Result<DedupStats> {
     let root = chunk_root(out);
     std::fs::create_dir_all(&root).map_err(io)?;
+    // shared lock until the index is written: gc (a deleted backup) waits for us, or skips this round
+    let _store_lock =
+        lock_store(out.parent().unwrap_or_else(|| Path::new(".")), false).map_err(io)?;
     let mut stats = DedupStats::default();
     let mut index = Index {
         version: INDEX_VERSION,
@@ -362,6 +403,16 @@ pub fn gc(storage: &Path, grace: std::time::Duration) -> Result<(usize, u64)> {
     if !root.is_dir() {
         return Ok((0, 0));
     }
+    // not while a backup is writing (it holds the lock shared): its chunks are not in any index yet. Nothing is lost by
+    // skipping, the chunks go with the next delete.
+    let _store_lock = match lock_store(storage, true) {
+        Ok(l) => l,
+        Err(e) if e.raw_os_error() == Some(nix::libc::EWOULDBLOCK) => {
+            tracing::info!("backup chunk store: cleanup skipped, a backup is being written");
+            return Ok((0, 0));
+        }
+        Err(e) => return Err(io(e)),
+    };
     let mut live: HashSet<String> = HashSet::new();
     for e in std::fs::read_dir(storage).map_err(io)?.flatten() {
         let p = e.path();
@@ -975,9 +1026,64 @@ mod tests {
         for e in std::fs::read_dir(mnt.path()).unwrap().flatten() {
             let n = e.file_name().to_string_lossy().to_string();
             assert!(
-                n == CHUNK_DIR || oks.iter().any(|(o, _)| *o == n),
+                n == CHUNK_DIR || n == LOCK_FILE || oks.iter().any(|(o, _)| *o == n),
                 "index {n} left by a failed backup"
             );
         }
+    }
+
+    /// Delete-a-backup runs gc while another backup of the same content is being written: the running backup has decided to reuse
+    /// a chunk (its file is old, so the grace time does not protect it) and has no index yet, so gc finds the chunk unreferenced.
+    #[test]
+    fn gc_never_deletes_a_chunk_a_running_backup_reuses() {
+        for round in 0..15 {
+            let storage = tempfile::tempdir().unwrap();
+            let src = tempfile::tempdir().unwrap();
+            let (dir, body) = source(src.path(), 2);
+            let a = storage.path().join("a.hxidx");
+            write_dedup(&dir, &["disk.img".into()], &a).unwrap();
+            std::fs::remove_file(&a).unwrap(); // the backup A is deleted: its chunks are unreferenced
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let g = {
+                let (stop, s) = (stop.clone(), storage.path().to_path_buf());
+                std::thread::spawn(move || {
+                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        let _ = gc(&s, std::time::Duration::ZERO);
+                    }
+                })
+            };
+            let b = storage.path().join("b.hxidx");
+            let r = write_dedup(&dir, &["disk.img".into()], &b);
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            g.join().unwrap();
+            r.unwrap();
+            assert_restores(&b, &body);
+            let _ = round;
+        }
+    }
+
+    #[test]
+    fn gc_leaves_everything_alone_while_a_backup_holds_the_store() {
+        let storage = tempfile::tempdir().unwrap();
+        let src = tempfile::tempdir().unwrap();
+        let (dir, _) = source(src.path(), 1);
+        let a = storage.path().join("a.hxidx");
+        write_dedup(&dir, &["disk.img".into()], &a).unwrap();
+        std::fs::remove_file(&a).unwrap();
+        let before = chunk_files(storage.path());
+        assert!(before > 0);
+        {
+            let _running = lock_store(storage.path(), false).unwrap();
+            assert_eq!(
+                gc(storage.path(), std::time::Duration::ZERO).unwrap(),
+                (0, 0)
+            );
+            assert_eq!(chunk_files(storage.path()), before);
+        }
+        // the backup is over: now the unreferenced chunks go
+        assert_eq!(
+            gc(storage.path(), std::time::Duration::ZERO).unwrap().0,
+            before
+        );
     }
 }
