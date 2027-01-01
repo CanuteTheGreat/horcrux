@@ -535,14 +535,20 @@ fn headless_sync(
     // the guest tools link up a moment after a session starts (right after
     // the previous session ended it can take seconds); the node then sends
     // a newer hello with the tools' channels, so report the newest one
-    let tools_end = Instant::now() + Duration::from_secs(args.tools_wait_secs);
-    while c.hello.as_ref().is_some_and(|h| h["clipboard"] != true) && Instant::now() < tools_end {
+    // The wait is for the tools (hello.guest_tools), not for one channel of them: a session that may not use the clipboard never gets
+    // `clipboard: true`, and a hello that says the tools are linked is the newest word on resize as well.
+    let waited = Instant::now();
+    let tools_end = waited + Duration::from_secs(args.tools_wait_secs);
+    while c.hello.as_ref().is_some_and(|h| h["guest_tools"] != true) && Instant::now() < tools_end {
         pump(c, dec, 20)?;
     }
     let hello = c.hello.clone().unwrap_or(Value::Null);
     let mut report = json!({
         "clipboard_allowed": hello["clipboard"].as_bool().unwrap_or(false),
         "resize_allowed": hello["resize"].as_bool().unwrap_or(false),
+        // what the test prints when an offer is missing: the hello the answers come from and how long the tools took to link
+        "hello": hello,
+        "tools_linked_ms": waited.elapsed().as_millis() as u64,
     });
     if let Some(r) = &args.resize {
         let (w, h) = r

@@ -75,7 +75,7 @@ def desktop_sync_e2e(check, results, out_dir, base_url, vm_id, bin_path, admin_p
         rc, rep, err = _run(bin_path, base_url, vm_id, work, admin_password, slow=slow_guest, extra= ["--resize", f"{w}x{h}"])
         s = rep.get("sync") or {}
         check(rc == 0 and s.get("resize_allowed") is True,
-              f"{name}: the session offers dynamic resolution to the desktop client (hello.resize; rc {rc} {err.strip()[-200:]})")
+              f"{name}: the session offers dynamic resolution to the desktop client (hello.resize; rc {rc} {err.strip()[-200:]}; tools linked after {s.get('tools_linked_ms')} ms, hello {json.dumps(s.get('hello'))[:400]})")
         r = s.get("resize") or {}
         out[f"resize_{w}x{h}"] = r
         check(r.get("followed") is True and r.get("decoded_size") == [w, h],
