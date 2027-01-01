@@ -1558,7 +1558,7 @@ mod tests {
     }
 
     #[test]
-    fn sixteen_threads_make_sixteen_different_resume_markers() {
+    fn resume_marker_names_are_unique() {
         let d = tempfile::tempdir().unwrap();
         let hs: Vec<_> = (0..16)
             .map(|_| {
