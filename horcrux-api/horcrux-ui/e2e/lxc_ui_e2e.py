@@ -152,6 +152,15 @@ def main():
         assert ct_exec("cat /sys/fs/cgroup/memory.max") == str(192 << 20)
 
         # ---- pending change + reboot ------------------------------------
+        # Alpine's init ignores the halt signal while `openrc default` is still starting services, and the
+        # template's networking service waits ~30 s for a DHCP lease that the static-IP config never
+        # answers (more on a loaded runner): a reboot asked before that ends sat out the 60 s shutdown
+        # timeout and answered 409 (CI 12-27, 01-01). Wait for the guest's boot to finish, then reboot.
+        wait_for(
+            lambda: ct_exec("echo $(rc-status -r) $(ps | grep -c '[o]penrc ')") == "default 0",
+            "the container finished booting (openrc default done)",
+            timeout=240,
+        )
         page.fill("#lxc-hostname", "ui-renamed")
         page.locator("#lxc-save").click()
         expect(page.locator("#lxc-pending")).to_contain_text("hostname", timeout=60000)
