@@ -52,10 +52,45 @@ class KnownFaults(unittest.TestCase):
         body = s[s.index("    def ssh_checks(self):"):]
         self.assertLess(body.index("self.image_faults()"), body.index("self.packages_checks()"))
         self.assertRegex(s, r"horcrux-autoupdate run >")
-        self.assertNotIn("update-binary-only-ok", s)
+        # the binary-only emerge is kept ONLY for a product without the on-box updater (Patronus), chosen in the guest by `command -v horcrux-autoupdate`
+        self.assertIn("command -v horcrux-autoupdate", s)
+        self.assertIn('"update-by-the-onbox-updater-ok" if onbox else "update-binary-only-ok"', s)
         self.assertIn("updater-source-builds-recorded", s)
         # health stays strict: the directory-mode check of the health script is untouched
         self.assertIn("BAD directory mode", s)
+
+class UpdaterDeferral(unittest.TestCase):
+    """run 73851 (2027-01-01): `horcrux-autoupdate run` said "an emerge is already running; trying again later" (exit 0) after 4 s, the test took that for an
+    update, and glibc 2.43 -> 2.44, libffi, libmd were pending. A deferral is retried and recorded, and never counts as an update."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = open(os.path.join(COMMON, "qemu-test.py")).read()
+
+    def test_the_updater_is_run_again_while_it_defers(self):
+        self.assertIn('grep -q \\"trying again later\\" /var/tmp/pf-fallback.log || break', self.src)
+        self.assertIn("if [ $n -ge 90 ]; then rc=75; break; fi; sleep 20", self.src)     # bounded: 30 min, then red with rc=75
+
+    def test_what_held_it_back_is_recorded(self):
+        self.assertIn("/var/tmp/pf-fallback.deferred", self.src)
+        self.assertIn("FINDING the updater was deferred", self.src)
+
+    def test_the_patronus_fault_is_tolerated_only_by_image_age_and_only_for_its_path(self):
+        sp = importlib.util.spec_from_file_location("qt_faults2", os.path.join(COMMON, "qemu-test.py"))
+        qt = importlib.util.module_from_spec(sp)
+        sp.loader.exec_module(qt)
+        f = {x[0]: x for x in qt.KNOWN_IMAGE_FAULTS}["unbound-var-770"]
+        self.assertEqual((f[2], f[3], f[5]), ("net-firewall/patronus", "@1798660297", "/etc/unbound/var"))
+        before, after = "1798000000", "1798700000"       # 2026-12-26 image; an image built after the gate
+        ok, txt = qt.image_fault_verdict(before, f[3], True)
+        self.assertTrue(ok, txt)
+        ok, txt = qt.image_fault_verdict(after, f[3], True)
+        self.assertFalse(ok, txt)
+        self.assertIn("IMAGE BUILD is broken", txt)
+        self.assertFalse(qt.image_fault_verdict("", f[3], True)[0])       # unknown build time: not tolerated
+        self.assertTrue(qt.image_fault_verdict(after, f[3], False)[0])
+        # health stays strict for everything else: the find only gets the tolerated path
+        self.assertIn('"! -path {p} "', open(os.path.join(COMMON, "qemu-test.py")).read().replace("f\"", "\""))
 
 
 if __name__ == "__main__":

@@ -2756,7 +2756,8 @@ class Runner:
         # directory modes (2026-12-30): a git checkout under umask 002 put 0775 on /etc, /usr, /usr/bin ... through `COPY dir/ /`; sshd then refuses certificate logins.
         # Same rule as normalize-fs-perms.sh: nothing under / (top level), /etc, /usr (two levels) is group/other-writable unless sticky or setgid.
         sh.append('for d in / /etc /etc/ssh /usr; do [ -d "$d" ] || continue; m=$(stat -c %a "$d"); [ "$m" = 755 ] || echo "BAD directory mode: $d is $m, must be 755"; done; '
-                  'find /etc /usr -xdev -maxdepth 2 -type d -perm /022 ! -perm -1000 ! -perm -2000 2>/dev/null | head -8 | while read -r d; do echo "BAD directory mode: $d is $(stat -c %a "$d"), group/other-writable"; done')
+                  'find /etc /usr -xdev -maxdepth 2 -type d -perm /022 ! -perm -1000 ! -perm -2000 ' + "".join(f"! -path {p} " for p in self.tolerated_paths)
+                  + '2>/dev/null | head -8 | while read -r d; do echo "BAD directory mode: $d is $(stat -c %a "$d"), group/other-writable"; done')
         sh.append('dmesg 2>/dev/null | grep -iE "invalid opcode|traps: .*(trap|ip:)" | head -3 | sed "s/^/BAD cpu fault: /"')
         sh.append("echo HEALTH-DONE")
         return "\n".join(sh)
@@ -2803,6 +2804,8 @@ class Runner:
                 if n == 0:
                     ssh(FWD_SSH, self.key, "for f in /var/log/patronus/*.log /var/log/messages /var/log/syslog; do [ -f $f ] && : > $f; done; true", timeout=20)
                 if n == a.restarts:
+                    if a.project == "patronus":
+                        self.dns_gate()
                     break
                 ssh(FWD_SSH, self.key, "sync; (sleep 1; " + "re" + "boot) >/dev/null 2>&1 &", timeout=15)
                 for _ in range(120):                                         # -no-reboot: QEMU exits when the guest resets
@@ -2817,6 +2820,19 @@ class Runner:
         finally:
             if vm.alive():
                 vm.p.kill()
+
+    def dns_gate(self):
+        """after the restart: the resolver of the router answers and validates DNSSEC (the unbound directories and the trust anchor are what a tightened mode could break)"""
+        rc, o = self._b64run("python3", DNS_GATE, 400)
+        flat = re.sub(r"\s+", " ", o).strip()[-420:]
+        if "UNBOUND-NOT-RUNNING" in o:
+            self.step("dns-resolver-after-restart", True, "unbound is not running in this profile: nothing to break | " + flat[:200])
+            return
+        self.step("dns-answers-after-restart", "DNS-ANSWER-OK" in o, flat)
+        if "DNSSEC-OFF" in o:
+            self.step("dnssec-validates-after-restart", True, "dnssec is off in the unbound configuration | " + flat[:160])
+        else:
+            self.step("dnssec-validates-after-restart", "DNSSEC-AD-OK" in o, flat)
 
     NETFAULT_BREAK = r"""
 set -e
@@ -3054,14 +3070,22 @@ sync
         return ",restrict=on"
 
     def image_faults(self):
-        """the first boot of the image itself, before any update: the known faults of a published image (KNOWN_IMAGE_FAULTS) and the revision that repairs each"""
-        for name, test, pkg, fixed, why in KNOWN_IMAGE_FAULTS:
+        """the first boot of the image itself, before any update: the known faults of a published image (KNOWN_IMAGE_FAULTS) and the revision that repairs each.
+        A fault that is still tolerated (the image is older than its repair) is remembered in self.tolerated_paths: the strict health check leaves exactly that path
+        out, and only that one."""
+        for name, test, pkg, fixed, why, *rest in KNOWN_IMAGE_FAULTS:
             cat, pn = pkg.split("/")
-            rc, out = ssh(FWD_SSH, self.key, f"{test}; echo VER=$(ls -d /var/db/pkg/{cat}/{pn}-[0-9]* 2>/dev/null | head -1 | sed 's#.*/{pn}-##')", timeout=60)
-            ver = (re.search(r"VER=(\S*)", out) or [None, ""])[1]
+            rc, out = ssh(FWD_SSH, self.key, f"{test}; echo VER=$(ls -d /var/db/pkg/{cat}/{pn}-[0-9]* 2>/dev/null | head -1 | sed 's#.*/{pn}-##'); "
+                          f"echo BT=$(cat /var/db/pkg/{cat}/{pn}-[0-9]*/BUILD_TIME 2>/dev/null | head -1)", timeout=60)
+            built = fixed.startswith("@")           # a repair named by the build time of the package (an image build date), not by a package revision
+            ver = (re.search(r"BT=(\d*)" if built else r"VER=(\S*)", out) or [None, ""])[1]
             present = "FAULT" in out
             ok, txt = image_fault_verdict(ver, fixed, present)
+            if ok and present and rest and rest[0]:
+                self.tolerated_paths = self.tolerated_paths + [rest[0]]
             self.step(f"image-known-fault-{name}", ok, f"{txt}; {why}; " + " ".join(re.findall(r"FAULT [^\n]*", out))[:160])
+
+    tolerated_paths = []
 
     UPDATER_FINDING_SH = r"""
 S=$(cat /var/tmp/pf-fallback.start 2>/dev/null); E=$(cat /var/tmp/pf-fallback.end 2>/dev/null)
@@ -3113,27 +3137,50 @@ echo UPDATER-DONE
         if a.require_installer_update and reach:
             self.step("installer-updated-packages", st in ("updated", "current"), f"status={st} reason={res.get('reason', '')[:120]}")
         if st not in ("updated", "current"):
-            # An image whose installer has no update stage (or whose installer update did not run): the machine is brought current exactly as a user's machine is, by
-            # the on-box updater with its own settings (`horcrux-autoupdate run`: overlay + tree sync, binaries first, the small file-only overlay packages from their
-            # ebuild; --ignore-hold only lifts this test's own hold against the hourly cron). 2026-12-31 PM decision: the test used to take binary packages only, and
-            # the overlay packages (horcrux-core-1-r25 ...) never reached the guest, because the binhost never publishes them.
+            # An image whose installer has no update stage (or whose installer update did not run): the machine is brought current exactly as a user's machine is.
+            # Horcrux: by the on-box updater with its own settings (`horcrux-autoupdate run`: overlay + tree sync, binaries first, the small file-only overlay packages
+            # from their ebuild; --ignore-hold only lifts this test's own hold against the hourly cron). 2026-12-31 PM decision: the test used to take binary packages
+            # only, and the overlay packages (horcrux-core-1-r25 ...) never reached the guest, because the binhost never publishes them.
+            # A product without that updater (Patronus: its payload comes from its own overlay, not from the binhost) keeps the binary-only emerge of the world.
+            # `run` answers "an emerge is already running; trying again later", exit 0, when a first-boot emerge / tree sync still runs (run 73851, 2027-01-01:
+            # the answer was taken for an update, and glibc 2.43 -> 2.44, libffi, libmd were still pending): that is a deferral, not an update. The hourly cron
+            # of a user's machine would try again; the test tries again every 20 s (up to 30 min), records what held it back, and is red when it never ran.
+            _, o0 = G("command -v horcrux-autoupdate >/dev/null 2>&1 && echo ONBOX || echo NOBOX", 60)
+            onbox = "ONBOX" in o0
             # an image older than the horcrux-release fix (ebuild pkg_postinst drops baselayout's claim on /usr/lib/os-release) still carries that claim, and the
             # baselayout merge of the update then deletes the file horcrux-release owns (run 65285): do what the fixed package does, before the update
             un = "for c in /var/db/pkg/sys-apps/baselayout-*/CONTENTS; do [ -f $c ] && grep -q \"^obj /usr/lib/os-release \" /var/db/pkg/sys-apps/horcrux-release-*/CONTENTS 2>/dev/null && sed -i \"\\\\#^obj /usr/lib/os-release #d\" $c; done; "   # no single quote: it is sent inside sh -c '...'
-            G("rm -f /var/tmp/pf-fallback.done; nohup sh -c '" + un + "umask 022; date +%s > /var/tmp/pf-fallback.start; rm -f /run/horcrux-autoupdate.hold; horcrux-autoupdate run > /var/tmp/pf-fallback.log 2>&1; rc=$?; "
-              ": > /run/horcrux-autoupdate.hold; (eix-update -q >/dev/null 2>&1 || true); date +%s > /var/tmp/pf-fallback.end; echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &", 60)
+            if onbox:
+                run = ("rm -f /var/tmp/pf-fallback.deferred; rm -f /run/horcrux-autoupdate.hold; n=0; while :; do horcrux-autoupdate run > /var/tmp/pf-fallback.log 2>&1; rc=$?; "
+                       "grep -q \"trying again later\" /var/tmp/pf-fallback.log || break; n=$((n+1)); "
+                       "{ echo \"deferred $n at $(date +%s)\"; ps -eo pid,etime,args | grep -E \"[e]merge|[e]maint|[r]sync|[e]build\" | cut -c1-200; } >> /var/tmp/pf-fallback.deferred 2>&1; "
+                       "if [ $n -ge 90 ]; then rc=75; break; fi; sleep 20; done; : > /run/horcrux-autoupdate.hold")
+                cmd = "rm -f /var/tmp/pf-fallback.done; nohup sh -c '" + un + "umask 022; date +%s > /var/tmp/pf-fallback.start; " + run + "; (eix-update -q >/dev/null 2>&1 || true); date +%s > /var/tmp/pf-fallback.end; echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &"
+                limit = 5400
+            else:
+                upd = ["emerge", "--update", "--newuse", "--changed-use", "--deep", "--with-bdeps=n", "--usepkgonly", "--rebuilt-binaries=n", "--getbinpkg", "--binpkg-respect-use=y", "--quiet-build=y", "--ask=n", "--color=n", "@world"]
+                cfg = un + "for p in sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate; do portageq has_version / $p && emerge --oneshot --update --usepkgonly --getbinpkg --quiet-build=y --ask=n --color=n $p; done; "
+                cmd = "rm -f /var/tmp/pf-fallback.done; nohup sh -c '(emerge --sync -q gentoo || emerge-webrsync -q || true); " + cfg + " ".join(upd) + " > /var/tmp/pf-fallback.log 2>&1; rc=$?; (eix-update -q >/dev/null 2>&1 || true); echo $rc > /var/tmp/pf-fallback.done' >/dev/null 2>&1 &"
+                limit = 3600
+            G(cmd, 60)
             out = ""; rc = 255
-            for _ in range(int(T(5400)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
+            for _ in range(int(T(limit)) // 20):         # an updated openssh restarts sshd: poll with fresh sessions, tolerate a dropped one
                 time.sleep(20)
                 r, o = G("cat /var/tmp/pf-fallback.done 2>/dev/null && tail -15 /var/tmp/pf-fallback.log", 60)
                 if r == 0 and o.strip():
                     rc = int(o.split()[0]) if o.split()[0].isdigit() else 1; out = o; break
             detail = out.strip()[-160:].replace("\n", " | ")
             if rc != 0:
-                _, lg = G("grep -E 'no ebuilds built with USE|All binary packages that could satisfy|there are no binary packages|masked by|Change USE|is blocking|circular|ERROR:|^>>> Emerging \\(|^>>> Installing' /var/tmp/pf-fallback.log 2>/dev/null | tail -6; echo ---; tail -3 /var/tmp/pf-fallback.log 2>/dev/null", 60)
-                detail = ("no result in %d s" % int(T(5400)) if rc == 255 and not out else f"rc={rc}") + " | " + re.sub(r"\s+", " ", lg.replace("\n", " | "))[-330:]
-            self.step("update-by-the-onbox-updater-ok", rc == 0 and "!!!" not in out, detail)
-            self.updater_finding(G)
+                _, lg = G("grep -E 'no ebuilds built with USE|All binary packages that could satisfy|there are no binary packages|masked by|Change USE|is blocking|circular|ERROR:|^>>> Emerging \\(|^>>> Installing|trying again later' /var/tmp/pf-fallback.log 2>/dev/null | tail -6; echo ---; tail -3 /var/tmp/pf-fallback.log 2>/dev/null", 60)
+                detail = ("no result in %d s" % int(T(limit)) if rc == 255 and not out else f"rc={rc}") + " | " + re.sub(r"\s+", " ", lg.replace("\n", " | "))[-330:]
+            if onbox:
+                _, dd = G("cat /var/tmp/pf-fallback.deferred 2>/dev/null | head -12", 30)
+                if dd.strip():
+                    print("FINDING the updater was deferred (an emerge / sync was running):\n" + dd.strip(), flush=True)
+                    detail += f" | deferred {dd.count('deferred ')}x while: " + re.sub(r"\s+", " ", dd.strip().split("deferred ", 2)[1] if "deferred " in dd else dd)[:160]
+            self.step("update-by-the-onbox-updater-ok" if onbox else "update-binary-only-ok", rc == 0 and "!!!" not in out, detail)
+            if onbox:
+                self.updater_finding(G)
         rc, out = G("emerge -p --update --newuse --changed-use --deep --with-bdeps=n --usepkgonly --rebuilt-binaries=n --getbinpkg --binpkg-respect-use=y --color=n @world 2>&1 | grep -E '^\\[(binary|ebuild)' | head -5; echo END", 900)
         pend_all = [l for l in out.splitlines() if l.startswith("[")]
         # a NEW SLOT of a package whose newer slot is installed (python 3.13 beside 3.14, pulled only by a binary built for both targets) is no old software:
@@ -3255,6 +3302,66 @@ echo UPDATER-DONE
 
 
 
+# DNS and DNSSEC of the router's own resolver (unbound), asked like a client: a raw UDP query with the DO bit to every local address, AD flag in the answer.
+# UNBOUND_GATE_PORT (test only) moves the port. Run inside the guest with python3 (stdlib only).
+DNS_GATE = r"""
+import os, random, re, socket, struct, subprocess, sys, time
+PORT = int(os.environ.get("UNBOUND_GATE_PORT", "53"))
+def sh(c):
+    return subprocess.run(c, shell=True, capture_output=True, text=True).stdout
+def query(server, name, want_ad):
+    qid = random.randrange(65536)
+    q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 1) + b"".join(bytes([len(x)]) + x.encode() for x in name.split(".")) + b"\x00" + struct.pack(">HH", 1, 1)
+    q += b"\x00" + struct.pack(">HHIH", 41, 4096, 0x8000, 0)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(8)
+    try:
+        s.sendto(q, (server, PORT)); r = s.recv(4096)
+    except OSError:
+        return None
+    finally:
+        s.close()
+    if len(r) < 12 or struct.unpack(">H", r[:2])[0] != qid:
+        return None
+    fl = struct.unpack(">H", r[2:4])[0]
+    return {"rcode": fl & 15, "ad": bool(fl & 0x20), "an": struct.unpack(">H", r[6:8])[0]}
+fr = os.environ.get("UNBOUND_GATE_RUNNING")
+running = (fr == "1") if fr is not None else subprocess.run("pgrep -x unbound >/dev/null", shell=True).returncode == 0
+if not running:
+    print("UNBOUND-NOT-RUNNING"); sys.exit(0)
+conf = sh("unbound-checkconf -o auto-trust-anchor-file 2>/dev/null").strip() if not os.environ.get("UNBOUND_GATE_CONF") else os.environ["UNBOUND_GATE_CONF"]
+anchor = conf.split()[-1].strip('"') if conf else ""
+print("ANCHOR", anchor or "-", sh("stat -c '%U:%G:%a %s bytes' " + anchor + " 2>&1").strip() if anchor else "", "| VARDIR", sh("stat -c '%U:%G:%a' /etc/unbound/var 2>&1").strip(), "| LIBDIR", sh("stat -c '%U:%G:%a' /var/lib/unbound 2>&1").strip())
+servers = ["127.0.0.1"] + [x for x in re.findall(r"inet (\d+\.\d+\.\d+\.\d+)", sh("ip -4 -o addr show scope global")) if x]
+if os.environ.get("UNBOUND_GATE_SERVERS"):
+    servers = os.environ["UNBOUND_GATE_SERVERS"].split()
+names = ["cloudflare.com", "iana.org", "ietf.org"]
+end = time.time() + int(os.environ.get("UNBOUND_GATE_SECONDS", "120")); answered = None; ad = None
+while time.time() < end and not (answered and (ad or not anchor)):
+    for srv in servers:
+        for n in names:
+            r = query(srv, n, True)
+            if r and r["rcode"] == 0 and r["an"] > 0:
+                answered = answered or (srv, n, r)
+                if r["ad"]:
+                    ad = (srv, n, r)
+                    break
+        if ad:
+            break
+    if not (answered and (ad or not anchor)):
+        time.sleep(5)
+if answered:
+    print("DNS-ANSWER-OK %s %s rcode=%d answers=%d" % (answered[0], answered[1], answered[2]["rcode"], answered[2]["an"]))
+else:
+    print("DNS-NO-ANSWER from", " ".join(servers))
+if not anchor:
+    print("DNSSEC-OFF")
+elif ad:
+    print("DNSSEC-AD-OK %s %s" % (ad[0], ad[1]))
+else:
+    print("DNSSEC-NO-AD")
+"""
+
+
 # ---- shared storage gates (Portage database complete, kernel modules buildable): used by every project's server runs and by zfs-enc-test.py
 # horcrux-autoupdate (cron :17 hourly on the installed Horcrux systems) must not start under a running test: hold it, then wait for an emerge that is already running
 # nightly 12888 t1 server-openrc-aarch64: an update started before the hold was an `emerge -uDN @world` that SOURCE-built podman under TCG: still running after 45 min, then the
@@ -3272,6 +3379,14 @@ KNOWN_IMAGE_FAULTS = [
      "for d in /etc/libvirt/lxc /etc/libvirt/storage; do [ -d \"$d\" ] && [ \"$(stat -c %a \"$d\")\" != 755 ] && echo \"FAULT $d is $(stat -c %a \"$d\")\"; done; true",
      "sys-apps/horcrux-core", "1-r25",
      "libvirtd makes /etc/libvirt/lxc and /etc/libvirt/storage group-writable on its first start; horcrux-core >= 1-r25 owns them 0755 and repairs them in pkg_postinst"),
+    # Patronus images built before 2026-12-30 11:51 PST (1798660297: the normalize-fs-perms gate of the image build): net-dns/unbound installs /etc/unbound/var as
+    # root:unbound 0770 (its upstream ebuild, for the anchor file of auto-trust-anchor-file; Patronus keeps its anchor in /var/lib/unbound, so the directory is unused).
+    # Every image built after the gate has 0750 (the gate takes group/other write away); the product package tightens it again on an update (pkg_postinst).
+    # Only this path is left out of the health check, and only for an image older than the gate.
+    ("unbound-var-770",
+     "[ -d /etc/unbound/var ] && [ \"$(stat -c %a /etc/unbound/var)\" != 750 ] && echo \"FAULT /etc/unbound/var is $(stat -c %U:%G:%a /etc/unbound/var)\"; true",
+     "net-firewall/patronus", "@1798660297",
+     "net-dns/unbound makes /etc/unbound/var root:unbound 0770; the image gate (normalize-fs-perms) and the net-firewall/patronus package make it 0750", "/etc/unbound/var"),
 ]
 
 
@@ -3284,9 +3399,14 @@ def _rev(v):
 
 
 def image_fault_verdict(installed, fixed_in, present):
-    """(ok, text) for one known fault of a published image. installed = version of the package on the image ('' = unknown), fixed_in = revision that repairs it."""
+    """(ok, text) for one known fault of a published image. installed = version of the package on the image ('' = unknown), fixed_in = revision that repairs it.
+    fixed_in '@<epoch>': the repair is in every image whose package was built at or after that time; installed is then the package's BUILD_TIME."""
     if not present:
         return True, "not present"
+    if fixed_in.startswith("@"):
+        if installed.isdigit() and int(installed) < int(fixed_in[1:]):
+            return True, f"known fault of this image (built {installed}), repaired in every image built after {fixed_in[1:]}"
+        return False, f"the image was built {installed or 'at an unknown time'}, not before the repair ({fixed_in[1:]}), and still has the fault: the IMAGE BUILD is broken"
     if installed and _rev(installed) < _rev(fixed_in):
         return True, f"known fault of this image (has {installed}), repaired by >= {fixed_in} (the update below)"
     return False, f"the image has {installed or 'an unknown version'}, which is not older than the repairing {fixed_in}, and still has the fault: the IMAGE BUILD is broken"
