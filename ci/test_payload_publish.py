@@ -293,5 +293,238 @@ class PublishStep(unittest.TestCase):
         self.assertIn("fetch-depth: 0", job)
 
 
+GATE_STUB = r"""#!/usr/bin/env python3
+# a curl for `payload-publish.sh gate`: Forgejo ci runs, payload-daily runs, artifact listings and artifact zips from canned data (no network)
+import json, os, sys, zipfile
+a = sys.argv[1:]
+url = [x for x in a if x.startswith("http")][0]
+out = a[a.index("-o") + 1] if "-o" in a else None
+E = lambda k, d: json.loads(os.environ.get(k, d))
+if "/releases/tags/" in url:
+    body = {"id": 1, "assets": E("STUB_ASSETS", "[]")}
+elif "workflow_id=ci.yml" in url:
+    body = {"workflow_runs": [{"id": 7, "prettyref": "main", "event": "push", "commit_sha": os.environ["STUB_SHA"]}]}
+elif "workflow_id=payload-daily.yml" in url:
+    rs = sorted(E("STUB_RUNS", "[]"), key=lambda r: r["id"], reverse=True)   # newest first, cut at limit= like Forgejo
+    lim = int(url.split("limit=")[1].split("&")[0]) if "limit=" in url else len(rs)
+    body = {"workflow_runs": rs[:lim]}
+elif url.endswith("/artifacts") and "/actions/runs/" in url:
+    body = E("STUB_ARTS", "{}").get(url.split("/actions/runs/")[1].split("/")[0], [])
+elif url.endswith("/zip") and "/actions/artifacts/" in url:
+    names = E("STUB_ZIPS", "{}").get(url.split("/actions/artifacts/")[1].split("/")[0])
+    if names is None:
+        sys.exit(22)
+    with zipfile.ZipFile(out, "w") as z:
+        for n in names:
+            z.writestr(n, "x")
+    sys.exit(0)
+else:
+    sys.stderr.write("stub curl: unexpected " + url + "\n"); sys.exit(22)
+data = json.dumps(body)
+open(out, "w").write(data) if out else sys.stdout.write(data)
+"""
+
+
+class GateStep(unittest.TestCase):
+    """`payload-publish.sh gate` (2026-12-31, runs 73132 / 73371: the same commit and version were built twice, 1-3 h of x86 each):
+    an earlier run that holds this commit's payload is reused, a version whose check was red with the same test scripts is not started again,
+    and a red run is remembered even after more than 10 later runs of the 15-minute ticks."""
+    STAMP = "202612312205"
+    PV = "0.2.0_pre" + STAMP
+
+    def setUp(self):
+        import json
+        self.json = json
+        self.t = tempfile.mkdtemp()
+        self.work = os.path.join(self.t, "work")
+        self.origin = os.path.join(self.t, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", self.origin], check=True)
+        os.makedirs(self.work)
+        subprocess.run(["git", "init", "-q", "-b", "main", self.work], check=True)
+        self.env_git = dict(os.environ, GIT_COMMITTER_DATE="2026-12-31T22:05:00+00:00", GIT_AUTHOR_DATE="2026-12-31T22:05:00+00:00")
+        self.g("remote", "add", "origin", self.origin)
+        for d in ("ci", "build/live-iso/project", "tools/vmtest", "gentoo/app-emulation/horcrux-bin", ".forgejo/workflows"):
+            os.makedirs(os.path.join(self.work, d))
+        for f in ("payload-publish.sh", "payload-paths.txt", "payload-check-paths.txt", "relkit.py"):
+            shutil.copy(os.path.join(HERE, f), os.path.join(self.work, "ci", f))
+        # only what the BUILD needs from the payload's commit: NOT tools/vmtest/scenarios/payload_update.py, NOT the workflow
+        for f in ("build/live-iso/project/Dockerfile.app", "ci/job-stall-guard.sh", "ci/apt-install.sh", "tools/vmtest/x.py", "gentoo/app-emulation/horcrux-bin/b"):
+            open(os.path.join(self.work, f), "w").write("1\n")
+        open(os.path.join(self.work, "Cargo.toml"), "w").write('[workspace.package]\nversion = "0.2.0"\n')
+        self.commit("payload commit")
+        self.sha = self.g("rev-parse", "HEAD")
+        self.g("push", "-q", "origin", "main")
+        self.ov = os.path.join(self.t, "overlay")
+        os.makedirs(os.path.join(self.ov, "app-emulation/horcrux-bin"))
+        subprocess.run(["git", "init", "-q", "-b", "main", self.ov], check=True)
+        open(os.path.join(self.ov, "app-emulation/horcrux-bin/horcrux-bin-0.2.0_pre202612261742.ebuild"), "w").write("x\n")
+        self.g("add", "-A", cwd=self.ov); self.g("commit", "-q", "-m", "o", cwd=self.ov)
+        self.bin = os.path.join(self.t, "bin"); os.makedirs(self.bin)
+        with open(os.path.join(self.bin, "curl"), "w") as f:
+            f.write(GATE_STUB)
+        os.chmod(os.path.join(self.bin, "curl"), 0o755)
+        self.out = os.path.join(self.t, "out")
+
+    def tearDown(self):
+        shutil.rmtree(self.t)
+
+    def g(self, *a, cwd=None):
+        return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *a], cwd=cwd or self.work, check=True, capture_output=True, text=True, env=self.env_git).stdout.strip()
+
+    def commit(self, msg):
+        self.g("add", "-A"); self.g("commit", "-q", "-m", msg)
+
+    def gate(self, runs=(), arts=None, zips=None, env=None):
+        e = dict(os.environ, PATH=self.bin + ":" + os.environ["PATH"], STUB_SHA=self.sha, OVERLAY_URL="file://" + self.ov, FORGEJO_URL="http://forgejo.invalid",
+                 GITHUB_OUTPUT=self.out, STUB_RUNS=self.json.dumps(list(runs)), STUB_ARTS=self.json.dumps(arts or {}), STUB_ZIPS=self.json.dumps(zips or {}))
+        e.update(env or {})
+        open(self.out, "w").close()
+        r = subprocess.run(["bash", "ci/payload-publish.sh", "gate"], cwd=self.work, env=e, capture_output=True, text=True)
+        o = dict(l.split("=", 1) for l in open(self.out).read().splitlines() if "=" in l)
+        return r, o
+
+    def run_(self, i, status="failure", ref="main", ago_h=30.0):
+        import datetime
+        t = (datetime.datetime.now().astimezone() - datetime.timedelta(hours=ago_h)).isoformat()
+        return dict(id=i, status=status, prettyref=ref, stopped=t, created=t)
+
+    def arts(self, *names_ids):
+        return [dict(id=i, name=n, expired=False) for n, i in names_ids]
+
+    def tools(self):
+        return self.gate()[1]["tools"]
+
+    # --- reuse -------------------------------------------------------------------------------------------------------------------------------
+    def test_a_payload_run_of_the_same_commit_is_reused_not_built_again(self):
+        src = lambda a: "horcrux-payload-src-%s-%s.tar.zst" % (self.sha[:12], a)
+        r, o = self.gate([self.run_(73132)], {"73132": self.arts(("payload-x86_64", 11), ("payload-aarch64", 12), ("payload-check-openrc", 13))},
+                         {"11": [src("x86_64")], "12": [src("aarch64")]})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((o["go"], o["payload_run"], o["pv"]), ("yes", "73132", self.PV))
+        self.assertIn("reusing the payload built by run 73132", o["reason"])
+
+    def test_a_payload_of_another_commit_or_an_incomplete_run_is_not_reused(self):
+        src = lambda a, c=None: "horcrux-payload-src-%s-%s.tar.zst" % ((c or self.sha)[:12], a)
+        other = "0" * 40
+        r, o = self.gate([self.run_(1)], {"1": self.arts(("payload-x86_64", 11), ("payload-aarch64", 12))}, {"11": [src("x86_64", other)], "12": [src("aarch64", other)]})
+        self.assertEqual((o["go"], o["payload_run"]), ("yes", ""))
+        r, o = self.gate([self.run_(1)], {"1": self.arts(("payload-x86_64", 11))}, {"11": [src("x86_64")]})   # no aarch64 payload
+        self.assertEqual(o["payload_run"], "")
+        r, o = self.gate([self.run_(1)], {"1": [dict(id=11, name="payload-x86_64", expired=True), dict(id=12, name="payload-aarch64", expired=True)]},
+                         {"11": [src("x86_64")], "12": [src("aarch64")]})
+        self.assertEqual(o["payload_run"], "")
+
+    def test_only_a_run_of_main_is_reused_unless_the_run_is_a_dry_run(self):
+        src = lambda a: "horcrux-payload-src-%s-%s.tar.zst" % (self.sha[:12], a)
+        a, z = {"1": self.arts(("payload-x86_64", 11), ("payload-aarch64", 12))}, {"11": [src("x86_64")], "12": [src("aarch64")]}
+        self.assertEqual(self.gate([self.run_(1, ref="hotfix/x")], a, z)[1]["payload_run"], "")
+        self.assertEqual(self.gate([self.run_(1, ref="hotfix/x")], a, z, {"PAYLOAD_DRY": "yes", "PAYLOAD_SHA_OVERRIDE": self.sha})[1]["payload_run"], "1")
+
+    def test_a_run_named_by_hand_wins(self):
+        r, o = self.gate([], env={"PAYLOAD_RUN_INPUT": "73132"})
+        self.assertEqual((o["go"], o["payload_run"]), ("yes", "73132"))
+
+    # --- a red check is remembered -----------------------------------------------------------------------------------------------------------------
+    def test_a_version_whose_check_was_red_with_the_same_scripts_is_not_started_again(self):
+        tools = self.tools()
+        red = {"73132": self.arts(("payload-verdict-failure-%s-%s-systemd" % (self.PV, tools), 20))}
+        r, o = self.gate([self.run_(73132, ago_h=30)], red)   # 30 h ago: the 6 h wait is over, the memory is not
+        self.assertEqual(o["go"], "no", r.stdout)
+        self.assertIn("was red with the same test scripts", o["reason"])
+        self.assertIn("run 73132", o["reason"])
+        self.assertIn("systemd", o["reason"])
+
+    def test_other_scripts_another_version_force_or_a_named_run_start_it_again(self):
+        tools = self.tools()
+        mk = lambda pv, tl: {"73132": self.arts(("payload-verdict-failure-%s-%s-systemd" % (pv, tl), 20))}
+        self.assertEqual(self.gate([self.run_(73132, ago_h=30)], mk(self.PV, "0" * 12))[1]["go"], "yes")             # the check scripts changed
+        self.assertEqual(self.gate([self.run_(73132, ago_h=30)], mk("0.2.0_pre202612312000", tools))[1]["go"], "yes")  # another version
+        self.assertEqual(self.gate([self.run_(73132, ago_h=30)], mk(self.PV, tools), env={"PAYLOAD_FORCE": "yes"})[1]["go"], "yes")
+        self.assertEqual(self.gate([self.run_(73132, ago_h=30)], mk(self.PV, tools), env={"PAYLOAD_RUN_INPUT": "73132"})[1]["go"], "yes")
+        self.assertEqual(self.gate([self.run_(73132, ago_h=30)], mk(self.PV, tools), env={"PAYLOAD_DRY": "yes"})[1]["go"], "yes")
+
+    def test_the_scripts_hash_follows_the_check_paths_only(self):
+        a = self.tools()
+        open(os.path.join(self.work, "tools/vmtest/x.py"), "w").write("changed\n"); self.commit("check script")
+        b = self.tools()
+        open(os.path.join(self.work, "Cargo.toml"), "a").write("# product\n"); self.commit("product")
+        self.assertNotEqual(a, b)
+        self.assertEqual(b, self.tools())
+
+    # --- the window of the retry wait (73371) ------------------------------------------------------------------------------------------------------
+    def test_a_red_run_is_not_forgotten_after_ten_later_ticks(self):
+        ticks = [self.run_(73140 + i, status="cancelled", ago_h=1.5) for i in range(12)]
+        r, o = self.gate([self.run_(73132, ago_h=1.0)] + ticks)   # 73132 is the 13th run back: the old window (limit=10) did not reach it
+        self.assertEqual(o["go"], "no", r.stdout)
+        self.assertIn("73132 failed", o["reason"])
+
+    def test_no_wait_after_the_scripts_of_the_check_changed(self):
+        tools = self.tools()
+        old = {"73132": self.arts(("payload-verdict-failure-0.2.0_pre202612312000-%s-systemd" % ("0" * 12), 20))}
+        self.assertEqual(self.gate([self.run_(73132, ago_h=1.0)], old)[1]["go"], "yes")
+        same = {"73132": self.arts(("payload-verdict-failure-0.2.0_pre202612312000-%s-systemd" % tools, 20))}
+        self.assertEqual(self.gate([self.run_(73132, ago_h=1.0)], same)[1]["go"], "no")
+
+    # --- the payload's commit carries only what the build needs ------------------------------------------------------------------------------------
+    def test_the_payload_commit_needs_no_check_scripts(self):
+        r, o = self.gate()
+        self.assertEqual(o["go"], "yes", r.stdout + r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "tools/vmtest/scenarios/payload_update.py")))
+        os.remove(os.path.join(self.work, "ci/apt-install.sh")); self.commit("drop a build file")
+        self.sha = self.g("rev-parse", "HEAD"); self.g("push", "-q", "origin", "main")
+        r, o = self.gate()
+        self.assertEqual(o["go"], "no")
+        self.assertIn("ci/apt-install.sh", o["reason"])
+
+
+class WorkflowWiring(unittest.TestCase):
+    """The check runs the scripts of the workflow's own ref; only the product comes from the payload's commit; nothing is built when a payload exists."""
+    w = read(".forgejo", "workflows", "payload-daily.yml")
+
+    def job(self, name):
+        i = self.w.index("\n  %s:\n" % name)
+        j = self.w.find("\n  build-", i + 5) if name == "gate" else None
+        nxt = [self.w.find("\n  %s:\n" % n, i + 5) for n in ("build-x86_64", "build-aarch64", "check", "publish")]
+        nxt = [x for x in nxt if x > i]
+        return self.w[i:min(nxt) if nxt else len(self.w)]
+
+    def test_the_check_job_checks_out_the_workflows_own_ref_not_the_payload_commit(self):
+        check = self.job("check")
+        first = check[check.index("actions/checkout@v4"):check.index("Job stall guard")]
+        self.assertNotIn("needs.gate.outputs.sha }}\n", first)
+        self.assertIn("github.event.inputs.dry == 'yes' && github.event.inputs.sha || ''", first)
+
+    def test_the_build_jobs_still_build_the_payload_commit(self):
+        for j in ("build-x86_64", "build-aarch64"):
+            b = self.job(j)
+            self.assertIn("ref: ${{ needs.gate.outputs.sha }}", b)
+            self.assertIn("needs.gate.outputs.payload_run == ''", b)
+
+    def test_the_payload_run_comes_from_the_gate_everywhere(self):
+        self.assertNotIn("github.event.inputs.payload_run ==", self.w)
+        self.assertNotIn("github.event.inputs.payload_run !=", self.w)
+        self.assertIn("payload_run: ${{ steps.g.outputs.payload_run }}", self.w)
+        self.assertIn("PAYLOAD_RUN_INPUT: ${{ github.event.inputs.payload_run }}", self.w)
+        self.assertIn("fetch x86_64 payload-in ${{ needs.gate.outputs.payload_run }}", self.w)
+        self.assertIn("fetch aarch64 /tmp/payload-work ${{ needs.gate.outputs.payload_run }}", self.w)
+
+    def test_the_check_leaves_a_verdict_the_gate_reads(self):
+        check = self.job("check")
+        self.assertIn("id: inst", check)
+        self.assertIn("name: payload-verdict-${{ steps.inst.outcome }}-${{ needs.gate.outputs.pv }}-${{ needs.gate.outputs.tools }}-${{ matrix.init }}", check)
+        self.assertIn("payload-verdict-failure-", read("ci", "payload-publish.sh"))
+        self.assertIn("payload_update.py", read("ci", "payload-check-paths.txt") + check)
+        self.assertIn("tools/vmtest", read("ci", "payload-check-paths.txt"))
+        self.assertIn("ci/payload-publish.sh", read("ci", "payload-check-paths.txt"))
+
+    def test_the_workflow_is_valid_yaml(self):
+        try:
+            import yaml
+        except ImportError:
+            self.skipTest("no yaml")
+        d = yaml.safe_load(self.w)
+        self.assertEqual(list(d["jobs"]), ["gate", "build-x86_64", "build-aarch64", "check", "publish"])
+
+
 if __name__ == "__main__":
     unittest.main()

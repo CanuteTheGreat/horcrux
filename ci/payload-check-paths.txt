@@ -1,0 +1,8 @@
+# What the update check runs: its scripts, not the product. The gate hashes these paths of the checkout it runs in (the workflow's own ref = the newest main,
+# or the commit of a dry run); a version whose check was red with the same hash is not checked again (ci/payload-publish.sh gate).
+# The check job checks out the same ref, so the hash names exactly the scripts it will run.
+tools/vmtest
+ci/payload-publish.sh
+ci/payload-check-paths.txt
+gentoo/app-emulation/horcrux-bin
+.forgejo/workflows/payload-daily.yml

@@ -10,6 +10,10 @@ name: Payload daily (updates for installed systems)
 #      horcrux-api, horcrux-relay, horcrux-helperd, the web UI, the same portable CPU baseline), staged on the GitHub release `daily`
 #   3. check (the gate before publishing): the new package installed over the newest published one on a real installation in a VM, OpenRC and systemd:
 #      the service comes up, the CLI answers, the data stays (tools/vmtest/scenarios/payload_update.py). Red = nothing is published.
+#      The check, the fetch and the publish run the scripts of the workflow's own ref (the newest main); only the product (the tarballs) comes from the
+#      payload's commit. So a fault of the check is fixed on main and the same payload is checked again without a build (2026-12-31, run 73132).
+#      Nothing is built twice: the gate names an earlier run that holds this commit's payload (output payload_run), and a version whose check was red with
+#      the same test scripts (ci/payload-check-paths.txt) is not started again (artifact payload-verdict-*).
 #   4. publish: sign (the release key), attach horcrux-manager-<X.Y.Z>_pre<commit time>-<arch>.tar.zst(.asc) + horcrux-payload-<pv>.meta, and
 #      dispatch bump-horcrux-bin, which cuts the ebuild and (overlay-sync) puts it into horcrux-overlay. Images publish no manager tarball any more.
 # Runs every 15 minutes as a cheap gate (a run that finds nothing to do is one small job), on demand (workflow_dispatch), and never on push.
@@ -34,7 +38,7 @@ on:
         required: false
         default: ''
       payload_run:
-        description: 'number of an earlier payload-daily run (any branch): its built payloads are checked/published instead of building again (a fault of the check never costs a build). Needs sha= (dry) or the same newest green main commit.'
+        description: 'id of an earlier payload-daily run (publish: a run of main): its built payloads are checked/published instead of building again (a fault of the check never costs a build: the check runs the scripts of the ref of this workflow). Needs sha= = the commit that run built: with dry=yes any commit, without it a commit of main with a green ci.yml run that is newer than what is published (it may be older than the newest green main). Empty = the gate looks for such a run itself.'
         required: false
         default: ''
 
@@ -59,7 +63,8 @@ jobs:
       pv: ${{ steps.g.outputs.pv }}
       old_pv: ${{ steps.g.outputs.old_pv }}
       dry: ${{ github.event.inputs.dry }}
-      payload_run: ${{ github.event.inputs.payload_run }}
+      payload_run: ${{ steps.g.outputs.payload_run }}
+      tools: ${{ steps.g.outputs.tools }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -70,12 +75,13 @@ jobs:
           PAYLOAD_FORCE: ${{ github.event.inputs.force }}
           PAYLOAD_DRY: ${{ github.event.inputs.dry }}
           PAYLOAD_SHA_OVERRIDE: ${{ github.event.inputs.sha }}
+          PAYLOAD_RUN_INPUT: ${{ github.event.inputs.payload_run }}
         run: bash ci/payload-publish.sh gate
 
   build-x86_64:
     name: Payload x86_64
     needs: [gate]
-    if: ${{ needs.gate.outputs.go == 'yes' && github.event.inputs.payload_run == '' }}
+    if: ${{ needs.gate.outputs.go == 'yes' && needs.gate.outputs.payload_run == '' }}
     # the payload is built natively (payload-publish.sh refuses a foreign arch). Not nightly-x86_64 (ONE slot on rw-man-03 behind the mutation and nightly jobs, 2026-12-31):
     # this is the image stage (Dockerfile.app) the image builds run, so it takes their label, which has several slots
     runs-on: [linux-cross-x86_64, image-build-x86_64]
@@ -109,7 +115,7 @@ jobs:
   build-aarch64:
     name: Payload aarch64
     needs: [gate]
-    if: ${{ needs.gate.outputs.go == 'yes' && github.event.inputs.payload_run == '' }}
+    if: ${{ needs.gate.outputs.go == 'yes' && needs.gate.outputs.payload_run == '' }}
     runs-on: nightly-arm64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 600
@@ -154,9 +160,9 @@ jobs:
       VMTEST_CACHE: /tmp/vmtest-cache
       OUT: /tmp/payload-check-out
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4   # the SCRIPTS of the check: the workflow's own ref (newest main; a dry run of a branch commit: that commit), never the payload's commit
         with:
-          ref: ${{ needs.gate.outputs.sha }}
+          ref: ${{ github.event.inputs.sha != '' && github.event.inputs.dry == 'yes' && github.event.inputs.sha || '' }}
           fetch-depth: 1
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
@@ -169,15 +175,15 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl zstd >/dev/null
           ls -l /dev/kvm
       - uses: actions/download-artifact@v3
-        if: ${{ github.event.inputs.payload_run == '' }}
+        if: ${{ needs.gate.outputs.payload_run == '' }}
         with:
           name: payload-x86_64
           path: payload-in
-      - name: Payload of run ${{ github.event.inputs.payload_run }} (x86_64)
-        if: ${{ github.event.inputs.payload_run != '' }}
+      - name: Payload of run ${{ needs.gate.outputs.payload_run }} (x86_64)
+        if: ${{ needs.gate.outputs.payload_run != '' }}
         env:
           PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
-        run: bash ci/payload-publish.sh fetch x86_64 payload-in ${{ github.event.inputs.payload_run }}
+        run: bash ci/payload-publish.sh fetch x86_64 payload-in ${{ needs.gate.outputs.payload_run }}
       - name: Fetch the newest published image and cut the candidate ebuild
         env:
           SHA: ${{ needs.gate.outputs.sha }}
@@ -206,6 +212,7 @@ jobs:
           cp "$oe" "$d"/   # the newest published build's own ebuild: the VM installs it from the same local repository
           ls "$d"
       - name: Install the candidate over the newest published package
+        id: inst
         env:
           PV: ${{ needs.gate.outputs.pv }}
           OLD_PV: ${{ needs.gate.outputs.old_pv }}
@@ -213,6 +220,18 @@ jobs:
         run: |
           cd tools/vmtest && python3 -u -m vmtest run scenarios/payload_update.py --arg iso=/tmp/pc/image.iso --arg tarball=/tmp/pc/horcrux-manager-x86_64.tar.zst \
             --arg old_tarball=/tmp/pc/old-manager.tar.zst --arg ebuild_dir=/tmp/pc/repo --arg pv="$PV" --arg old_pv="$OLD_PV" --arg commit="$SHA" --arg init=${{ matrix.init }} --out $OUT/${{ matrix.init }}
+      - name: Verdict of the check (the gate reads it, a version that was red with these very scripts is not checked again)
+        id: verdict
+        if: ${{ always() && (steps.inst.outcome == 'success' || steps.inst.outcome == 'failure') }}   # a fault before the test (download, ebuild cut) is no verdict
+        run: |
+          mkdir -p /tmp/verdict
+          echo "${{ steps.inst.outcome }} pv=${{ needs.gate.outputs.pv }} commit=${{ needs.gate.outputs.sha }} tools=${{ needs.gate.outputs.tools }} init=${{ matrix.init }}" > /tmp/verdict/verdict.txt
+      - uses: actions/upload-artifact@v3
+        if: ${{ always() && (steps.inst.outcome == 'success' || steps.inst.outcome == 'failure') }}
+        with:
+          name: payload-verdict-${{ steps.inst.outcome }}-${{ needs.gate.outputs.pv }}-${{ needs.gate.outputs.tools }}-${{ matrix.init }}
+          retention-days: 3
+          path: /tmp/verdict/verdict.txt
       - name: Evidence (always)
         if: always()
         run: |
@@ -242,27 +261,27 @@ jobs:
         with:
           fetch-depth: 0   # history for "the packaged commit is an ancestor of main"
       - uses: actions/download-artifact@v3
-        if: ${{ github.event.inputs.payload_run == '' }}
+        if: ${{ needs.gate.outputs.payload_run == '' }}
         with:
           name: payload-x86_64
           path: /tmp/payload-work
-      - name: Payload of run ${{ github.event.inputs.payload_run }} (x86_64)
-        if: ${{ github.event.inputs.payload_run != '' }}
+      - name: Payload of run ${{ needs.gate.outputs.payload_run }} (x86_64)
+        if: ${{ needs.gate.outputs.payload_run != '' }}
         env:
           PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
           PAYLOAD_REQUIRE_MAIN: "yes"
-        run: bash ci/payload-publish.sh fetch x86_64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
+        run: bash ci/payload-publish.sh fetch x86_64 /tmp/payload-work ${{ needs.gate.outputs.payload_run }}
       - uses: actions/download-artifact@v3
-        if: ${{ github.event.inputs.payload_run == '' }}
+        if: ${{ needs.gate.outputs.payload_run == '' }}
         with:
           name: payload-aarch64
           path: /tmp/payload-work
-      - name: Payload of run ${{ github.event.inputs.payload_run }} (aarch64)
-        if: ${{ github.event.inputs.payload_run != '' }}
+      - name: Payload of run ${{ needs.gate.outputs.payload_run }} (aarch64)
+        if: ${{ needs.gate.outputs.payload_run != '' }}
         env:
           PAYLOAD_SHA: ${{ needs.gate.outputs.sha }}
           PAYLOAD_REQUIRE_MAIN: "yes"
-        run: bash ci/payload-publish.sh fetch aarch64 /tmp/payload-work ${{ github.event.inputs.payload_run }}
+        run: bash ci/payload-publish.sh fetch aarch64 /tmp/payload-work ${{ needs.gate.outputs.payload_run }}
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
         env:

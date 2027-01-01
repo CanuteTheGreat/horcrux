@@ -15,6 +15,14 @@
 #                                             payload assets of versions older than the newest KEEP
 #   payload-publish.sh newest                 print the newest published version (pv, stamp) from the release assets and the overlay
 #
+# Earlier work is reused, a red check is remembered (2026-12-31, runs 73132 / 73371: the same commit and version were built twice, 1-3 h of x86 each):
+#   * gate looks at the last 30 finished payload-daily runs (NOT the last 10: the 15-minute ticks that find nothing to do pushed a red run out of that
+#     window, and the next tick built the same commit again). A run that holds a complete payload of this very commit (both architectures, the commit is read
+#     from the file names inside the artifacts) is named in the output `payload_run`; the workflow then checks/publishes that payload instead of building.
+#   * a version whose update check was red with the same test scripts (hash of ci/payload-check-paths.txt, the artifact `payload-verdict-failure-<pv>-<hash>-<init>`)
+#     is not started again (go=no, the reason says so). Other scripts, force=yes or an explicit payload_run start it.
+#   * the check, the fetch and the publish run the scripts of the workflow's own ref (newest main), only the product comes from the payload's commit.
+#
 # Rules this script enforces:
 #   * the commit is a main commit whose ci.yml run on main is green (Forgejo API, anonymous read);
 #   * the version says the date and time of that commit: <Cargo X.Y.Z>_pre<commit time UTC YYYYMMDDHHMM>;
@@ -95,6 +103,54 @@ newest_overlay_pv() { local r; r=$(newest_overlay) || return 1; echo "${r#* }"; 
 tmpd=$(mktemp -d); trap 'rm -rf "$tmpd"' EXIT
 out_kv() { echo "$1=$2"; [ -z "${GITHUB_OUTPUT:-}" ] || echo "$1=$2" >> "$GITHUB_OUTPUT"; }
 
+# hash of the scripts the update check runs (ci/payload-check-paths.txt, in this checkout): "the same test scripts" = the same hash
+tools_hash() {
+  local p h=""
+  while read -r p; do h+="$p $(git rev-parse "HEAD:$p" 2>/dev/null || echo missing)"$'\n'; done < <(grep -vE '^[[:space:]]*(#|$)' ci/payload-check-paths.txt)
+  printf '%s' "$h" | sha256sum | cut -c1-12
+}
+# scan_payload_runs <sha> <pv> <tools> <dry>: looks at the last 30 finished payload-daily runs and sets
+#   reuse   id of the newest run (a run of main unless dry) that holds both payload tarballs of <sha> (commit read from the names inside the zips)
+#   red / redinit   a run whose update check of <pv> was red with the same <tools> hash (artifact payload-verdict-failure-<pv>-<tools>-<init>)
+#   lf_tools   the scripts hash of the newest FAILED run's verdict (any version): when it differs from <tools> the scripts changed since, so the 6 h wait is pointless
+scan_payload_runs() {
+  local sha=$1 pv=$2 tools=$3 dry=$4 n=0 probes=0 id st ref arts line aid nm xid aaid
+  reuse=""; red=""; redinit=""; lf_tools=""; local seen_fail=""
+  local runs; runs=$(curl -fsS --retry 2 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=payload-daily.yml&limit=50" 2>/dev/null) || return 0
+  local list; list=$(printf '%s' "$runs" | python3 -I -c 'import json,sys
+rs=[r for r in json.load(sys.stdin)["workflow_runs"] if r.get("status") in ("success","failure")]
+rs.sort(key=lambda r:r["id"], reverse=True)
+for r in rs: print(r["id"], r["status"], r.get("prettyref") or "-")' 2>/dev/null) || return 0
+  while read -r id st ref; do
+    [ -n "$id" ] || continue
+    n=$((n+1)); [ "$n" -le 30 ] || break
+    arts=$(curl -fsS --retry 2 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs/$id/artifacts" 2>/dev/null) || continue
+    xid=""; aaid=""
+    while read -r aid nm; do
+      case $nm in
+        payload-x86_64) xid=$aid;;
+        payload-aarch64) aaid=$aid;;
+        payload-verdict-failure-*)
+          [ -z "$seen_fail" ] && [ "$st" = failure ] && { seen_fail=$id; lf_tools=$(sed -E 's/^payload-verdict-failure-[^-]+-([0-9a-f]+)-.*/\1/' <<<"$nm"); }
+          case $nm in "payload-verdict-failure-$pv-$tools-"*) [ -n "$red" ] || { red=$id; redinit=${nm##*-}; };; esac;;
+      esac
+    done < <(printf '%s' "$arts" | python3 -I -c 'import json,sys
+for a in json.load(sys.stdin):
+    if not a.get("expired"): print(a["id"], a["name"])' 2>/dev/null)
+    if [ -z "$reuse" ] && [ -n "$xid" ] && [ -n "$aaid" ] && { [ "$dry" = yes ] || [ "$ref" = main ]; } && [ "$probes" -lt 3 ]; then
+      probes=$((probes+1))
+      if payload_zip_has "$xid" "${sha:0:12}" x86_64 && payload_zip_has "$aaid" "${sha:0:12}" aarch64; then reuse=$id; fi
+    fi
+  done <<<"$list"
+}
+# payload_zip_has <artifact id> <sha12> <arch>: the artifact holds horcrux-payload-src-<sha12>-<arch>.tar.zst (the zips are a few MB: the gate can look inside)
+payload_zip_has() {
+  curl -fsS --retry 2 --max-time 300 -o "$tmpd/probe.zip" "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/artifacts/$1/zip" 2>/dev/null || return 1
+  python3 -I -c 'import sys,zipfile
+sys.exit(0 if any(n.rsplit("/",1)[-1]==sys.argv[2] for n in zipfile.ZipFile(sys.argv[1]).namelist()) else 1)' "$tmpd/probe.zip" "horcrux-payload-src-$2-$3.tar.zst" 2>/dev/null
+  local rc=$?; rm -f "$tmpd/probe.zip"; return $rc
+}
+
 case "${1:-}" in
 newest)
   pv=$(anon_assets | newest_asset_pv)
@@ -132,8 +188,10 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
   fi
   # the chosen commit must carry everything this run needs (the jobs check it out and run its scripts): a green main commit from before the payload
   # landed has none of it, so the run is "not due yet" and waits for a green main that has it
-  for need in ci/payload-publish.sh ci/payload-paths.txt ci/relkit.py build/live-iso/project/Dockerfile.app tools/vmtest/scenarios/payload_update.py .forgejo/workflows/payload-daily.yml; do
-    git cat-file -e "$sha:$need" 2>/dev/null || { out_kv go no; out_kv reason "not due yet: the newest green main commit ${sha:0:10} has no $need; waiting for a green main that has it"; exit 0; }
+  # (only what the BUILD needs from the payload's commit: the check, fetch and publish run the scripts of the workflow's own ref, so the commit need not carry
+  #  tools/vmtest or the workflow; 2026-12-31 the check of 73132 could not be repeated with a fixed test because the jobs ran the test of the payload's commit)
+  for need in ci/payload-publish.sh build/live-iso/project/Dockerfile.app ci/job-stall-guard.sh ci/apt-install.sh; do
+    git cat-file -e "$sha:$need" 2>/dev/null || { out_kv go no; out_kv reason "not due yet: the newest green main commit ${sha:0:10} has no $need (the build needs it); waiting for a green main that has it"; exit 0; }
   done
   epoch=$(git log -1 --format=%ct "$sha"); stamp=$(date -u -d "@$epoch" +%Y%m%d%H%M)
   # the version rules live in ci/relkit.py only (no script cuts a version out of Cargo.toml itself)
@@ -168,10 +226,19 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
       else go=no; why="relevant changes, but the last payload is only $age h old (daily after ${MAX_AGE_H} h; a Security-Fix: yes commit goes at once)"; fi
     fi
   fi
+  # Earlier work: a complete payload of this commit (reused, not built again) and a red check of this version with the same test scripts (not repeated)
+  tools=$(tools_hash); out_kv tools "$tools"
+  reuse=""; red=""; redinit=""; lf_tools=""
+  if [ "$go" = yes ] || [ "$force" = yes ] || [ "${PAYLOAD_DRY:-no}" = yes ]; then scan_payload_runs "$sha" "$pv" "$tools" "${PAYLOAD_DRY:-no}"; fi
+  if [ "$go" = yes ] && [ "$force" != yes ] && [ "${PAYLOAD_DRY:-no}" != yes ] && [ -z "${PAYLOAD_RUN_INPUT:-}" ] && [ -n "$red" ]; then
+    go=no; why="the update check of $pv was red with the same test scripts (hash $tools, run $red, $redinit): not run again; change tools/vmtest or ci/payload-publish.sh, or dispatch with force=yes"
+  fi
   # A red payload run (build or update check) is not retried every 15 minutes: a scheduled tick waits RETRY_H hours after the last failed run on main
-  # (a Security-Fix: yes commit, a forced or a dry run goes at once). The red run itself is what the CI red tracker hands to an agent.
-  if [ "$go" = yes ] && [ "$force" != yes ] && [ "${PAYLOAD_DRY:-no}" != yes ] && [ "${sec:-0}" -le 0 ]; then
-    bo=$(curl -fsS --retry 2 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=payload-daily.yml&branch=main&limit=10" 2>/dev/null \
+  # (a Security-Fix: yes commit, a forced or a dry run goes at once; so does a run after the update check's scripts changed, 2026-12-31). The red run itself is
+  # what the CI red tracker hands to an agent. The window is the last 50 runs: with 10 the 15-minute ticks pushed a red run out after 2.5 h
+  # (73132 red 18:36, 73371 built the same commit again at 18:52).
+  if [ "$go" = yes ] && [ "$force" != yes ] && [ "${PAYLOAD_DRY:-no}" != yes ] && [ "${sec:-0}" -le 0 ] && { [ -z "$lf_tools" ] || [ "$lf_tools" = "$tools" ]; }; then
+    bo=$(curl -fsS --retry 2 --max-time 60 "$FORGEJO_URL/api/v1/repos/$FORGEJO_REPO/actions/runs?workflow_id=payload-daily.yml&branch=main&limit=50" 2>/dev/null \
       | RETRY_H="${RETRY_H:-6}" python3 -I -c 'import json,os,sys,datetime
 try:
     rs=[r for r in json.load(sys.stdin)["workflow_runs"] if r.get("prettyref")=="main" and r.get("status")=="failure" and r.get("stopped")]
@@ -185,8 +252,14 @@ if rs:
   fi
   if [ "$force" = yes ] && [ "$go" = no ]; then go=yes; why="forced"; fi
   if [ "${PAYLOAD_DRY:-no}" = yes ]; then go=yes; why="dry run: built and checked, nothing is published"; fi
+  # the payload to check/publish without building: the one named by hand (workflow_dispatch payload_run), else an earlier run that holds this commit's
+  pr=""
+  if [ "$go" = yes ]; then
+    pr=${PAYLOAD_RUN_INPUT:-}
+    if [ -z "$pr" ] && [ -n "$reuse" ]; then pr=$reuse; why="$why; reusing the payload built by run $reuse (no new build)"; fi
+  fi
   echo "last payload ${lastpv:-none} (source ${last:-none}); candidate $pv from ${sha:0:10} (ci run $cirun): go=$go ($why)"
-  out_kv go "$go"; out_kv reason "$why"
+  out_kv go "$go"; out_kv reason "$why"; out_kv payload_run "$pr"
   ;;
 
 fetch)
