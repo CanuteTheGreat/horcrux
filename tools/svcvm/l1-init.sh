@@ -400,23 +400,24 @@ stop_all
 # console is booted the same way and MUST answer: the judge is shown to see an answer.
 if want nologin; then
 say phase nologin
-nl() { # nl NAME CID KERNEL INITRD MARKER: boot it with the serial line on a pair of FIFOs, type at it, report what came back after what we typed
+nl() { # nl NAME CID KERNEL INITRD MARKER [QEMU ARGS]: boot it with the serial line on a pair of FIFOs, type at it, report what came back after what we typed
 	local n=$1 f=/run/nl-$1 mark
 	rm -f $f.in $f.out $f.log; mkfifo $f.in $f.out
 	qemu-system-x86_64 -name nl-$n -machine q35,accel=kvm -cpu host -m 256 -smp 1 -nodefaults -no-user-config -display none -no-reboot \
-		-kernel "$3" -initrd "$4" -append "console=ttyS0 panic=-1 loglevel=4 hx_lab=1 $L2K" -serial pipe:$f -device vhost-vsock-pci,guest-cid=$2 -pidfile $f.pid -daemonize
+		-kernel "$3" -initrd "$4" -append "console=ttyS0 panic=-1 loglevel=4 hx_lab=1 $L2K" -serial pipe:$f -device vhost-vsock-pci,guest-cid=$2 ${6:-} -pidfile $f.pid -daemonize
 	cat $f.out > $f.log 2>/dev/null & local rd=$!
 	if wait_for 150 grep -q "$5" $f.log; then say nologin-$n-up "yes"; else say nologin-$n-up "no: $(tail -c 300 $f.log | tr -d '\r' | tr '\n' '|')"; fi
 	sleep 4; say nologin-$n-alive "$(kill -0 $(cat $f.pid 2>/dev/null) 2>/dev/null && echo yes || echo no) exited=$(grep -c 'agent|exited' $f.log)"
 	mark=$(wc -c < $f.log)
 	# what a person at a terminal would try: Enter, a user name, a command whose ANSWER (7006652) is not in what we type, Ctrl-C, Ctrl-D, Esc
-	printf '\r\nroot\r\nid\r\necho $((1234*5678))\r\n\003\004\033\r\n' > $f.in &
+	timeout 8 sh -c "printf '\\r\\nroot\\r\\nid\\r\\necho \$((1234*5678))\\r\\n\\003\\004\\033\\r\\n' > $f.in" &   # bounded: a writer to a FIFO nobody reads would wait for ever
+	local wr=$!
 	sleep 6
 	say nologin-$n-after "$(tail -c +$((mark+1)) $f.log | tr -d '\000' | tr '\r\n' '  ' | cut -c1-600)"
-	kill $(cat $f.pid 2>/dev/null) 2>/dev/null; kill $rd 2>/dev/null; wait 2>/dev/null; rm -f $f.in $f.out
+	kill $(cat $f.pid 2>/dev/null) 2>/dev/null; kill $rd $wr 2>/dev/null; rm -f $f.in $f.out
 }
 nl usb 1301 $PK/usbvm/vmlinuz $PK/usbvm/initrd.img 'OCCU|boot'
-nl audio 1302 $PK/audiovm/vmlinuz $PK/audiovm/initrd.img 'OCCA|snd'
+nl audio 1302 $PK/audiovm/vmlinuz $PK/audiovm/initrd.img 'OCCA|snd' "-audiodev none,id=nl0 -device intel-hda -device hda-output,audiodev=nl0"   # the audio VM's agent ends without a sound chip
 nl control 1303 $PK/usbvm/vmlinuz /opt/l2/initrd-shell-control.gz 'OCCU|boot|control'
 fi
 say done all
