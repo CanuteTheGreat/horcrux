@@ -59,7 +59,7 @@ jobs:
     name: Real TPM (swtpm) end to end
     runs-on: linux-any
     container: catthehacker/ubuntu:act-26.04
-    timeout-minutes: 170
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - name: Job stall guard

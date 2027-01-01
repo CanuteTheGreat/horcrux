@@ -19,9 +19,19 @@ swtpm_setup --tpm2 --tpmstate /tmp/tpm --createek >/dev/null 2>&1
 efi() { printf "\x07\x00\x00\x00$(printf '\\x%02x' "$2")" > "/tmp/efi/$1-8be4df61-93ca-11d2-aa0d-00a0c9c1b2a3"; }
 efi SecureBoot 1; efi SetupMode 0
 PID=""
+# stop the running swtpm: TERM, then KILL after 5 s. swtpm (started with --flags startup-clear) has been seen
+# ignoring SIGTERM and spinning at 95% CPU after the reseal test, which made a bare `wait` hang the job for 1h50m (run 72783).
+stop_tpm() {
+  [ -n "${PID:-}" ] || return 0
+  kill "$PID" 2>/dev/null
+  for _ in 1 2 3 4 5; do kill -0 "$PID" 2>/dev/null || break; sleep 1; done
+  kill -9 "$PID" 2>/dev/null
+  wait "$PID" 2>/dev/null
+  return 0
+}
 boot() {   # boot SB-variant LOADER-variant KERNEL-variant
   # an ORDERLY shutdown (TPM2_Shutdown, which the kernel sends at power-off): an unclean one counts as a failed attempt towards the TPM's lockout (see the DA test at the end)
-  [ -n "$PID" ] && { tpm2_shutdown -c >/dev/null 2>&1; kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+  [ -n "$PID" ] && { tpm2_shutdown -c >/dev/null 2>&1; stop_tpm; }
   swtpm socket --tpm2 --tpmstate dir=/tmp/tpm --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags not-need-init,startup-clear >/dev/null 2>&1 &
   PID=$!; sleep 1
   local h; ext() { tpm2_pcrextend "$1:sha256=$(printf '%s' "$2" | sha256sum | cut -d' ' -f1)" >/dev/null 2>&1; }
@@ -86,7 +96,7 @@ boot A 3 3; $HM unlock >/dev/null 2>&1; chk "the OLD Secure Boot state no longer
 OLDM=$HORCRUX_MEASURED_DIR; export HORCRUX_MEASURED_DIR=/tmp/m2 HORCRUX_MEASURED_ESP=/tmp/esp HORCRUX_MEASURED_EVENTLOG=/tmp/evlog.bin
 L1='sbat,1,2021030218\n'; L2='sbat,1,2022052400\ngrub,2\n'
 bootc() {   # bootc SB-STATE LEVEL|none : a boot whose PCR 7 = config events (SB state) + the loader's SbatLevel (when a shim ran); the matching event log
-  [ -n "$PID" ] && { tpm2_shutdown -c >/dev/null 2>&1; kill "$PID" 2>/dev/null; wait "$PID" 2>/dev/null; }
+  [ -n "$PID" ] && { tpm2_shutdown -c >/dev/null 2>&1; stop_tpm; }
   swtpm socket --tpm2 --tpmstate dir=/tmp/tpm --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags not-need-init,startup-clear >/dev/null 2>&1 &
   PID=$!; sleep 1
   for dg in $(python3 /t/mklog.py /tmp/evlog.bin "$1" "$2"); do tpm2_pcrextend "7:sha256=$dg" >/dev/null 2>&1; done
@@ -160,10 +170,10 @@ else
 fi
 # a quote from ANOTHER TPM (different seeds) is refused against the pinned key
 mkdir -p /tmp/tpm2; swtpm_setup --tpm2 --tpmstate /tmp/tpm2 --createek >/dev/null 2>&1
-kill $PID; wait $PID 2>/dev/null
+stop_tpm
 swtpm socket --tpm2 --tpmstate dir=/tmp/tpm2 --server type=tcp,port=2321 --ctrl type=tcp,port=2322 --flags not-need-init,startup-clear >/dev/null 2>&1 & PID=$!; sleep 1
 $HM attest quote --nonce $N >/tmp/q-other.json 2>/dev/null
 $HM attest verify /tmp/q-other.json --nonce $N >/tmp/v2.json 2>&1; chk "verify: quote of another TPM refused (pinned key)" test $? = 2
 chk "  reason names the pinned key" grep -q "pinned at enrolment" /tmp/v2.json
-kill $PID 2>/dev/null
+stop_tpm
 echo "failures: $fails"; exit $((fails>0))
