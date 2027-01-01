@@ -118,3 +118,10 @@ api_user = "horcrux"
 # id_min   = 10000
 # config   = ["samba", "nfs_exports", "nfs_conf", "nginx", "nginx_users", "proftpd", "proftpd_users", "netatalk", "avahi", "rsyncd", "rsync_secrets", "sshd"]
 # services = [...] must also list the units the NAS starts (smbd, nmbd, nfs-server, netatalk, rsync, ...).
+
+# Container engines (Docker, Podman, Incus, LXD): the helper owns their sockets; the API asks for typed calls. Defaults shown.
+# [engine]
+# bind_roots    = ["/srv", "/mnt", "/var/lib/horcrux/container-data", "/var/lib/horcrux/volumes"]   # host directories a container may mount
+# legacy_label  = true          # a container with only the older horcrux.id label counts as Horcrux's
+# instances     = []            # Incus/LXD instances an administrator made that may be started and stopped, e.g. ["web*"]
+# docker_socket = "/var/run/docker.sock"

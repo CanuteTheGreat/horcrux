@@ -62,7 +62,7 @@ resources, or make the helper run a program of its choosing.
 | 2 | **Network** | `link_*`/`bridge_*` (bridges, ports, VLAN filtering, state, VLAN links), `route_default_set`, `nft` in tables Horcrux owns, `nft_ruleset` (a whole ruleset of a strict shape), `module_load` (a module of the policy's list) | built (links, bridges, routes, nft, `nft_ruleset`, Open vSwitch, VXLAN); 2 calls left, see "every call that is left" |
 | 3 | **Storage** | `zfs_volume_create`, `zfs_destroy`, `zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback`, `zfs_clone`, `zfs_volume_resize`, `zfs_set_compression`, `zfs_send_to_file`, `zfs_receive_from_file`, `zpool_scrub`, `zfs_query`, `disk_owner_release`; `image_*`, `cloud_init_iso`, `mount`/`umount`/`show_mount`/`gluster_query`, `lv_*`/`lvm_query`, `btrfs_*`, `rbd_*`/`ceph_query` (see "Family 3 in detail") | built |
 | 4 | **Services** | start/stop/restart of a fixed list of units, host time and hostname, package-update trigger, kernel module load from a list, firewall of the host itself | service control and reboot policy implemented |
-| 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | not started |
+| 5 | **Containers and NAS** | container runtime calls with the runtime's socket kept root-only (a docker group membership is root), Samba/NFS/targetcli exports on dataset paths | containers: `engine` (below) built; NAS in progress |
 
 Order reasoning: VM start first because it is already separated (`horcrux-isolate` gives every VM its own account; the helper
 adds only the part that needs root). Network second because every VM start needs a tap and a bridge. Storage third because
@@ -351,7 +351,7 @@ Needs root and is NOT converted (open, stated plainly):
 | `node_shell.rs` | the node shell | a login shell for the caller who asked for it, under the API account on purpose |
 | `nas_handlers.rs` 2269 | `kinit` | the API user's own ticket cache (`kdestroy` is a file removal since round 3) |
 | `convert/occlumency.rs` `Sh` | the conversion tool's steps (`emerge`, `rc-update`, ...) | the host administrator's conversion tool, run as root by hand or by the installer, never by the manager service; its steps are a fixed list under the rollback contract |
-| `monitoring/runtime_client.rs` | `incus` / `lxc` `start`, `stop`, `config set migration.stateful=true` of one named instance | the reads (`docker|podman ps`, `inspect` for the PID, `lxc-ls`, `lxc-info -p`, `incus|lxc query .../state`) are no commands since round 3 (socket, directory read, `lxc_init_pid`). What stays are state changes of Incus/LXD: no typed operation exists for them, they run under the API account's own `incus-admin` group, and `PUT /1.0/instances/NAME/state` is an asynchronous operation that would have to be waited for and cancelled (not a read) |
+| ~~`monitoring/runtime_client.rs`~~ | **gone in containers round, group engines** | every request is a typed `engine` call (docs: "Container engines"); decision for item d in that section |
 | `auth/sysgroups.rs` | `groupadd`, `useradd`, `userdel`, `chpasswd` | only when the API is itself root (direct mode); in helper mode only `gpasswd` of a `horcrux-*` group is reachable and it is the typed `sys_group_member`. Typed account creation would let a compromised API set any account's password |
 | ~~`ct_move.rs` (2), `proxmox_import/mod.rs` `nice`~~ | **gone in round 3 (branch E)** | typed `tar_extract` / `tar_create`; the helper's image operations set idle priority themselves, the wrapper is deleted |
 | ~~`guest_state/location.rs`~~ | **gone in round 3 (branch E)** | typed `crypt_volume_query` / `_create` / `_open` |
@@ -674,7 +674,7 @@ Why each site that stays is unprivileged by nature (one line each; `python3 ci/p
 - `nas_handlers.rs` kinit: fills the API account's own Kerberos ticket cache; a root cache is of no use to the API.
 - `auth/sysgroups.rs`: a spawn only when the API is itself root (direct mode); helper mode uses `sys_group_member`. Typed account creation and password setting would let a compromised API set any account's password.
 - `convert/occlumency.rs` `Sh`: the host administrator's conversion tool (`emerge`, `rc-update`, ...), run by hand or by the installer as root, never by the manager service, under the rollback contract.
-- `monitoring/runtime_client.rs`: `incus` / `lxc` `start`, `stop` and `config set migration.stateful` run as the API account through its own `incus-admin` group; no root is involved and no typed operation exists. Honest note: this is the one of the ten that could still become a real conversion (the Incus API socket with `PUT /1.0/instances/NAME/state` and a wait on the returned operation); it was not done because it is not root-needing and the group grants what the command needs.
+- ~~`monitoring/runtime_client.rs`~~: converted to typed `engine` calls (see "Container engines").
 
 ## Ceph administration, and every caller of the system-admin runner
 
@@ -754,7 +754,7 @@ In direct mode (the API is root) the same operations run in its own process, wit
 | `system_admin/services.rs` (`rc-service -l`, `rc-update show`, `systemctl list-units`/`list-unit-files`, `ps`) | init tools | round 3: `/etc/init.d` and `/etc/runlevels` are read, the systemd listings are fixed probes; changes go through `service_control` |
 | `system_admin/logs/mod.rs` (`journalctl --list-boots`, `-F`) | `journalctl` | (b) needs the account to be in `systemd-journal`/`adm`, not root |
 | `system_admin/diagnostics.rs` (`ip route show default`, `PROGRAM --version`) | `ip`, tool names | (b) |
-| `security/mod.rs` `docker images` / `podman images` | container CLIs | (b) group access to the container socket, not root |
+| ~~`security/mod.rs` `docker images` / `podman images`~~ | **now the `engine` `image_list` call** | typed call of the helper |
 | `sdn_zones.rs` (the 15 changes: carriers, `ip addr`, `bridge fdb`, `nft`) | `ip`, `bridge`, `nft` | (a) **converted** to typed operations (`bridge_create`, `vlan_create` with `protocol`, `vxlan_link`, `fdb_flood`, `link_mtu`, `bridge_port_add`, `link_set_state`, `link_delete`, `interface_address`, `nft` / `nft_ruleset`, `link_ipv6_off`, `ip_forward_on`); the status page's `ip -j ... show` and `bridge fdb show` stay (b): netlink dumps any account may read |
 | `sdn_cni.rs` `lxc-info` (through `runtime_client`) | `lxc-info` | (a) **converted** to `lxc_init_pid` |
 
@@ -886,3 +886,51 @@ Sites left in this group and why: `auto.rs` 2 (generic node runner and ssh, unpr
 Known limits: `idmapd.conf` is still written directly; webdav enable/disable still use sites-available/enabled; digest auth files are
 not supported; `$apr1$` htpasswd entries are not verified (bcrypt is written); rsync and proftpd secrets are group-readable by the API gid.
 Upgrade note: NAS accounts made earlier must join `horcrux-nas`.
+
+## Container engines: the `engine` operation (group engines of the containers and NAS task)
+
+**Decision: (b), the helper owns the engine socket and exposes typed calls. Not (a), rootless Podman under a `horcrux-ct` account.**
+
+Reasons, in the order they decided it:
+
+1. The product runs four engines (Docker, Podman, Incus, LXD) and existing installs have containers in Docker and in Podman's root storage. Rootless Podman covers one of them, moves its containers into another account's storage and leaves every existing container where the API account cannot reach it; Docker, Incus and LXD have no rootless mode that keeps the containers the users already have.
+2. Membership in `docker` or `incus-admin` is root (anyone who can create a container can mount `/`), so with the API as its own account there is no third option between "the API holds the socket" and "someone else holds it". The helper already is that someone, with a closed policy the API cannot change.
+3. What the product asks an engine for is small and fixed (create with env, ports, volumes, network, command; start, stop, remove, pause, exec, logs, stats, commit, networks, volumes, images). A typed call set that has no field for the dangerous things is a smaller attack surface than a socket.
+
+What the calls cannot say (there is no field, a request that carries one does not parse, `deny_unknown_fields`): `privileged`, a host PID/IPC/UTS/user/cgroup/network namespace, devices, capabilities, security options (seccomp, AppArmor, SELinux), `volumes_from`, an entry point, a driver or driver options of a network, a label in another namespace than `horcrux.*`, and the managed mark itself. What the helper checks on top:
+
+* **Mark.** Everything it creates carries `horcrux.managed=1` (Docker, Podman: label; Incus, LXD: config `user.horcrux.managed`). It changes, reads the log of, executes in or inspects only marked containers; networks and volumes only when marked. A container older than the helper has only `horcrux.id`: it counts while the policy key `engine.legacy_label` is on (default), networks and volumes of that time are not managed and the helper refuses to remove them (remove them by hand once). Incus and LXD instances an administrator made are not marked: `start`, `stop`, `restart`, freeze and `migration.stateful` work on names listed in `engine.instances` (patterns); exec, copy, log and removal never.
+* **Bind mounts.** A host directory must resolve (every symlink followed) below `engine.bind_roots` (default `/srv`, `/mnt`, `/var/lib/horcrux/container-data`, `/var/lib/horcrux/volumes`), must not be a socket and is never `/`. Named volumes need no entry. A path containing `:` is refused.
+* **Namespaces are pinned private at create** (`IpcMode`, `CgroupnsMode`, `UTSMode`, `PidMode`, bridge network), not left to the engine's own defaults: real Podman images ship a `containers.conf` with host namespaces, found in the lab.
+* **Audit before start and exec.** The helper reads the stored configuration of the container and refuses it when it is privileged, shares a host namespace, has devices, added capabilities, an unconfined seccomp/AppArmor/label option, `volumes_from`, sysctls, a cgroup parent, an unknown runtime, a mount type other than volume, tmpfs or an allowed bind. So a container somebody made by hand and labelled, or a directory swapped for a link after create, is found at the start. The request then uses the container's full id found by the check, not its name.
+* **Exec** has no terminal, no input, no user, no environment and no workdir: the container's own user, a bounded time (default 30 s, at most 600) and at most 24 KiB of each output stream. Incus and LXD instances are audited (privileged, `raw.*`, devices other than disk below the roots, nic, proxy) before exec.
+* Answers are typed and bounded (lists are cut to fit one frame, `truncated` says so).
+
+With a root API (`HORCRUX_HELPER` off) the same calls run in the API process against the engine socket with no policy check, like every other operation; the command line client is not used in either mode. The client is `horcrux_container::engine::Engine` (`DOCKER`, `PODMAN`, `INCUS`, `LXD`), stable: calls are added, not changed.
+
+Policy (`[engine]` table of `policy.toml`): `bind_roots`, `legacy_label`, `instances`, `docker_socket`, `podman_socket`, `incus_socket`, `lxd_socket`.
+
+### Item d: `runtime_client.rs` (incus/lxc start, stop, `migration.stateful`)
+
+Decided: **moved into the helper.** The earlier reason to leave it ("the `incus-admin` group grants what the command needs, no root is involved") is wrong under the model above: `incus-admin` is a root-equivalent group, so an API account that is a member is not without root. The calls are now `engine` calls (`stop` with `force` or `stateful`, `start`, `instance_stateful`), refused for instances that neither carry the mark nor match `engine.instances`. The asynchronous operation of Incus is waited for inside the call (the helper follows `/1.0/operations/ID/wait`, at most the call's own time limit). Docker/Podman `ps` and `inspect` PID of the same facade are `list` and `inspect` calls.
+
+### What changed in this round (sites)
+
+| Was | Now |
+|---|---|
+| `podman.rs` (12), `docker.rs` (11), `incus.rs` (9), `lxd.rs` (9) | `Engine` calls; `docker create` pulled a missing image, so `create_pulling` pulls once on "no such image" |
+| `cnetwork.rs` (12, bollard and CLI) | `network_*` calls; only bridge networks are created (a `--driver` other than `bridge` is refused with a message) |
+| `veth.rs` (2) | `nic_names` (Docker, Podman: reads the container's own `/sys/class/net/*/iflink`, renames only a runtime-made `veth*` port) and `instance_host_name` (Incus, LXD: `host_name` of `eth0`) |
+| `probe.rs` | Docker, Podman, Incus and LXD are probed by their `version` call (no socket and no client in `PATH`: "not installed"); the one spawn left is `lxc-start --version` of plain LXC, a fixed program list of one |
+| `ws_handlers.rs` logs and events | polled typed calls (log `since` + RFC 3339 timestamps, events window), no stream on an engine socket |
+| `runtime_client.rs` (item d) | typed calls |
+
+### What is left, and why
+
+* `ws_handlers.rs` `run_on_pty` (1): the terminal of an LXC container (`lxc-attach` on a PTY). **Interactive terminals in Docker and Podman containers are not available while the API runs without root** (they need a long-lived two-way stream on the engine socket, and a helper call is one request and one answer); the page says so, and the one-shot `exec` works. A PTY handed over by the helper (file descriptor passing on the helper socket) is the way to get them back; not done.
+* `lxc.rs` (21 `Command::new` of the LXC tools and of the rootfs: `lxc-start/stop/attach/info/freeze/destroy/ls`, `e2fsck`, `resize2fs`, `losetup`, `mount`, `mkfs.ext4`, `zfs`, `tc`, `tar`, `cp`, `sh`): **LXC has no API**; its `lxc-*` tools run as root for a privileged container. Not converted in this round: a typed `lxc_ctl` operation (verbs start, stop, freeze, unfreeze, destroy, attach-exec with the name checked against `lxc_paths`) and the rootfs image operations are the work left; until then an API that runs without root cannot drive LXC containers beyond what `lxc_init_pid` reads. Documented, not hidden.
+* `savestate.rs`, `transfer.rs`, `volume.rs`, `image.rs`, `stack.rs`: group `state`, built on the `engine` client (`commit`, `images`, `pull`, `volume_*`, `network_*` exist).
+* `crates/horcrux-k8s` `helm/cli.rs` and `cluster/provisioner.rs` (2): the Helm client talks to a cluster's API with the API account's own kubeconfig, and `ssh` to a node uses the account's own keys; neither needs root or an engine.
+* `convert/gather.rs`: the conversion tool, run by the host administrator as root, reads the engine sockets as that account (not the API). `metrics/container.rs` is now `engine` `list` and `stats` (Podman, then Docker).
+* Not proven: Podman `stats` and `pause` (no cgroup in the nested lab container), Incus and LXD against the real daemon (no Incus or LXD in the lab; fake socket only), the switch-on-by-default flow.
+

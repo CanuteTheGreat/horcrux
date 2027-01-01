@@ -695,26 +695,42 @@ pub async fn list_targets(state: &AppState) -> Vec<ScanTarget> {
     for (kind, engine) in [
         (
             ScanTargetKind::Podman,
-            horcrux_common::runtime_socket::Engine::Podman,
+            horcrux_helper::proto::EngineKind::Podman,
         ),
         (
             ScanTargetKind::Docker,
-            horcrux_common::runtime_socket::Engine::Docker,
+            horcrux_helper::proto::EngineKind::Docker,
         ),
     ] {
-        // the runtime's own socket (what `docker images` asks), as the API account: no child process
+        // the image list of the engine (what `docker images` prints), a typed call of the helper that owns the engine's socket
         let rows = tokio::task::spawn_blocking(move || {
-            let sock = horcrux_common::runtime_socket::socket_of(engine)?;
-            horcrux_common::runtime_socket::images(&sock).ok()
+            horcrux_helper::client::backend()
+                .call(horcrux_helper::proto::Op::Engine {
+                    engine,
+                    call: horcrux_helper::proto::EngineCall::ImageList {},
+                })
+                .ok()
         })
         .await
         .ok()
         .flatten();
-        if let Some(rows) = rows {
-            let t: String = rows
-                .iter()
-                .map(|(tag, id)| format!("{tag} {id}\n"))
-                .collect();
+        if let Some(v) = rows {
+            let mut t = String::new();
+            for i in v["images"].as_array().into_iter().flatten() {
+                let id = i["id"].as_str().unwrap_or("");
+                let tags: Vec<&str> = i["tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|x| x.as_str())
+                    .collect();
+                if tags.is_empty() {
+                    t.push_str(&format!("<none>:<none> {id}\n"));
+                }
+                for tag in tags {
+                    t.push_str(&format!("{tag} {id}\n"));
+                }
+            }
             out.extend(vulnscan::parse_image_list(kind, &t));
         }
     }

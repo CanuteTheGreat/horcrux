@@ -5,15 +5,12 @@
 //! Horcrux's own SDN/CNI networking (`src/sdn/cni`, wired into
 //! `/api/cni/*` in `main.rs`), which manages VM/container network
 //! namespaces at the host level. Do not merge these two concerns.
-use bollard::network::{
-    ConnectNetworkOptions, CreateNetworkOptions, DisconnectNetworkOptions, ListNetworksOptions,
-};
-use bollard::Docker;
-use horcrux_common::Result;
+//!
+//! Every call is a typed call of the engine client (`super::engine`); the helper only changes networks that carry the
+//! `horcrux.managed=1` label, creates only default-driver bridge networks and refuses the host network.
+use super::engine::{Engine, NetworkSpec};
+use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::process::Command;
-use tracing::warn;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkInfo {
@@ -23,350 +20,101 @@ pub struct NetworkInfo {
     pub scope: String,
 }
 
-pub struct DockerNetworkManager {
-    docker: Option<Arc<Docker>>,
+async fn list(e: Engine) -> Result<Vec<NetworkInfo>> {
+    Ok(e.networks()
+        .await?
+        .into_iter()
+        .map(|n| NetworkInfo {
+            id: n.id,
+            name: n.name,
+            driver: n.driver,
+            scope: "local".to_string(),
+        })
+        .collect())
 }
 
-impl Default for DockerNetworkManager {
-    fn default() -> Self {
-        Self::new()
+async fn create(e: Engine, name: &str, driver: Option<&str>) -> Result<String> {
+    if driver.is_some_and(|d| d != "bridge") {
+        return Err(Error::Validation(format!(
+            "network driver {:?} is not available: container networks are bridge networks",
+            driver.unwrap_or_default()
+        )));
     }
+    let spec = NetworkSpec {
+        name: super::engine::EngineName::new(name).map_err(|e| Error::Validation(e.to_string()))?,
+        subnet: None,
+        gateway: None,
+        internal: false,
+        labels: vec![],
+    };
+    e.network_create(spec)
+        .await
+        .map(|c| c.id)
+        .map_err(|x| Error::System(format!("network create failed: {x}")))
 }
 
-impl DockerNetworkManager {
-    pub fn new() -> Self {
-        let docker = match Docker::connect_with_local_defaults() {
-            Ok(d) => Some(Arc::new(d)),
-            Err(e) => {
-                warn!("DockerNetworkManager: Docker API unavailable: {}", e);
-                None
+async fn inspect(e: Engine, id: &str) -> Result<serde_json::Value> {
+    let n = e.network_inspect(id).await?;
+    Ok(serde_json::json!({
+        "Id": n.id,
+        "Name": n.name,
+        "Driver": n.driver,
+        "Scope": "local",
+        "Internal": n.internal,
+        "IPAM": {"Config": n.subnets.iter().map(|s| serde_json::json!({"Subnet": s})).collect::<Vec<_>>()},
+        "Containers": n.containers,
+        "Managed": n.managed,
+    }))
+}
+
+macro_rules! manager {
+    ($(#[$m:meta])* $name:ident, $engine:expr) => {
+        $(#[$m])*
+        pub struct $name;
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self::new()
             }
-        };
-        Self { docker }
-    }
+        }
 
-    pub async fn list_networks(&self) -> Result<Vec<NetworkInfo>> {
-        if let Some(docker) = &self.docker {
-            let nets = docker
-                .list_networks(Some(ListNetworksOptions::<String>::default()))
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker network ls: {e}")))?;
-            return Ok(nets
-                .into_iter()
-                .map(|n| NetworkInfo {
-                    id: n.id.unwrap_or_default(),
-                    name: n.name.unwrap_or_default(),
-                    driver: n.driver.unwrap_or_default(),
-                    scope: n.scope.unwrap_or_default(),
-                })
-                .collect());
+        impl $name {
+            pub fn new() -> Self {
+                Self
+            }
+            pub async fn list_networks(&self) -> Result<Vec<NetworkInfo>> {
+                list($engine).await
+            }
+            pub async fn create_network(&self, name: &str, driver: Option<&str>) -> Result<String> {
+                create($engine, name, driver).await
+            }
+            pub async fn remove_network(&self, id: &str) -> Result<()> {
+                $engine.network_remove(id).await
+            }
+            pub async fn inspect_network(&self, id: &str) -> Result<serde_json::Value> {
+                inspect($engine, id).await
+            }
+            pub async fn connect_container(&self, network_id: &str, container_id: &str) -> Result<()> {
+                $engine.network_connect(network_id, container_id, &[]).await
+            }
+            pub async fn disconnect_container(
+                &self,
+                network_id: &str,
+                container_id: &str,
+                force: bool,
+            ) -> Result<()> {
+                $engine.network_disconnect(network_id, container_id, force).await
+            }
         }
-        let output = Command::new("docker")
-            .args([
-                "network",
-                "ls",
-                "--format",
-                "{{.ID}}|{{.Name}}|{{.Driver}}|{{.Scope}}",
-            ])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker network ls: {e}")))?;
-        Ok(String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|l| {
-                let p: Vec<&str> = l.splitn(4, '|').collect();
-                if p.len() == 4 {
-                    Some(NetworkInfo {
-                        id: p[0].to_string(),
-                        name: p[1].to_string(),
-                        driver: p[2].to_string(),
-                        scope: p[3].to_string(),
-                    })
-                } else {
-                    None
-                }
-            })
-            .collect())
-    }
-
-    pub async fn create_network(&self, name: &str, driver: Option<&str>) -> Result<String> {
-        if let Some(docker) = &self.docker {
-            let resp = docker
-                .create_network(CreateNetworkOptions {
-                    name,
-                    driver: driver.unwrap_or("bridge"),
-                    ..Default::default()
-                })
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!("docker network create: {e}"))
-                })?;
-            return Ok(resp.id.unwrap_or_default());
-        }
-        let mut cmd = Command::new("docker");
-        cmd.args(["network", "create"]);
-        if let Some(d) = driver {
-            cmd.args(["--driver", d]);
-        }
-        let output =
-            cmd.arg(name).output().await.map_err(|e| {
-                horcrux_common::Error::System(format!("docker network create: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker network create failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    }
-
-    pub async fn remove_network(&self, id: &str) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .remove_network(id)
-                .await
-                .map_err(|e| horcrux_common::Error::System(format!("docker network rm: {e}")))?;
-            return Ok(());
-        }
-        let output = Command::new("docker")
-            .args(["network", "rm", id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker network rm: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker network rm failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn inspect_network(&self, id: &str) -> Result<serde_json::Value> {
-        if let Some(docker) = &self.docker {
-            let n = docker
-                .inspect_network::<String>(id, None)
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!("docker network inspect: {e}"))
-                })?;
-            return Ok(serde_json::to_value(n).unwrap_or(serde_json::Value::Null));
-        }
-        let output = Command::new("docker")
-            .args(["network", "inspect", id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker network inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
-    }
-
-    pub async fn connect_container(&self, network_id: &str, container_id: &str) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .connect_network(
-                    network_id,
-                    ConnectNetworkOptions {
-                        container: container_id,
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!("docker network connect: {e}"))
-                })?;
-            return Ok(());
-        }
-        let output = Command::new("docker")
-            .args(["network", "connect", network_id, container_id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker network connect: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker network connect failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn disconnect_container(
-        &self,
-        network_id: &str,
-        container_id: &str,
-        force: bool,
-    ) -> Result<()> {
-        if let Some(docker) = &self.docker {
-            docker
-                .disconnect_network(
-                    network_id,
-                    DisconnectNetworkOptions {
-                        container: container_id,
-                        force,
-                    },
-                )
-                .await
-                .map_err(|e| {
-                    horcrux_common::Error::System(format!("docker network disconnect: {e}"))
-                })?;
-            return Ok(());
-        }
-        let mut cmd = Command::new("docker");
-        cmd.args(["network", "disconnect"]);
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .args([network_id, container_id])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("docker network disconnect: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "docker network disconnect failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
+    };
 }
 
-/// Podman container networks, CLI-based. Podman's `network connect` /
-/// `disconnect` subcommands exist and behave the same as Docker's, so the
-/// subset below has full CLI parity even without a bollard-compatible
-/// client; nothing here is silently stubbed.
-pub struct PodmanNetworkManager;
-
-impl Default for PodmanNetworkManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PodmanNetworkManager {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn list_networks(&self) -> Result<Vec<NetworkInfo>> {
-        let output = Command::new("podman")
-            .args(["network", "ls", "--format", "json"])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman network ls: {e}")))?;
-        #[derive(Deserialize)]
-        struct PodmanNetwork {
-            #[serde(rename = "id", default)]
-            id: String,
-            #[serde(rename = "name", default)]
-            name: String,
-            #[serde(rename = "driver", default)]
-            driver: String,
-        }
-        let nets: Vec<PodmanNetwork> = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        Ok(nets
-            .into_iter()
-            .map(|n| NetworkInfo {
-                id: n.id,
-                name: n.name,
-                driver: n.driver,
-                scope: "local".to_string(),
-            })
-            .collect())
-    }
-
-    pub async fn create_network(&self, name: &str, driver: Option<&str>) -> Result<String> {
-        let mut cmd = Command::new("podman");
-        cmd.args(["network", "create"]);
-        if let Some(d) = driver {
-            cmd.args(["--driver", d]);
-        }
-        let output =
-            cmd.arg(name).output().await.map_err(|e| {
-                horcrux_common::Error::System(format!("podman network create: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman network create failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
-    }
-
-    pub async fn remove_network(&self, id: &str) -> Result<()> {
-        let output = Command::new("podman")
-            .args(["network", "rm", id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman network rm: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman network rm failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn inspect_network(&self, id: &str) -> Result<serde_json::Value> {
-        let output = Command::new("podman")
-            .args(["network", "inspect", id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman network inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
-    }
-
-    pub async fn connect_container(&self, network_id: &str, container_id: &str) -> Result<()> {
-        let output = Command::new("podman")
-            .args(["network", "connect", network_id, container_id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman network connect: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman network connect failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn disconnect_container(
-        &self,
-        network_id: &str,
-        container_id: &str,
-        force: bool,
-    ) -> Result<()> {
-        let mut cmd = Command::new("podman");
-        cmd.args(["network", "disconnect"]);
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .args([network_id, container_id])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("podman network disconnect: {e}"))
-            })?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman network disconnect failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-}
+manager!(DockerNetworkManager, Engine::DOCKER);
+manager!(
+    /// Podman container networks (the compatible API of Podman's socket, as Docker's).
+    PodmanNetworkManager,
+    Engine::PODMAN
+);
 
 pub struct ContainerNetworkManager {
     pub docker: DockerNetworkManager,
@@ -409,5 +157,13 @@ mod tests {
     #[test]
     fn container_network_manager_constructs_both_backends() {
         let _ = ContainerNetworkManager::new();
+    }
+
+    #[tokio::test]
+    async fn only_the_bridge_driver_is_created() {
+        let e = create(Engine::DOCKER, "n1", Some("macvlan"))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Validation(_)));
     }
 }

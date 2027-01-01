@@ -8,15 +8,7 @@
 //!   container starts, its host-side peers are renamed (down, rename, up:
 //!   the port stays on its bridge).
 use horcrux_common::{ContainerRuntime, Result};
-use tokio::process::Command;
 use tracing::{debug, warn};
-
-async fn output(program: &str, args: &[&str]) -> Option<String> {
-    let out = Command::new(program).args(args).output().await.ok()?;
-    out.status
-        .success()
-        .then(|| String::from_utf8_lossy(&out.stdout).to_string())
-}
 
 /// `ip -o link` lines inside a netns: (container ifname, host peer ifindex)
 /// for every veth whose peer lives in another namespace (`eth0@if7`).
@@ -38,93 +30,42 @@ pub fn parse_peer_links(ip_o_link: &str) -> Vec<(String, u32)> {
     out
 }
 
-fn host_ifname_by_index(idx: u32) -> Option<String> {
-    for e in std::fs::read_dir("/sys/class/net").ok()?.flatten() {
-        let i = std::fs::read_to_string(e.path().join("ifindex")).ok()?;
-        if i.trim().parse::<u32>().ok() == Some(idx) {
-            return Some(e.file_name().to_string_lossy().to_string());
-        }
-    }
-    None
-}
-
-async fn rename_link(from: &str, to: &str) -> Result<()> {
-    for args in [
-        vec!["link", "set", "dev", from, "down"],
-        vec!["link", "set", "dev", from, "name", to],
-        vec!["link", "set", "dev", to, "up"],
-    ] {
-        let out = Command::new("ip")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("ip: {e}")))?;
-        if !out.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "ip {}: {}",
-                args.join(" "),
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
-    }
-    Ok(())
-}
-
 /// Rename the host-side veths of a running Docker/Podman container to the
-/// container's stable names. Returns the names now in place.
+/// container's stable names. Returns the names now in place. The rename is the
+/// helper's (it needs root): one typed call of the engine client.
 pub async fn name_docker_veths(
     runtime: &ContainerRuntime,
     name: &str,
     id: &str,
 ) -> Result<Vec<String>> {
-    let cli = match runtime {
-        ContainerRuntime::Docker => "docker",
-        ContainerRuntime::Podman => "podman",
+    use super::engine::Engine;
+    let engine = match runtime {
+        ContainerRuntime::Docker => Engine::DOCKER,
+        ContainerRuntime::Podman => Engine::PODMAN,
         _ => return Ok(Vec::new()),
     };
-    let Some(pid) = output(cli, &["inspect", "-f", "{{.State.Pid}}", name])
-        .await
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|p| *p > 0)
-    else {
-        return Ok(Vec::new());
-    };
-    let pid_s = pid.to_string();
-    let Some(links) = output("nsenter", &["-t", &pid_s, "-n", "ip", "-o", "link"]).await else {
-        warn!("container {id}: could not read its interfaces (nsenter)");
-        return Ok(Vec::new());
-    };
-    let mut named = Vec::new();
-    for (n, (ifname, peer)) in parse_peer_links(&links).into_iter().enumerate() {
-        let want = horcrux_common::ct_veth_name(id, n);
-        match host_ifname_by_index(peer) {
-            Some(cur) if cur == want => named.push(want),
-            Some(cur) => {
-                rename_link(&cur, &want).await?;
-                debug!("container {id}: {ifname} host side {cur} -> {want}");
-                named.push(want);
-            }
-            None => {}
+    match engine.nic_names(name, id).await {
+        Ok(v) => {
+            debug!("container {id}: host interfaces {v:?}");
+            Ok(v)
+        }
+        Err(e) => {
+            warn!("container {id}: could not name its interfaces: {e}");
+            Ok(Vec::new())
         }
     }
-    Ok(named)
 }
 
 /// LXD/Incus: set the NIC's host-side name before the container starts
 /// (`host_name` on its eth0, overriding the profile's device if needed).
 pub async fn set_instance_host_name(cli: &str, name: &str, id: &str) {
-    let want = format!("host_name={}", horcrux_common::ct_veth_name(id, 0));
-    if output(cli, &["config", "device", "set", name, "eth0", &want])
-        .await
-        .is_some()
-    {
-        return;
-    }
-    if output(cli, &["config", "device", "override", name, "eth0", &want])
-        .await
-        .is_none()
-    {
-        debug!("container {id}: no eth0 NIC to name (no network?)");
+    let engine = match cli {
+        "incus" => super::engine::Engine::INCUS,
+        _ => super::engine::Engine::LXD,
+    };
+    let want = horcrux_common::ct_veth_name(id, 0);
+    if let Err(e) = engine.instance_host_name(name, &want).await {
+        debug!("container {id}: no eth0 NIC to name ({e})");
     }
 }
 

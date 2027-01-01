@@ -255,21 +255,20 @@ pub fn read_container_blkio_stats(container_id: &str) -> io::Result<(u64, u64)> 
     }
 }
 
-/// Podman's docker-compatible API socket (rootful).
-const PODMAN_SOCK: &str = "/run/podman/podman.sock";
-
-/// Engine API client: `DOCKER_HOST` if set, else Podman's compatible socket
-/// when present (Podman is the preferred runtime), else Docker's default.
-fn connect_engine() -> io::Result<bollard::Docker> {
-    let explicit = std::env::var("DOCKER_HOST")
-        .map(|h| !h.is_empty())
-        .unwrap_or(false);
-    let r = if !explicit && Path::new(PODMAN_SOCK).exists() {
-        bollard::Docker::connect_with_unix(PODMAN_SOCK, 120, bollard::API_DEFAULT_VERSION)
-    } else {
-        bollard::Docker::connect_with_local_defaults()
-    };
-    r.map_err(|e| io::Error::other(format!("Container engine API unavailable: {}", e)))
+/// One typed call of the helper's engine operation, Podman first (the preferred runtime), then Docker.
+fn engine_call(call: horcrux_helper::proto::EngineCall) -> io::Result<serde_json::Value> {
+    use horcrux_helper::proto::{EngineKind, Op};
+    let mut last = io::Error::other("Container engine API unavailable");
+    for engine in [EngineKind::Podman, EngineKind::Docker] {
+        match horcrux_helper::client::backend().call(Op::Engine {
+            engine,
+            call: call.clone(),
+        }) {
+            Ok(v) => return Ok(v),
+            Err(e) => last = io::Error::other(format!("Container engine API unavailable: {e}")),
+        }
+    }
+    Err(last)
 }
 
 /// Get container metrics via the engine API (Podman preferred, Docker too)
@@ -387,82 +386,25 @@ fn get_container_init_pid(container_id: &str) -> io::Result<u32> {
     ))
 }
 
-/// Get container stats via Docker API using bollard
+/// Get container stats from the engine (a typed call of the helper that owns the engine's socket)
 async fn get_docker_container_stats_via_api(container_id: &str) -> io::Result<ContainerMetrics> {
-    use bollard::container::StatsOptions;
-    use futures::StreamExt;
-
-    // Connect to Docker API
-    let docker = connect_engine()?;
-
-    let stats_options = StatsOptions {
-        stream: false,
-        one_shot: true,
-    };
-
-    let mut stats_stream = docker.stats(container_id, Some(stats_options));
-
-    if let Some(stats_result) = stats_stream.next().await {
-        let stats =
-            stats_result.map_err(|e| io::Error::other(format!("Failed to get stats: {}", e)))?;
-
-        // Parse CPU stats
-        let cpu_delta =
-            stats.cpu_stats.cpu_usage.total_usage - stats.precpu_stats.cpu_usage.total_usage;
-        let system_delta = stats.cpu_stats.system_cpu_usage.unwrap_or(0)
-            - stats.precpu_stats.system_cpu_usage.unwrap_or(0);
-        let num_cpus = stats.cpu_stats.online_cpus.unwrap_or(1) as f64;
-
-        let cpu_percent = if system_delta > 0 {
-            (cpu_delta as f64 / system_delta as f64) * num_cpus * 100.0
-        } else {
-            0.0
-        };
-
-        // Parse memory stats
-        let memory_usage = stats.memory_stats.usage.unwrap_or(0);
-        let memory_limit = stats.memory_stats.limit.unwrap_or(0);
-
-        // Parse network stats
-        let mut network_rx_bytes = 0u64;
-        let mut network_tx_bytes = 0u64;
-
-        if let Some(networks) = stats.networks {
-            for (_interface, net_stats) in networks {
-                network_rx_bytes += net_stats.rx_bytes;
-                network_tx_bytes += net_stats.tx_bytes;
-            }
-        }
-
-        // Parse block I/O stats
-        let mut block_read_bytes = 0u64;
-        let mut block_write_bytes = 0u64;
-
-        if let Some(blkio_stats) = stats.blkio_stats.io_service_bytes_recursive {
-            for entry in blkio_stats {
-                match entry.op.as_str() {
-                    "Read" => block_read_bytes += entry.value,
-                    "Write" => block_write_bytes += entry.value,
-                    _ => {}
-                }
-            }
-        }
-
-        return Ok(ContainerMetrics {
-            cpu_usage_percent: cpu_percent,
-            memory_usage_bytes: memory_usage,
-            memory_limit_bytes: memory_limit,
-            network_rx_bytes,
-            network_tx_bytes,
-            block_read_bytes,
-            block_write_bytes,
-        });
-    }
-
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        format!("No stats available for container {}", container_id),
-    ))
+    let name = horcrux_helper::proto::EngineName::new(container_id)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))?;
+    let v = tokio::task::spawn_blocking(move || {
+        engine_call(horcrux_helper::proto::EngineCall::Stats { name })
+    })
+    .await
+    .map_err(io::Error::other)??;
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    Ok(ContainerMetrics {
+        cpu_usage_percent: v["cpu_percent"].as_f64().unwrap_or(0.0),
+        memory_usage_bytes: n("memory_usage"),
+        memory_limit_bytes: n("memory_limit"),
+        network_rx_bytes: n("net_rx"),
+        network_tx_bytes: n("net_tx"),
+        block_read_bytes: n("block_read"),
+        block_write_bytes: n("block_write"),
+    })
 }
 
 /// Get all running containers (Podman and Docker)
@@ -505,25 +447,19 @@ pub fn list_running_containers() -> io::Result<Vec<String>> {
     Ok(containers)
 }
 
-/// List containers via Docker API
+/// List running containers through the engine
 async fn list_containers_via_docker_api() -> io::Result<Vec<String>> {
-    use bollard::container::ListContainersOptions;
-
-    let docker = connect_engine()?;
-
-    let options = Some(ListContainersOptions::<String> {
-        all: false, // Only running containers
-        ..Default::default()
-    });
-
-    let containers = docker
-        .list_containers(options)
-        .await
-        .map_err(|e| io::Error::other(format!("Failed to list containers: {}", e)))?;
-
-    let ids: Vec<String> = containers.into_iter().filter_map(|c| c.id).collect();
-
-    Ok(ids)
+    let v = tokio::task::spawn_blocking(|| {
+        engine_call(horcrux_helper::proto::EngineCall::List { all: false })
+    })
+    .await
+    .map_err(io::Error::other)??;
+    Ok(v["containers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["id"].as_str().map(str::to_string))
+        .collect())
 }
 
 #[cfg(test)]

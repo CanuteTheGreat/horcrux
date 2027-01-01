@@ -1,13 +1,12 @@
-//! Fixed container client invocations. All run under the API identity, never in helperd.
+//! Fixed container requests (the command lines the monitoring and guest-state code used to start), answered as typed calls.
 use std::path::Path;
-use std::process::{Output, Stdio};
+use std::process::Output;
 
-/// One fixed request to a container runtime: `(program, args)` of the command line client, answered like it.
-///
-/// The reads (`ps`, `inspect` for a PID, `lxc-ls`, `lxc-info -p`, `incus|lxc query /1.0/instances/NAME/state`) are not commands at
-/// all: Docker, Podman, Incus and LXD are asked over their own socket (`horcrux_common::runtime_socket`), `lxc-ls` is a directory
-/// read and the PID of an LXC container is the helper's `lxc_init_pid`. Only the state changes of Incus and LXD (`start`, `stop`,
-/// `config set migration.stateful`) still start the client: they are not reads and no typed operation exists for them.
+/// One fixed request to a container runtime: `(program, args)` of the command line client, answered like it, but **no command is
+/// started**. Docker, Podman, Incus and LXD are asked through the helper's engine operation (the helper owns their sockets, and the
+/// API account is in neither the `docker` nor the `incus-admin` group, which are root), `lxc-ls` is a directory read and the PID of an
+/// LXC container is the helper's `lxc_init_pid`. The state changes of Incus and LXD (`start`, `stop`, `migration.stateful`) are typed
+/// calls too: the helper does them for instances that carry `user.horcrux.managed=1` or that the policy's `engine.instances` names.
 pub async fn request(program: &str, args: &[&str]) -> std::io::Result<Output> {
     let name = |s: &str| {
         !s.is_empty()
@@ -40,90 +39,159 @@ pub async fn request(program: &str, args: &[&str]) -> std::io::Result<Output> {
             "unsupported runtime request",
         ));
     }
-    if let Some(read) = Read::of(program, args) {
-        return tokio::task::spawn_blocking(move || read.run())
-            .await
-            .map_err(std::io::Error::other)?;
-    }
-    tokio::process::Command::new(program)
-        .args(args)
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .output()
-        .await
+    let (program, owned): (String, Vec<String>) = (
+        program.to_string(),
+        args.iter().map(|a| a.to_string()).collect(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let a: Vec<&str> = owned.iter().map(String::as_str).collect();
+        Engine::of(&program, &a).run()
+    })
+    .await
+    .map_err(std::io::Error::other)?
 }
 
-/// The requests that are answered without a command.
-enum Read {
+/// What the fixed requests mean: calls of the helper's engine operation (or, for LXC, a directory read and `lxc_init_pid`). No
+/// command is started, and the API account holds no engine socket: Docker, Podman, Incus and LXD answer the helper.
+enum Engine {
     /// `docker|podman ps` (running containers; the short ids)
-    Ids(Engine),
+    Ids(EngineKind),
     /// `docker|podman inspect -f {{.State.Pid}} NAME`
-    Pid(Engine, String),
+    Pid(EngineKind, String),
     /// `lxc-ls`
     LxcLs,
     /// `lxc-info [-P PATH] -n NAME -p -H`
     LxcPid(String, Option<String>),
     /// `incus|lxc query /1.0/instances/NAME/state`
-    State(Engine, String),
+    State(EngineKind, String),
+    /// `incus|lxc start [--stateless] NAME`
+    Start(EngineKind, String),
+    /// `incus|lxc stop [--force | --stateful] NAME`
+    Stop(EngineKind, String, bool, bool),
+    /// `incus|lxc config set NAME migration.stateful=true`
+    Stateful(EngineKind, String),
 }
 
-use horcrux_common::runtime_socket::{self as sock, Engine};
+use horcrux_helper::proto::{EngineCall, EngineKind, EngineName, Op};
 
-fn engine(program: &str) -> Engine {
+fn kind(program: &str) -> EngineKind {
     match program {
-        "docker" => Engine::Docker,
-        "podman" => Engine::Podman,
-        "incus" => Engine::Incus,
-        _ => Engine::Lxd,
+        "docker" => EngineKind::Docker,
+        "podman" => EngineKind::Podman,
+        "incus" => EngineKind::Incus,
+        _ => EngineKind::Lxd,
     }
 }
 
-impl Read {
-    fn of(program: &str, args: &[&str]) -> Option<Read> {
-        Some(match (program, args) {
-            ("docker" | "podman", ["ps", ..]) => Read::Ids(engine(program)),
-            ("docker" | "podman", ["inspect", _, _, id]) => {
-                Read::Pid(engine(program), (*id).to_string())
+impl Engine {
+    fn of(program: &str, args: &[&str]) -> Engine {
+        let k = kind(program);
+        let id = |s: &&str| (*s).to_string();
+        match (program, args) {
+            ("docker" | "podman", ["ps", ..]) => Engine::Ids(k),
+            ("docker" | "podman", ["inspect", _, _, n]) => Engine::Pid(k, id(n)),
+            ("lxc-ls", []) => Engine::LxcLs,
+            ("lxc-info", ["-n", n, ..]) => Engine::LxcPid(id(n), None),
+            ("lxc-info", ["-P", path, "-n", n, ..]) => {
+                Engine::LxcPid(id(n), Some((*path).to_string()))
             }
-            ("lxc-ls", []) => Read::LxcLs,
-            ("lxc-info", ["-n", id, ..]) => Read::LxcPid((*id).to_string(), None),
-            ("lxc-info", ["-P", path, "-n", id, ..]) => {
-                Read::LxcPid((*id).to_string(), Some((*path).to_string()))
-            }
-            ("incus" | "lxc", ["query", path]) => Read::State(
-                engine(program),
-                path.strip_prefix("/1.0/instances/")?
-                    .strip_suffix("/state")?
+            ("incus" | "lxc", ["query", path]) => Engine::State(
+                k,
+                path.strip_prefix("/1.0/instances/")
+                    .and_then(|s| s.strip_suffix("/state"))
+                    .unwrap_or_default()
                     .to_string(),
             ),
-            _ => return None,
-        })
+            ("incus" | "lxc", ["start", ..]) => Engine::Start(k, id(args.last().unwrap_or(&""))),
+            ("incus" | "lxc", ["stop", "--force", n]) => Engine::Stop(k, id(n), true, false),
+            ("incus" | "lxc", ["stop", n, "--stateful"]) => Engine::Stop(k, id(n), false, true),
+            ("incus" | "lxc", ["config", "set", n, _]) => Engine::Stateful(k, id(n)),
+            _ => Engine::LxcLs,
+        }
+    }
+
+    fn call(k: EngineKind, c: EngineCall) -> std::io::Result<serde_json::Value> {
+        horcrux_helper::client::backend()
+            .call(Op::Engine { engine: k, call: c })
+            .map_err(|e| {
+                // no runtime, or no access: the way a missing or refused client ends
+                if e.message.contains("socket on this host") {
+                    std::io::Error::new(std::io::ErrorKind::NotFound, e.message)
+                } else {
+                    std::io::Error::other(e.message)
+                }
+            })
+    }
+
+    fn name(n: &str) -> std::io::Result<EngineName> {
+        EngineName::new(n)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))
     }
 
     fn run(self) -> std::io::Result<Output> {
-        let socket = |e: Engine| {
-            sock::socket_of(e).ok_or_else(|| {
-                std::io::Error::new(
-                    std::io::ErrorKind::NotFound,
-                    format!("no {} socket on this host", e.name()),
-                )
-            })
-        };
         let text = match self {
-            Read::Ids(e) => sock::containers(&socket(e)?, false).map(|c| {
-                c.into_iter()
-                    .map(|c| format!("{}\n", c.id))
+            Engine::Ids(k) => Self::call(k, EngineCall::List { all: false }).map(|v| {
+                v["containers"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["id"].as_str())
+                    .map(|i| format!("{i}\n"))
                     .collect::<String>()
             }),
-            Read::Pid(e, id) => sock::container_pid(&socket(e)?, &id).map(|p| format!("{p}\n")),
-            Read::LxcLs => sock::lxc_containers(Path::new("/"))
+            Engine::Pid(k, n) => Self::call(
+                k,
+                EngineCall::Inspect {
+                    name: Self::name(&n)?,
+                },
+            )
+            .map(|v| format!("{}\n", v["pid"].as_u64().unwrap_or(0))),
+            Engine::LxcLs => horcrux_common::runtime_socket::lxc_containers(Path::new("/"))
                 .map(|v| v.into_iter().map(|n| format!("{n}\n")).collect::<String>()),
-            Read::LxcPid(id, path) => lxc_init_pid(&id, path.as_deref()),
-            Read::State(e, id) => sock::instance_state(&socket(e)?, &id).map(|v| v.to_string()),
+            Engine::LxcPid(id, path) => lxc_init_pid(&id, path.as_deref()),
+            Engine::State(k, n) => Self::call(
+                k,
+                EngineCall::Inspect {
+                    name: Self::name(&n)?,
+                },
+            )
+            .map(|v| {
+                let status = match v["state"].as_str().unwrap_or("") {
+                    "running" => "Running",
+                    "paused" => "Frozen",
+                    "stopped" => "Stopped",
+                    other => other,
+                };
+                serde_json::json!({"status": status, "pid": v["pid"]}).to_string()
+            }),
+            Engine::Start(k, n) => Self::call(
+                k,
+                EngineCall::Start {
+                    name: Self::name(&n)?,
+                },
+            )
+            .map(|_| String::new()),
+            Engine::Stop(k, n, force, stateful) => Self::call(
+                k,
+                EngineCall::Stop {
+                    name: Self::name(&n)?,
+                    timeout_secs: None,
+                    force,
+                    stateful,
+                },
+            )
+            .map(|_| String::new()),
+            Engine::Stateful(k, n) => Self::call(
+                k,
+                EngineCall::InstanceStateful {
+                    name: Self::name(&n)?,
+                    on: true,
+                },
+            )
+            .map(|_| String::new()),
         };
         Ok(match text {
             Ok(t) => finished(0, t, String::new()),
-            // no runtime, no socket access: the way a missing or refused client ends
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(e),
             Err(e) => finished(1, String::new(), e.to_string()),
         })
@@ -178,74 +246,33 @@ mod tests {
     }
 
     #[test]
-    fn only_the_reads_are_answered_without_a_command() {
-        use super::Read;
-        let some = |p: &str, a: &[&str]| Read::of(p, a).is_some();
-        assert!(some("docker", &["ps", "--format", "{{.ID}}"]));
-        assert!(some("podman", &["inspect", "-f", "{{.State.Pid}}", "web"]));
-        assert!(some("lxc-ls", &[]));
-        assert!(some(
-            "lxc-info",
-            &["-P", "/var/lib/lxc", "-n", "c1", "-p", "-H"]
+    fn every_request_is_a_call_of_the_engine_operation_not_a_command() {
+        use super::Engine;
+        assert!(matches!(
+            Engine::of("docker", &["ps", "--format", "{{.ID}}"]),
+            Engine::Ids(_)
         ));
-        assert!(some("incus", &["query", "/1.0/instances/c1/state"]));
-        for (p, a) in [
-            ("incus", vec!["start", "c1"]),
-            ("lxc", vec!["stop", "--force", "c1"]),
-            (
-                "incus",
-                vec!["config", "set", "c1", "migration.stateful=true"],
-            ),
-            ("incus", vec!["stop", "c1", "--stateful"]),
-        ] {
-            assert!(!some(p, &a), "{p} {a:?} changes state and stays a command");
-        }
-    }
-
-    #[tokio::test]
-    async fn docker_ps_and_inspect_are_asked_over_the_socket() {
-        use std::io::{Read, Write};
-        let d = tempfile::tempdir().unwrap();
-        let path = d.path().join("docker.sock");
-        let l = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let h = std::thread::spawn(move || {
-            let mut seen = vec![];
-            for _ in 0..2 {
-                let (mut s, _) = l.accept().unwrap();
-                let mut b = [0u8; 2048];
-                let n = s.read(&mut b).unwrap();
-                let line = String::from_utf8_lossy(&b[..n])
-                    .lines()
-                    .next()
-                    .unwrap()
-                    .to_string();
-                let body = if line.contains("/json?") || line.starts_with("GET /containers/json ") {
-                    r#"[{"Id":"abcdef0123456789","Names":["/a"],"State":"running","Ports":[]}]"#
-                } else {
-                    r#"{"State":{"Pid":99}}"#
-                };
-                s.write_all(format!("HTTP/1.0 200 OK\r\n\r\n{body}").as_bytes())
-                    .unwrap();
-                seen.push(line);
-            }
-            seen
-        });
-        std::env::set_var("DOCKER_HOST", format!("unix://{}", path.display()));
-        let o = super::request("docker", &["ps", "--format", "{{.ID}}"])
-            .await
-            .unwrap();
-        assert!(o.status.success());
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "abcdef012345\n");
-        let o = super::request("docker", &["inspect", "-f", "{{.State.Pid}}", "a"])
-            .await
-            .unwrap();
-        assert_eq!(String::from_utf8_lossy(&o.stdout), "99\n");
-        assert_eq!(
-            h.join().unwrap(),
-            [
-                "GET /containers/json HTTP/1.0",
-                "GET /containers/a/json HTTP/1.0"
-            ]
+        assert!(
+            matches!(Engine::of("podman", &["inspect", "-f", "{{.State.Pid}}", "web"]), Engine::Pid(_, n) if n == "web")
         );
+        assert!(matches!(Engine::of("lxc-ls", &[]), Engine::LxcLs));
+        assert!(
+            matches!(Engine::of("incus", &["query", "/1.0/instances/c1/state"]), Engine::State(_, n) if n == "c1")
+        );
+        assert!(
+            matches!(Engine::of("incus", &["start", "--stateless", "c1"]), Engine::Start(_, n) if n == "c1")
+        );
+        assert!(matches!(
+            Engine::of("lxc", &["stop", "--force", "c1"]),
+            Engine::Stop(_, _, true, false)
+        ));
+        assert!(matches!(
+            Engine::of("incus", &["stop", "c1", "--stateful"]),
+            Engine::Stop(_, _, false, true)
+        ));
+        assert!(matches!(
+            Engine::of("incus", &["config", "set", "c1", "migration.stateful=true"]),
+            Engine::Stateful(..)
+        ));
     }
 }

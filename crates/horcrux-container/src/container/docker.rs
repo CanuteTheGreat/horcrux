@@ -1,18 +1,14 @@
-//! Docker container integration
+//! Docker container integration, through the typed engine client (`super::engine`): no `docker` command, no engine socket in the API
+//! account. The privileged side is the helper's `engine` operation.
+use super::engine::{spec_from_config, status_of, Engine};
 use super::Container;
-use bollard::container::{ListContainersOptions, StatsOptions};
-use bollard::models::ContainerStateStatusEnum;
-use bollard::Docker;
 use horcrux_common::{ContainerConfig, ContainerRuntime, ContainerStatus, Result};
-use std::sync::Arc;
-use tokio::process::Command;
-use tracing::{debug, error, info, warn};
+use tracing::{debug, error, info};
+
+const E: Engine = Engine::DOCKER;
 
 /// Docker container manager
-pub struct DockerManager {
-    /// Docker API client (optional - falls back to CLI if unavailable)
-    docker: Option<Arc<Docker>>,
-}
+pub struct DockerManager {}
 
 impl Default for DockerManager {
     fn default() -> Self {
@@ -22,27 +18,7 @@ impl Default for DockerManager {
 
 impl DockerManager {
     pub fn new() -> Self {
-        // Try to connect to Docker API
-        let docker = match Docker::connect_with_local_defaults() {
-            Ok(docker) => {
-                info!("Docker API client initialized successfully");
-                Some(Arc::new(docker))
-            }
-            Err(e) => {
-                warn!(
-                    "Failed to connect to Docker API: {}. Falling back to CLI.",
-                    e
-                );
-                None
-            }
-        };
-
-        Self { docker }
-    }
-
-    /// Get Docker API client if available
-    fn get_docker_client(&self) -> Option<&Docker> {
-        self.docker.as_ref().map(|d| d.as_ref())
+        Self {}
     }
 
     /// Create a new Docker container
@@ -51,40 +27,20 @@ impl DockerManager {
             "Creating Docker container: {} (ID: {})",
             config.name, config.id
         );
-
-        // Create and configure Docker container
-        let mut cmd = Command::new("docker");
-        cmd.arg("create")
-            .arg("--name")
-            .arg(&config.name)
-            .arg("--label")
-            .arg(format!("{}={}", HORCRUX_ID_LABEL, config.id))
-            .arg("--memory")
-            .arg(format!("{}m", config.memory))
-            .arg("--cpus")
-            .arg(config.cpus.to_string())
-            .args(super::oci_option_args(&config.options))
-            .arg(&config.rootfs) // rootfs is the image name for Docker
-            .args(&config.options.command);
-
-        let output = cmd.output().await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to run docker create: {}", e))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("docker create failed: {}", stderr);
-            return Err(super::runtime_failure(
-                "Docker",
-                "Failed to create Docker container",
-                &stderr,
-            ));
-        }
-
-        let container_id = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let created = E
+            .create_pulling(spec_from_config(config)?)
+            .await
+            .map_err(|e| {
+                error!("docker create failed: {}", e);
+                super::runtime_failure(
+                    "Docker",
+                    "Failed to create Docker container",
+                    &e.to_string(),
+                )
+            })?;
         info!(
             "Docker container {} created successfully (Docker ID: {})",
-            config.id, container_id
+            config.id, created.id
         );
 
         Ok(Container {
@@ -115,24 +71,10 @@ impl DockerManager {
             )));
         }
 
-        let output = Command::new("docker")
-            .arg("start")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker start: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("docker start failed: {}", stderr);
-            return Err(super::runtime_failure(
-                "Docker",
-                "Failed to start Docker container",
-                &stderr,
-            ));
-        }
+        E.start(&container.name).await.map_err(|e| {
+            error!("docker start failed: {}", e);
+            super::runtime_failure("Docker", "Failed to start Docker container", &e.to_string())
+        })?;
 
         info!("Docker container {} started successfully", container.id);
         Ok(())
@@ -163,23 +105,12 @@ impl DockerManager {
             )));
         }
 
-        let output = Command::new("docker")
-            .arg("stop")
-            .arg(&container.name)
-            .output()
+        E.stop(&container.name, None, false, false)
             .await
             .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker stop: {}", e))
+                error!("docker stop failed: {}", e);
+                horcrux_common::Error::System(format!("Failed to stop Docker container: {}", e))
             })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("docker stop failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to stop Docker container: {}",
-                stderr
-            )));
-        }
 
         info!("Docker container {} stopped successfully", container.id);
         Ok(())
@@ -200,331 +131,109 @@ impl DockerManager {
             )));
         }
 
-        let output = Command::new("docker")
-            .arg("rm")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker rm: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("docker rm failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete Docker container: {}",
-                stderr
-            )));
-        }
+        E.remove(&container.name, false, false).await.map_err(|e| {
+            error!("docker rm failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to delete Docker container: {}", e))
+        })?;
 
         info!("Docker container {} deleted successfully", container.id);
         Ok(())
     }
 
-    /// Check if Docker is available
+    /// Check if Docker is available: does its engine answer (the helper asks the socket)
     pub fn check_docker_available() -> bool {
-        std::process::Command::new("docker")
-            .arg("--version")
-            .output()
+        E.call_blocking::<super::engine::EngineVersion>(super::engine::EngineCall::Version {})
             .is_ok()
     }
 
     /// Get Docker version
     pub async fn get_docker_version() -> Result<String> {
-        let output = Command::new("docker")
-            .arg("--version")
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run docker: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(
-                "Docker not found or not working".to_string(),
-            ));
-        }
-
-        let version = String::from_utf8_lossy(&output.stdout);
-        Ok(version.trim().to_string())
+        let v = E.version().await?;
+        Ok(format!("Docker version {}, API {}", v.version, v.api))
     }
 
     /// Pause a container
     pub async fn pause_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("docker")
-            .arg("pause")
-            .arg(&container.name)
-            .output()
+        E.pause(&container.name)
             .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker pause: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to pause container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to pause container: {}", e)))
     }
 
     /// Resume a container
     pub async fn resume_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("docker")
-            .arg("unpause")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker unpause: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to resume container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        E.unpause(&container.name).await.map_err(|e| {
+            horcrux_common::Error::System(format!("Failed to resume container: {}", e))
+        })
     }
 
     /// Get container status
     pub async fn get_container_status(&self, name: &str) -> Result<ContainerStatus> {
-        let output = Command::new("docker")
-            .arg("inspect")
-            .arg("--format")
-            .arg("{{.State.Status}}")
-            .arg(name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run docker inspect: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::ContainerNotFound(name.to_string()));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let status = stdout.trim();
-
-        Ok(docker_state_to_status(Some(status)))
+        E.status(name).await
     }
 
     /// Execute command in container
     pub async fn exec_command(&self, name: &str, command: &[String]) -> Result<String> {
-        let mut cmd = Command::new("docker");
-        cmd.arg("exec").arg(name);
-
-        for arg in command {
-            cmd.arg(arg);
-        }
-
-        let output = cmd.output().await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to run docker exec: {}", e))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Command failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        E.exec_text(name, command).await
     }
 
     /// Clone a container
     pub async fn clone_container(&self, source: &str, target: &str, _snapshot: bool) -> Result<()> {
         // Docker doesn't have native clone, so we commit and create new container
-        let output = Command::new("docker")
-            .arg("commit")
-            .arg(source)
-            .arg(format!("{}-image", target.to_lowercase()))
-            .output()
+        E.commit(source, &format!("{}-image", target.to_lowercase()))
             .await
+            .map(drop)
             .map_err(|e| {
                 horcrux_common::Error::System(format!("Failed to commit container: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to commit container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            })
     }
 
     /// List all containers (running or not) on the Docker daemon.
     pub async fn list_containers_api(&self) -> Result<Vec<DockerContainerSummary>> {
-        let docker = self
-            .get_docker_client()
-            .ok_or_else(|| horcrux_common::Error::System("Docker API not available".to_string()))?;
-
-        let options = Some(ListContainersOptions::<String> {
-            all: true,
-            ..Default::default()
-        });
-
-        let containers = docker.list_containers(options).await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to list containers: {}", e))
-        })?;
-
-        let mut result = Vec::new();
-        for container in containers {
-            let id = container.id.unwrap_or_default();
-            let name = container
-                .names
-                .and_then(|names| names.first().map(|n| n.trim_start_matches('/').to_string()))
-                .unwrap_or_else(|| id.clone());
-
-            let status = docker_state_to_status(container.state.as_deref());
-            let created_at = container
-                .created
-                .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
-                .map(|t| t.to_rfc3339());
-
-            result.push(DockerContainerSummary {
-                docker_id: id,
-                name,
-                status,
-                image: container.image.unwrap_or_default(),
-                created_at,
-                horcrux_id: container
-                    .labels
-                    .and_then(|l| l.get(HORCRUX_ID_LABEL).cloned()),
-            });
-        }
-
-        debug!("Listed {} containers via Docker API", result.len());
+        let list = E.list(true).await?;
+        let result: Vec<DockerContainerSummary> = list
+            .containers
+            .into_iter()
+            .map(|c| DockerContainerSummary {
+                docker_id: c.id,
+                name: c.name,
+                status: docker_state_to_status(Some(&c.state)),
+                image: c.image,
+                created_at: (c.created > 0)
+                    .then(|| chrono::DateTime::from_timestamp(c.created, 0))
+                    .flatten()
+                    .map(|t| t.to_rfc3339()),
+                horcrux_id: c.horcrux_id,
+            })
+            .collect();
+        debug!("Listed {} containers via the engine client", result.len());
         Ok(result)
     }
 
-    /// Get container statistics using Docker API
+    /// Get container statistics
     pub async fn get_container_stats_api(
         &self,
         container_id: &str,
     ) -> Result<DockerContainerStats> {
-        let docker = self
-            .get_docker_client()
-            .ok_or_else(|| horcrux_common::Error::System("Docker API not available".to_string()))?;
-
-        let stats_options = StatsOptions {
-            stream: false,
-            one_shot: true,
-        };
-
-        let mut stats_stream = docker.stats(container_id, Some(stats_options));
-
-        use futures::StreamExt;
-        if let Some(stats_result) = stats_stream.next().await {
-            let stats = stats_result.map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to get container stats: {}", e))
-            })?;
-
-            // Parse CPU stats
-            let cpu_delta =
-                stats.cpu_stats.cpu_usage.total_usage - stats.precpu_stats.cpu_usage.total_usage;
-            let system_delta = stats.cpu_stats.system_cpu_usage.unwrap_or(0)
-                - stats.precpu_stats.system_cpu_usage.unwrap_or(0);
-            let num_cpus = stats.cpu_stats.online_cpus.unwrap_or(1) as f64;
-
-            let cpu_percent = if system_delta > 0 {
-                (cpu_delta as f64 / system_delta as f64) * num_cpus * 100.0
-            } else {
-                0.0
-            };
-
-            // Parse memory stats
-            let memory_usage = stats.memory_stats.usage.unwrap_or(0);
-            let memory_limit = stats.memory_stats.limit.unwrap_or(0);
-
-            // Parse network stats
-            let mut network_rx_bytes = 0u64;
-            let mut network_tx_bytes = 0u64;
-
-            if let Some(networks) = stats.networks {
-                for (_interface, net_stats) in networks {
-                    network_rx_bytes += net_stats.rx_bytes;
-                    network_tx_bytes += net_stats.tx_bytes;
-                }
-            }
-
-            // Parse block I/O stats
-            let mut block_read_bytes = 0u64;
-            let mut block_write_bytes = 0u64;
-
-            if let Some(blkio_stats) = stats.blkio_stats.io_service_bytes_recursive {
-                for entry in blkio_stats {
-                    match entry.op.as_str() {
-                        "Read" => block_read_bytes += entry.value,
-                        "Write" => block_write_bytes += entry.value,
-                        _ => {}
-                    }
-                }
-            }
-
-            debug!(
-                "Container {} stats: CPU: {:.2}%, Memory: {} / {} bytes",
-                container_id, cpu_percent, memory_usage, memory_limit
-            );
-
-            return Ok(DockerContainerStats {
-                cpu_usage_percent: cpu_percent,
-                memory_usage_bytes: memory_usage,
-                memory_limit_bytes: memory_limit,
-                network_rx_bytes,
-                network_tx_bytes,
-                block_read_bytes,
-                block_write_bytes,
-            });
-        }
-
-        Err(horcrux_common::Error::System(format!(
-            "No stats available for container {}",
-            container_id
-        )))
+        let s = E.stats(container_id).await?;
+        Ok(DockerContainerStats {
+            cpu_usage_percent: s.cpu_percent,
+            memory_usage_bytes: s.memory_usage,
+            memory_limit_bytes: s.memory_limit,
+            network_rx_bytes: s.net_rx,
+            network_tx_bytes: s.net_tx,
+            block_read_bytes: s.block_read,
+            block_write_bytes: s.block_write,
+        })
     }
 
-    /// Get container info using Docker API
+    /// Get container info
     pub async fn inspect_container_api(&self, container_id: &str) -> Result<DockerContainerInfo> {
-        let docker = self
-            .get_docker_client()
-            .ok_or_else(|| horcrux_common::Error::System("Docker API not available".to_string()))?;
-
-        let container = docker
-            .inspect_container(container_id, None)
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to inspect container: {}", e))
-            })?;
-
-        let status = match container.state.and_then(|s| s.status) {
-            Some(ContainerStateStatusEnum::RUNNING) => ContainerStatus::Running,
-            Some(ContainerStateStatusEnum::PAUSED) => ContainerStatus::Paused,
-            Some(ContainerStateStatusEnum::EXITED) | Some(ContainerStateStatusEnum::DEAD) => {
-                ContainerStatus::Stopped
-            }
-            _ => ContainerStatus::Unknown,
-        };
-
+        let i = E.inspect(container_id).await?;
         Ok(DockerContainerInfo {
-            id: container.id.unwrap_or_default(),
-            name: container
-                .name
-                .unwrap_or_default()
-                .trim_start_matches('/')
-                .to_string(),
-            status,
-            image: container.config.and_then(|c| c.image).unwrap_or_default(),
+            id: i.id,
+            name: i.name,
+            status: status_of(&i.state),
+            image: i.image,
         })
     }
 }

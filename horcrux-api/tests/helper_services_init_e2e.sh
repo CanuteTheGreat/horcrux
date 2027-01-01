@@ -190,7 +190,41 @@ dir_checks() { # the password went to net's stdin only; join, testjoin, leave pe
     grep -q 'Lab-Secret-7' /run/net.stdin
     test ! -e /run/net.joined
 }
+# a fake Docker socket: one marked container, one unmarked, one privileged (marked); every changing request is logged
+cat > /usr/local/bin/fake_engine.py <<'PY'
+import http.server, json, os, socketserver
+C = {"web": ({"horcrux.managed": "1"}, {}), "plain": ({}, {}), "priv": ({"horcrux.managed": "1"}, {"Privileged": True})}
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, body=b""):
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        p = self.path
+        if p == "/version":
+            return self._send(200, b'{"Version":"26.0","ApiVersion":"1.45"}')
+        if p.startswith("/containers/") and p.endswith("/json"):
+            n = p.split("/")[2]
+            if n in C:
+                return self._send(200, json.dumps({"Id": "ab" * 32, "Name": "/" + n, "State": {"Status": "exited"}, "Config": {"Labels": C[n][0]}, "HostConfig": C[n][1], "Mounts": []}).encode())
+        self._send(404, b'{"message":"no such container"}')
+    def do_POST(self):
+        open("/run/engine.log", "a").write("POST " + self.path + "\n")
+        self._send(204)
+    def address_string(self): return "local"
+    def log_message(self, *a): pass
+class S(socketserver.UnixStreamServer):
+    def get_request(self):
+        r, _ = super().get_request(); return r, ("local", 0)
+if os.path.exists("/var/run/docker.sock"): os.remove("/var/run/docker.sock")
+S("/var/run/docker.sock", H).serve_forever()
+PY
+python3 /usr/local/bin/fake_engine.py >/dev/null 2>&1 &
+for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/docker.sock ] && break; sleep 0.3; done
+test -S /var/run/docker.sock
+engine_checks() { # $1 = number of changing requests the engine saw in this run
+    test "$(wc -l < /run/engine.log)" = "$1"
+}
 for install in new upgrade; do
+    : > /run/engine.log
     : > /run/net.log; : > /run/net.stdin; rm -f /run/net.joined
     echo "$mode $install"
     : > /run/starts
@@ -215,6 +249,9 @@ for install in new upgrade; do
     HORCRUX_HELPER=off /usr/bin/directory_lab
     dir_checks 3
     kt_remote=0 kt_round
+    HORCRUX_HELPER=off /usr/bin/engine_lab e2e
+    engine_checks 3
+    : > /run/engine.log
     echo 'services = ["corosync"]' >> "$conf/policy.toml"
     echo 'interface_addresses = ["hxbr0 192.0.2.1/24"]' >> "$conf/policy.toml"
     echo 'directory_domains = ["corp.example.com"]' >> "$conf/policy.toml"
@@ -241,6 +278,10 @@ for install in new upgrade; do
     kt_remote=1 kt_lab foreign
     test ! -s /run/ktutil.log
     kt_remote=1 kt_round
+    # engine calls through the daemon: the marked container starts, the unmarked and the privileged one are refused and reach no request
+    runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/engine_lab e2e
+    engine_checks 1
+    : > /run/engine.log
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab

@@ -1,12 +1,15 @@
-//! Incus container integration
-//! Incus (LXD fork) can manage both VMs and containers - this module handles containers
+//! Incus container integration, through the typed engine client (`super::engine`, the Incus REST API on its unix socket, asked by
+//! the helper): no `incus` command, and no `incus-admin` group for the API account.
+//! Incus can manage both VMs and containers - this module handles containers
 //!
-//! Note: This module is future-ready but not yet integrated into the main API.
+//! Note: this module is future-ready but not yet integrated into the main API.
 //! It will be activated when Incus container management is added to the platform.
+use super::engine::Engine;
 use super::Container;
 use horcrux_common::{ContainerConfig, ContainerRuntime, ContainerStatus, Result};
-use tokio::process::Command;
 use tracing::{error, info};
+
+const E: Engine = Engine::INCUS;
 
 /// Incus container manager
 #[allow(dead_code)]
@@ -19,6 +22,7 @@ impl Default for IncusContainerManager {
     }
 }
 
+#[allow(dead_code)]
 impl IncusContainerManager {
     pub fn new() -> Self {
         Self {}
@@ -31,31 +35,18 @@ impl IncusContainerManager {
             config.name, config.id
         );
 
-        // Launch container instance with Incus
         // The image the user chose in the form (it used to be ignored and
         // every container became Ubuntu 22.04).
-        let output = Command::new("incus")
-            .arg("init")
-            .arg(super::instance_image(&config.rootfs))
-            .arg(&config.name)
-            .arg("-c")
-            .arg(format!("limits.cpu={}", config.cpus))
-            .arg("-c")
-            .arg(format!("limits.memory={}MB", config.memory))
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus init: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("incus init failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create Incus container: {}",
-                stderr
-            )));
-        }
+        let mut spec = super::engine::spec_from_config(&ContainerConfig {
+            rootfs: super::instance_image(&config.rootfs),
+            options: Default::default(),
+            ..config.clone()
+        })?;
+        spec.command.clear();
+        E.create(spec).await.map_err(|e| {
+            error!("incus init failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to create Incus container: {}", e))
+        })?;
 
         info!("Incus container {} created successfully", config.id);
 
@@ -87,23 +78,10 @@ impl IncusContainerManager {
             )));
         }
 
-        let output = Command::new("incus")
-            .arg("start")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus start: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("incus start failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to start Incus container: {}",
-                stderr
-            )));
-        }
+        E.start(&container.name).await.map_err(|e| {
+            error!("incus start failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to start Incus container: {}", e))
+        })?;
 
         info!("Incus container {} started successfully", container.id);
         Ok(())
@@ -123,24 +101,13 @@ impl IncusContainerManager {
             )));
         }
 
-        let output = Command::new("incus")
-            .arg("stop")
-            .arg("--force") // Stop = force off; a plain stop waits forever for a guest that ignores it
-            .arg(&container.name)
-            .output()
+        // Stop = force off; a plain stop waits forever for a guest that ignores it
+        E.stop(&container.name, None, true, false)
             .await
             .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus stop: {}", e))
+                error!("incus stop failed: {}", e);
+                horcrux_common::Error::System(format!("Failed to stop Incus container: {}", e))
             })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("incus stop failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to stop Incus container: {}",
-                stderr
-            )));
-        }
 
         info!("Incus container {} stopped successfully", container.id);
         Ok(())
@@ -160,23 +127,10 @@ impl IncusContainerManager {
             )));
         }
 
-        let output = Command::new("incus")
-            .arg("delete")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus delete: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("incus delete failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete Incus container: {}",
-                stderr
-            )));
-        }
+        E.remove(&container.name, false, false).await.map_err(|e| {
+            error!("incus delete failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to delete Incus container: {}", e))
+        })?;
 
         info!("Incus container {} deleted successfully", container.id);
         Ok(())
@@ -184,120 +138,33 @@ impl IncusContainerManager {
 
     /// Pause/freeze a container
     pub async fn pause_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("incus")
-            .arg("pause")
-            .arg(&container.name)
-            .output()
+        E.pause(&container.name)
             .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus pause: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to pause container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to pause container: {}", e)))
     }
 
     /// Resume/unfreeze a container
     pub async fn resume_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("incus")
-            .arg("start")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus start: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to resume container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        E.unpause(&container.name).await.map_err(|e| {
+            horcrux_common::Error::System(format!("Failed to resume container: {}", e))
+        })
     }
 
     /// Get container status
     pub async fn get_container_status(&self, name: &str) -> Result<ContainerStatus> {
-        let output = Command::new("incus")
-            .arg("info")
-            .arg(name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run incus info: {}", e))
-            })?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::ContainerNotFound(name.to_string()));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.contains("Status: Running") || stdout.contains("Status: RUNNING") {
-            Ok(ContainerStatus::Running)
-        } else if stdout.contains("Status: Stopped") || stdout.contains("Status: STOPPED") {
-            Ok(ContainerStatus::Stopped)
-        } else if stdout.contains("Status: Frozen") || stdout.contains("Status: FROZEN") {
-            Ok(ContainerStatus::Paused)
-        } else {
-            Ok(ContainerStatus::Unknown)
-        }
+        E.status(name).await
     }
 
     /// Execute command in container
     pub async fn exec_command(&self, name: &str, command: &[String]) -> Result<String> {
-        let mut cmd = Command::new("incus");
-        cmd.arg("exec").arg(name).arg("--");
-
-        for arg in command {
-            cmd.arg(arg);
-        }
-
-        let output = cmd.output().await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to run incus exec: {}", e))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Command failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        E.exec_text(name, command).await
     }
 
     /// Clone a container
     pub async fn clone_container(&self, source: &str, target: &str, snapshot: bool) -> Result<()> {
-        let mut cmd = Command::new("incus");
-        cmd.arg("copy").arg(source).arg(target);
-
-        if snapshot {
-            cmd.arg("--instance-only");
-        }
-
-        let output = cmd.output().await.map_err(|e| {
-            horcrux_common::Error::System(format!("Failed to run incus copy: {}", e))
-        })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        E.copy_instance(source, target, snapshot)
+            .await
+            .map(drop)
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to clone container: {}", e)))
     }
 }
