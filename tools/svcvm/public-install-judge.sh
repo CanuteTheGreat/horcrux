@@ -26,6 +26,7 @@ grep -rq 'sync-uri = https://github.com/CanuteTheGreat/horcrux-overlay.git' /etc
 OV=$(portageq get_repo_path / horcrux 2>/dev/null || echo /var/db/repos/horcrux)
 # what is installed, and is it the newest of the lane
 : > $OUT/versions.env
+# download-allow: the point of this check is to read the public binhost index as a user does; nothing of it is run, it is only compared with what Portage installed
 idx=$(curl -fsS --retry 3 $BASE/amd64/$INIT/Packages)
 newest() { echo "$idx" | python3 -c '
 import re,sys
@@ -48,6 +49,7 @@ fi
 # the key: the release key, three ways
 KEY=/usr/share/openpgp-keys/errantsolutions.asc
 fp() { gpg --batch --with-colons --show-keys "$1" 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }
+# download-allow: the point of this check is to fetch the site key as a user does; nothing of it is run or trusted, gpg compares its fingerprint with the repo and installed keys right after
 REL=$(fp "$RELKEY"); curl -fsS --retry 3 -o /tmp/site.asc https://errant.solutions/signing-key.asc; SITE=$(fp /tmp/site.asc); HAVE=$(fp $KEY)
 [ -n "$REL" ] && [ "$REL" = "$HAVE" ] && [ "$REL" = "$SITE" ]; chk "key.pinned-key-is-the-release-key-repo-site-and-package-agree" $? "repo=$REL site=$SITE installed=$HAVE"
 qfile -C $KEY | grep -q 'sec-keys/openpgp-keys-errantsolutions'; chk "key.the-pinned-key-file-belongs-to-the-package" $? "$(qfile -C $KEY)"
