@@ -40,26 +40,27 @@ pub fn undefine(ctx: &Ctx, domain: &LibvirtName) -> OpResult {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/script.rs"]
+mod script;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::ops::Ctx;
     use crate::policy::Policy;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A fake `virsh` in `san_tool_dir` that logs its arguments and answers `domstate` with `state`.
     fn lab(state: &str, cleanup: bool) -> (tempfile::TempDir, Ctx, std::path::PathBuf) {
         let d = tempfile::tempdir().unwrap();
         let log = d.path().join("virsh.log");
         let tool = d.path().join("virsh");
-        std::fs::write(
+        script::install(
             &tool,
             format!(
                 "#!/bin/sh\necho \"$*\" >> {}\ncase \"$3\" in domstate) echo '{state}';; esac\n",
                 log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut p = Policy::builtin();
         p.libvirt_cleanup = cleanup;
         let mut ctx = Ctx::new(p);

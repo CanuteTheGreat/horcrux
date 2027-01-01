@@ -208,7 +208,12 @@ g = socket.create_connection(("127.0.0.1", port))
 b = handoff([g.fileno()])
 g.close()
 read_frame(b)
-b.sendall(os.urandom(4096))
+# Pure noise can advertise a valid but incomplete frame. No extensions
+# were negotiated, so RSV1 is always invalid, regardless of the length.
+noise = bytearray(os.urandom(4096))
+noise[0] |= 0x40
+noise[1] = (noise[1] & 0x80) | 125
+b.sendall(noise)
 check("VNC: random bytes end the session and the relay survives", closed_soon(b) and proc.poll() is None)
 
 # --- serial over a Unix socket pair

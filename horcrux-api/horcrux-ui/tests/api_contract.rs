@@ -2506,6 +2506,27 @@ async fn lxc_ui_types_read_real_lxc_responses() {
     )
     .await;
     assert_eq!(st, 204, "{b}");
+    // Rollback restarted Alpine. BusyBox ignores SIGPWR during OpenRC startup.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+    loop {
+        let (st, b) = lxc_send(
+            &c,
+            &token,
+            Method::POST,
+            &format!("/containers/{ct}/exec"),
+            Some(json!({"command": ["sh", "-c", "echo $(rc-status -r) $(ps | grep -c '[o]penrc ')"]})),
+        )
+        .await;
+        let reply: Value = lxc_decode("boot status", st, &b);
+        if reply["output"].as_str().unwrap().trim() == "default 0" {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "OpenRC still booting: {b}"
+        );
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
     let (st, b) = lxc_send(
         &c,
         &token,

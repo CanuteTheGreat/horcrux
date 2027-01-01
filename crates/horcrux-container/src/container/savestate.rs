@@ -701,6 +701,11 @@ pub(crate) fn is_transient_dump_error(msg: &str) -> bool {
     m.contains("socket has data to read")
         || m.contains("has data to read")
         || m.contains("unsent data")
+        // CRIU cannot seize a task blocked in kernel I/O. A generic
+        // timeout or a different ptrace failure must still fail immediately.
+        || (m.contains("timeout reached")
+            && m.contains("unseizable non-zombie")
+            && m.contains("found, state d,"))
 }
 
 /// Run `attempt` again while it fails with a passing state, as long as the
@@ -745,12 +750,12 @@ where
         let last = tries >= TRANSIENT_DUMP_TRIES || start.elapsed() + pause >= budget;
         if last || !still_running().await {
             return Err(Error::System(format!(
-                "{msg} (CRIU found a socket with unread data; tried {tries} time(s) within {} s and it did not clear)",
+                "{msg} (CRIU encountered a transient condition; tried {tries} time(s) within {} s and it did not clear)",
                 budget.as_secs()
             )));
         }
         tracing::warn!(
-            "container dump met a socket with unread data (try {tries}); trying again: {msg}"
+            "container dump met a transient condition (try {tries}); trying again: {msg}"
         );
         tokio::time::sleep(pause).await;
     }
@@ -1447,6 +1452,14 @@ async fn prepare_dir(dir: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dump_seize_timeout_requires_a_blocked_task() {
+        let msg = "Timeout reached. Try to interrupt: 0; Unseizable non-zombie 3292 found, state D, err -1/4";
+        assert!(is_transient_dump_error(msg));
+        assert!(!is_transient_dump_error(&msg.replace("state D", "state R")));
+        assert!(!is_transient_dump_error("Timeout reached"));
+    }
+
     #[tokio::test]
     async fn dump_is_tried_again_while_a_socket_has_unread_data() {
         use std::sync::atomic::{AtomicU32, Ordering};

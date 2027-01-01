@@ -4,6 +4,8 @@ use horcrux_helper::ops::{execute, Ctx};
 use horcrux_helper::policy::Policy;
 use horcrux_helper::proto::{Code, Op, Request, VERSION};
 use serde_json::{json, Value};
+#[path = "support/script.rs"]
+mod script;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -44,8 +46,7 @@ impl Lab {
                 log = log.display()
             );
             let f = dir.path().join(name);
-            std::fs::write(&f, body).unwrap();
-            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            script::install(&f, body);
         }
         let mut ctx = Ctx::new(Policy::builtin());
         ctx.store.root = dir.path().to_owned();
@@ -80,15 +81,13 @@ impl Lab {
     }
     fn fake(&self, name: &str, body: &str) {
         let f = self.dir.path().join(name);
-        std::fs::write(
+        script::install(
             &f,
             format!(
                 "#!/bin/sh\necho \"{name} $@\" >> '{}'\n{body}\n",
                 self.log.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
     fn path(&self, p: &str) -> PathBuf {
         self.dir.path().join(p)
@@ -633,12 +632,10 @@ fn update_engine_runs_one_fixed_tool_with_a_typed_setting() {
     );
     // the daemon never takes a tool name from its environment
     let other = lab.path("other-tool");
-    std::fs::write(
+    script::install(
         &other,
         format!("#!/bin/sh\necho other >> '{}'\n", lab.log.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&other, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::env::set_var("HX_UP_TOOL", &other);
     std::env::set_var("HX_UP_ROOT", "/nonexistent");
     let r = lab.run(json!({"op":"update_engine","verb":"apply","setting":setting}));
