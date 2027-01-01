@@ -186,7 +186,13 @@ adb("shell", "settings", "put", "system", "user_rotation", "0")
 adb("shell", "am", "force-stop", PKG)
 adb("shell", "pm", "clear", PKG)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
-pw = find("password")
+pw = find("password", timeout=45)
+if pw is None:
+    # run 74049: the launch right after the emulator's first boot was thrown away by the system ("Force removing
+    # ActivityRecord", the launcher stayed on top); the app itself was fine. Start it once more.
+    adb("shell", "am", "force-stop", PKG)
+    adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
+    pw = find("password")
 check(pw is not None, "the sign-in screen has a password field")
 if pw is None:
     shot("mask-FAIL-no-field")
