@@ -49,13 +49,14 @@ fixes (a newer series is out; only one line is maintained) the page says so plai
   "... Updates is In-series and you are on series 0.1, which gets no more fixes. Set Updates to All ..." / "Version X exists on the Daily track; you follow Stable ..." /
   "Version X is available and will be installed by the next update run". The same text is `pending.text` in `horcrux-update-policy status --json`
   and `/api/system/updates/status` (`pending.reason`: `updates-none`, `series`, `track`, `next-run`). Silence was the real harm of the 0.1.x case.
-* **Installs from before 2026-12-31 heal by themselves.** The old policy tool (horcrux-autoupdate before -r22) rewrites its mask at the next sync (it no longer
-  sees the template, so its `# track stable` lines become `# updates in-series`) but its In-series check still hides `0.2.0_pre...`; that mask names only
-  `app-emulation/horcrux-bin` and `sys-apps/horcrux-release`, never `sys-apps/horcrux-autoupdate`. So the normal update (`emerge --sync; emerge -avuUND @world`, or the
-  scheduled run) first takes the new horcrux-autoupdate; its `pkg_postinst` applies the new policy at once (the mask is rewritten with the new rules), and when that
-  lets a newer manager through it says in one line "Version X is available and will be installed by the next update run. Run the update once more (horcrux update,
-  or emerge -avuUND @world); the scheduled update does it within the hour." and asks for a run at the next hourly trigger (`/var/lib/horcrux-autoupdate/run-again`,
-  used up by that run). The SECOND update brings the manager; nobody has to do anything but wait an hour, and nothing is silent.
+* **Installs from before 2026-12-31 heal by themselves (measured in a VM from the published gnome image, 2026-12-31).** The old policy tool (horcrux-autoupdate
+  before -r22) rewrites its mask at the next sync (it no longer sees the template, so it follows Daily and its `# track stable` lines become `# updates in-series`),
+  but its In-series check still hides `0.2.0_pre...`; the mask names only `app-emulation/horcrux-bin` and `sys-apps/horcrux-release`, never
+  `sys-apps/horcrux-autoupdate`. So the FIRST normal update (`emerge --sync; emerge -avuUND @world`, or the scheduled run) takes the new horcrux-autoupdate and the newest
+  build of the old series (`0.1.0_p202612261737`, which the old mask no longer hides). The new autoupdate's `pkg_postinst` applies the new policy at once (the mask is
+  rewritten with the new rules) and, when that lets a newer manager through, says in one line "Version X is available and will be installed by the next update run.
+  Run the update once more (horcrux update, or emerge -avuUND @world); the scheduled update does it within the hour." and asks for a run at the next hourly trigger
+  (`/var/lib/horcrux-autoupdate/run-again`, used up by that run). The SECOND update brings `0.2.0_pre...`; nobody has to do anything but wait an hour, and nothing is silent.
 * **The release alarm.** `gentoo/ci/check-default-install-updates.py` (run after every overlay publication by `overlay-sync.yml`, and as a unit test on every push) and the
   real-Portage `tools/update-policy-proof/overlay_resolves.py` (daily; `release_alarm`) install the stub of every build a published image can carry with the DEFAULT
   settings and require that the normal update takes the newest published horcrux-bin. While no release exists that is the newest daily, whatever the series. Red =
