@@ -105,6 +105,8 @@ KEYWORDS="amd64 arm64"
 #   and the ones our own binhost publishes: a binary the binhost cannot deliver at run time (it lags the tree, its index changed, a 5xx) is compiled, and on the
 #   slimmed gnome-light/XFCE images that died in configure: sys-auth/polkit-128-r1 "Can't find expat.h" (2026-12-18 baseline image). `--build CAT/PF` restores what
 #   one package needs. (A hook right before the build cannot do it: an emerge inside a running emerge never finishes.)
+# horcrux-restore-dev (-r27): the ~450 binary merges run with --jobs=N --load-average=N+2 and FEATURES parallel-fetch parallel-install (N = min(4, CPUs), HORCRUX_RESTORE_JOBS=1
+#   turns it off): the step took 33 to 42 min one package after the other (migrate-old-installs run 72583). Ordering by dependencies and the library check before the merge are unchanged.
 # /usr/sbin/horcrux-fix-modes (-r24): the image build copied a git checkout's directory modes (umask 002) onto /etc, /usr, /usr/bin, /usr/lib ... (Docker
 #   `COPY dir/ /`), so installed systems had them 0775 (sshd refuses certificate logins with a group-writable /etc; found on an installed owner machine 2026-12-30). The image
 #   build is fixed (common/normalize-fs-perms.sh); pkg_postinst repairs the installed systems, so a normal package update does it: the modes of /, /etc,

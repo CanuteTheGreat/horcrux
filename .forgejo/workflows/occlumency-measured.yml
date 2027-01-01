@@ -126,14 +126,21 @@ jobs:
           # static builds run on any guest: horcrux-measured (the program under test) and the branch's horcrux CLI (stands in for `role migrate` until the binhost carries it)
           cargo build --locked -p horcrux-measured -p horcrux-cli --release --target x86_64-unknown-linux-musl
           mkdir -p /tmp/mbin && cp target/x86_64-unknown-linux-musl/release/horcrux-measured target/x86_64-unknown-linux-musl/release/horcrux /tmp/mbin/
-      - name: Fetch the image
+      - name: Prepared image, stage A (old image installed, first boot finished), built once per image on this runner, else the saved one
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
+        env:
+          # the daily run walks the whole road from the published image and WRITES the image (tools/vmtest/vmtest/imgstore.py); the other runs start from it
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: |
-          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
-          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
-      - name: Install, seal, update, reboot, migrate, change keys
+          cd tools/vmtest
+          python3 -B -u -m vmtest.imgstore ensure --stage A --lineage 'measured-${{ matrix.name }}' --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' \
+            --recipe 'vmtest/recipes.py,scenarios/occlumency_measured.py::_spec+define_base' --input disk=80G --input cpus=4 \
+            --out /tmp/vmt-base --env-prefix MEASURED_BASE --files qcow2,key -- \
+            bash -c 'bash "$1/ci/vmt-fetch-iso.sh" "$2" "$3" /tmp/image.iso && python3 -B -u -m vmtest run scenarios/occlumency_measured.py --arg mode=base --arg iso=/tmp/image.iso --arg out_base="$4" --arg out_key="$5" --arg disk=80G --arg cpus=4 --arg mem=5120 --out "$6"; rc=$?; rm -f /tmp/image.iso; exit $rc' \
+            _ "$GITHUB_WORKSPACE" '${{ matrix.url }}' '${{ matrix.sha }}' @DISK@ @KEY@ /tmp/measured-out/stage-a-${{ matrix.name }}
+      - name: Seal, update, reboot, migrate, change keys (on an overlay of the prepared image)
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.name }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_measured.py --arg iso=/tmp/image.iso --arg mbin=/tmp/mbin/horcrux-measured --arg bin=/tmp/mbin/horcrux --arg pkgfiles="$GITHUB_WORKSPACE/gentoo/sys-apps/horcrux-measured/files" --arg migrate=1 --arg update=1 --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_measured.py --arg base=$MEASURED_BASE_DISK --arg key=$MEASURED_BASE_KEY --arg mbin=/tmp/mbin/horcrux-measured --arg bin=/tmp/mbin/horcrux --arg pkgfiles="$GITHUB_WORKSPACE/gentoo/sys-apps/horcrux-measured/files" --arg migrate=1 --arg update=1 --arg cpus=4 --arg mem=5120 --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
         if: always()
         run: |

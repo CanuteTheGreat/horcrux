@@ -46,13 +46,37 @@ GUESTS = ["web", "db"]
 PCRS = "0,1,2,3,4,5,6,7,8,9"
 
 
+def _spec(args, answers=None, key=None, base=None):
+    P = PROJECTS["horcrux"]
+    return NodeSpec(name="horcrux", mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 4)), iso=None if base else args["iso"], iso_media="usb", firmware="uefi", tpm=True,
+                    disks=[Disk(path=base) if base else Disk(args.get("disk", "60G"))], extra_drives=[] if base else [(answers, "usb")],
+                    nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=key, console="none", boot_timeout=420, cpu="host")
+
+
+def define_base(args):
+    """mode=base: STAGE A of the prepared images (vmtest/imgstore.py): the old image installed with the answer file of this scenario, first boot finished.
+    Written once per image + recipe by `python3 -m vmtest.imgstore ensure`; every run of the scenario then starts from an overlay of it (base=, key=)."""
+    from vmtest.recipes import build_stage_a
+    answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], preset=args.get("preset", "recommended"))
+    node = _spec(args, answers, key)
+
+    def run_base(m):
+        build_stage_a(m, m["horcrux"], args["out_base"], args["out_key"], key, install_timeout=int(args.get("install_timeout", 5400)),
+                      firstboot_timeout=int(args.get("firstboot_timeout", 2700)))
+    return Test("occlumency-measured-base", nodes=[node], run=run_base, timeout=7200, description="stage A: the old image installed and first-booted; the base of the measured-boot runs")
+
+
 def define(args):
+    if args.get("mode") == "base":
+        return define_base(args)
     project = "horcrux"
     P = PROJECTS[project]
-    answers, key = make_answers(project, fs="zfs", disks=["/dev/vda"], preset=args.get("preset", "recommended"))
-    node = NodeSpec(name=project, mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 4)), iso=args["iso"], iso_media="usb", firmware="uefi", tpm=True,
-                    disks=[Disk(args.get("disk", "60G"))], extra_drives=[(answers, "usb")],
-                    nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=key, console="none", boot_timeout=420, cpu="host")
+    base = args.get("base")            # a stage-A image of today (imgstore): no install here. Without it this run installs from `iso` itself: the daily full road.
+    if base:
+        node = _spec(args, key=args["key"], base=base)
+    else:
+        answers, key = make_answers(project, fs="zfs", disks=["/dev/vda"], preset=args.get("preset", "recommended"))
+        node = _spec(args, answers, key)
 
     def run(m):
         n = m[project]
@@ -82,7 +106,7 @@ def define(args):
         def reboot():
             n.execute("sync; reboot", 10)
             time.sleep(20)
-            n.q.expect(r"login:", n.T(900))
+            n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
             n.wait_for_ssh(600)
             n.wait_for_unit(P["svc"], 300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health")
@@ -108,11 +132,14 @@ def define(args):
             return n.succeed(f"cat {MNT}/marker.txt; sha256sum {MNT}/blob.bin | cut -d' ' -f1", timeout=60).split()
 
         # ---------------------------------------------------------------- 1. the old install
-        m.phase("install from the OLD image (no update yet)")
-        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)
+        if base:
+            m.phase("the OLD image, installed and first-booted earlier today (stage A: overlay of the prepared image, nothing is installed)")
+        else:
+            m.phase("install from the OLD image (no update yet)")
+            unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)   # vmtest: install-ok (the daily full road, and the builder of stage A)
         n.start()
         m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
-        n.wait_for_ssh(120)
+        n.wait_for_ssh(600 if base else 120)   # a prepared image on a busy host (run 73158, current-gnome: login in 1 min, ssh not there after 120 s)
         n.wait_for_unit(P["svc"], 300)
         n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 240, 3, "api health")
         init = n.init.name
@@ -431,7 +458,7 @@ done; sync""")
             subprocess.check_call(["virt-fw-vars", "-i", vars_raw, "-o", f"{w}/vars.fd", "--add-db", "11111111-2222-3333-4444-555555555555", f"{w}/c.pem"])
             n.use_uefi_vars(f"{w}/vars.fd")
             n.start()
-            n.q.expect(r"login:", n.T(900))
+            n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
             n.wait_for_ssh(600)
             n.wait_for_unit(P["svc"], 300)
             time.sleep(20)
@@ -456,7 +483,7 @@ done; sync""")
             n.q.wait_exit(n.T(180))
             n.use_uefi_vars(vars_raw)
             n.start()
-            n.q.expect(r"login:", n.T(900))
+            n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
             n.wait_for_ssh(600)
             time.sleep(30)
             m.check("the-old-state-no-longer-opens-it", not vault_open(), "")
@@ -465,5 +492,5 @@ done; sync""")
             shutil.rmtree(w, ignore_errors=True)
         save_proof()
 
-    return Test(f"occlumency-measured-{os.path.basename(args['iso'])}", nodes=[node], run=run, timeout=int(args.get("test_timeout", 36000)),
+    return Test(f"occlumency-measured-{os.path.basename(args.get('iso') or args.get('base') or 'image')}", nodes=[node], run=run, timeout=int(args.get("test_timeout", 36000)),
                 description="old image -> seal -> normal update -> still unlocks; bootloader change; migrated install; changed Secure Boot refuses; attestation")

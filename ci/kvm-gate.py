@@ -5,6 +5,7 @@ env: GITHUB_EVENT_NAME GITHUB_REF GITHUB_SHA GITHUB_REPOSITORY GITHUB_RUN_ID GIT
 Rules (writes run=true|false and why=... to $GITHUB_OUTPUT, prints the same; fails OPEN: any error means run=true):
   workflow_dispatch                 run (someone asked for it)
   head commit subject names a security fix (RUSTSEC, CVE-, security)  run at once
+  push that changes only workflow files, this one at most in retention-days / names / comments   skip (ci/vm-push-gate.py)
   push on main                      run unless a run of this workflow STARTED on main in the last --gap-h hours; the skipped commit is
                                     tested by the next scheduled run (below), so nothing is dropped, only found later (at most one gap + one night)
   schedule                          with --legs: when none of the rules below says run, run ONE leg, rotating by day of year (all legs
@@ -30,6 +31,12 @@ def _decide(a, env):
     try: subj = subprocess.run(["git", "log", "-1", "--format=%s"], capture_output=True, text=True, timeout=30).stdout
     except Exception: subj = ""
     if re.search(r"RUSTSEC|CVE-\d|security", subj, re.I): return True, "security fix goes first"
+    if ev == "push":
+        # PM 2026-12-31: a push that only touches workflow files (retention-days, names, comments) starts no VM test (ci/vm-push-gate.py)
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("vmpg", os.path.join(os.path.dirname(os.path.abspath(__file__)), "vm-push-gate.py")); vmpg = importlib.util.module_from_spec(sp); sp.loader.exec_module(vmpg)
+        run, why = vmpg.decide(".forgejo/workflows/" + a.workflow, env)
+        if not run: return False, why
     if ev == "push" and ref != "refs/heads/main": return True, "branch push: the job conditions decide"
     if ev not in ("push", "schedule"): return True, "event " + ev
     runs = api("/actions/runs?" + urllib.parse.urlencode({"workflow_id": a.workflow, "limit": 50}), tok).get("workflow_runs") or []

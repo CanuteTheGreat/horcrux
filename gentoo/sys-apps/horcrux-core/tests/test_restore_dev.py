@@ -347,5 +347,27 @@ class T(unittest.TestCase):
             self.assertFalse(os.path.exists(path))
 
 
+    def test_binary_merges_run_in_parallel_and_it_can_be_turned_off(self):
+        m = load()
+        with patch.dict(os.environ, {"HORCRUX_RESTORE_JOBS": "4"}):
+            self.assertEqual(m.parallel_opts(), ["--jobs=4", "--load-average=6"])
+        for off in ("1", "0x", "x"):
+            with patch.dict(os.environ, {"HORCRUX_RESTORE_JOBS": off}):
+                self.assertEqual(m.parallel_opts(), [])
+        with patch.dict(os.environ, {"HORCRUX_RESTORE_JOBS": ""}), patch("os.cpu_count", return_value=1):
+            self.assertEqual(m.parallel_opts(), [])
+        with patch.dict(os.environ, {"HORCRUX_RESTORE_JOBS": ""}), patch("os.cpu_count", return_value=24):
+            self.assertEqual(m.parallel_opts(), ["--jobs=4", "--load-average=6"])
+        seen = []
+
+        def runner(args, **kw):
+            seen.append(list(args))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        with patch.dict(os.environ, {"HORCRUX_RESTORE_JOBS": "3"}):
+            m.safe_binary_merge(["dev-libs/a:0"], lambda x: None, runner=runner, index={}, provided=set())
+        self.assertTrue(seen and all("--jobs=3" in a for a in seen), seen)
+        self.assertTrue(all("--nodeps" not in a for a in seen), "a parallel merge is ordered by dependencies: never --nodeps")
+
+
 if __name__ == "__main__":
     unittest.main()

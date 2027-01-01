@@ -54,6 +54,17 @@ import subprocess
 import sys
 import time
 
+def parallel_opts():
+    """`--jobs N --load-average N+2` for the BINARY merges (PM 2026-12-31: ~450 binaries were merged one after the other, 33 to 42 min). The merges are ordered by their
+    declared dependencies whatever --jobs says (never --nodeps there), and what is merged is judged before (safe_binary_merge), so only the speed changes.
+    HORCRUX_RESTORE_JOBS=1 turns it off, =N sets N; default min(4, CPUs); a one-CPU machine stays serial."""
+    try:
+        n = int(os.environ.get("HORCRUX_RESTORE_JOBS") or min(4, os.cpu_count() or 1))
+    except ValueError:
+        n = 1
+    return [f"--jobs={n}", f"--load-average={n + 2}"] if n >= 2 else []
+
+
 LOG = "/var/log/horcrux-restore-dev.log"
 LOG_KEEP = 20000
 STAMP = "var/lib/horcrux/restore-dev.json"
@@ -566,7 +577,7 @@ def safe_binary_merge(atoms, say, root="/", runner=None, index=None, provided=No
     """Merge binaries of `atoms` (from the binhost, with their declared dependencies: a library comes before its users) after proving that
     every binary the merge would install finds its shared libraries. Atoms whose plan is not safe are left out and named. Returns (merged, skipped)."""
     runner = runner or run       # looked up at call time (tests patch subprocess.run)
-    base = ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--color=n", "--nospinner", "--quiet-build=y"]
+    base = ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--color=n", "--nospinner", "--quiet-build=y"] + parallel_opts()
     index = index if index is not None else binhost_index(root)
     provided = provided if provided is not None else provided_sonames(root)
 
@@ -674,7 +685,7 @@ def repair_consumers(fix, say, root, a_root):
     Returns True when none of `fix` is broken afterwards."""
     def left():
         return set(broken_consumers(root)) & set(fix)
-    base = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
+    base = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"] + parallel_opts()
     miss = {so: pvs for so, pvs in missing_libs(root).items() if any(re.sub(r"-\d.*$", "", pv) in fix for pv in pvs)}
     prov = binhost_providers(root, miss)
     if prov:
@@ -860,6 +871,10 @@ def _main(a, say):
 
 def _work(a, say):
     rc = 0
+    if parallel_opts():
+        # parallel-fetch: the next binaries download while one is merged; parallel-install: merges do not queue on one global lock of the package database
+        # (without it --jobs only overlaps fetch and unpack). FEATURES of the environment stacks on the make.conf one.
+        os.environ["FEATURES"] = " ".join(x for x in (os.environ.get("FEATURES", ""), "parallel-fetch", "parallel-install") if x)
     try:
         broken_before = set(broken_consumers(a.root)) if not a.dry_run else set()
         if broken_before:

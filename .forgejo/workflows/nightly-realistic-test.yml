@@ -30,6 +30,20 @@ permissions:
   contents: read
 
 jobs:
+  gate:
+    # PM 2026-12-31: a push that changes only workflow files (retention-days, names, comments) must not start the VM test: ci/vm-push-gate.py says why a push is skipped.
+    # Only a push is judged; every other event, and every error, runs.
+    if: ${{ github.event_name == 'push' }}
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        run: python3 ci/vm-push-gate.py --workflow .forgejo/workflows/nightly-realistic-test.yml
   realistic-test:
     name: Realistic VM + Container + CNI test
     # kvm-x86_64 = rw-man-01's dedicated VM-test runner (ctg-infrastructure
@@ -38,6 +52,8 @@ jobs:
     # privileged job containers, so the CNI test's `unshare --mount` /
     # `ip netns` work. On the unprivileged linux-cross-x86_64 pool that test
     # was silently skipped every night and the VM boot ran under TCG.
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    needs: gate
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     # Covers compile + docker test + the (TCG-sized) qemu boot deadline in

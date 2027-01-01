@@ -24,12 +24,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  gate:
+    # PM 2026-12-31: a push that changes only workflow files (retention-days, names, comments) must not start the VM test: ci/vm-push-gate.py says why a push is skipped.
+    # Only a push is judged; every other event, and every error, runs.
+    if: ${{ github.event_name == 'push' }}
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        run: python3 ci/vm-push-gate.py --workflow .forgejo/workflows/vmtest.yml
   vmtest:
     # Main follows the path list. Branch pushes exercise edits to this workflow only.
     if: >-
-      github.event_name != 'push' || github.ref == 'refs/heads/main' ||
-      contains(toJSON(github.event.commits), '".forgejo/workflows/vmtest.yml"')
+      !cancelled() && needs.gate.outputs.run != 'false' && (github.event_name != 'push' || github.ref == 'refs/heads/main' ||
+      contains(toJSON(github.event.commits), '".forgejo/workflows/vmtest.yml"'))
     name: vmtest selftest + install smoke (KVM)
+    needs: gate
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170  # was 90: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard

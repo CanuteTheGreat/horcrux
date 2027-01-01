@@ -154,7 +154,7 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
             bg("etc-update", "( etc-update --automode -5 || dispatch-conf || true )", 600)
             n.execute("reboot", 10)
             time.sleep(20)
-            n.q.expect(r"login:", n.T(900))
+            n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
             boot_again()
         else:
             m.note("update-skipped", True, "update=0: no normal update was run in this leg")
@@ -214,7 +214,7 @@ mkdir -p /var/lib/horcrux/images; mv /root/g1.img /var/lib/horcrux/images/g1.img
         m.check("guest-and-sshd-unchanged", sig1 == guest_sig() and json.loads(sig0)["disk"] == json.loads(sig1)["disk"], f"{sig0} vs {sig1}")
         n.execute("reboot", 10)
         time.sleep(20)
-        n.q.expect(r"login:", n.T(900))
+        n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
         boot_again()
         # what to look at when this fails: the service unit's own state (enabled? active?) and WHICH fingerprint line or guest value moved
         if init == "systemd":

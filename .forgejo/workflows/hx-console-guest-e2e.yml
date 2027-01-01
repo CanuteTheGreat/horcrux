@@ -57,8 +57,24 @@ env:
   VIRTIO_WIN_SHA256: 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
 
 jobs:
+  gate:
+    # PM 2026-12-31: a push that changes only workflow files (retention-days, names, comments) must not start the VM test: ci/vm-push-gate.py says why a push is skipped.
+    # Only a push is judged; every other event, and every error, runs.
+    if: ${{ github.event_name == 'push' }}
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        run: python3 ci/vm-push-gate.py --workflow .forgejo/workflows/hx-console-guest-e2e.yml
   guest-e2e:
     name: Guest tools in Windows + Debian VMs through the browser client
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    needs: gate
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 330  # a runner that has no cached image yet also installs the cumulative update (ci/windows-test/updates.json, about 50 min in a nested KVM guest) on top of the Windows install; the runner's own job limit is 6 h

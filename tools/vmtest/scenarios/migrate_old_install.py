@@ -318,7 +318,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             rc, log = bg("etc-update", "etc-update --automode -5 || dispatch-conf || true", 600)
             n.execute("reboot", 10)
             time.sleep(20)
-            n.q.expect(r"login:", n.T(900))
+            n.q.expect(r"login:", n.T(120))   # a hint only: the ssh wait below decides. A 900 s wait here cost 15 min per reboot when the console no longer prints the prompt (run 443127: 6 reboots, 90 of 190 min)
             n.wait_for_ssh(600)
             n.wait_for_unit(P["svc"], 300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 300, 3, "api health after the update")

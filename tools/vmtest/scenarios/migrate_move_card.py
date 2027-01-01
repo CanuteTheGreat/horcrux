@@ -81,23 +81,17 @@ def outage(log, t0):
 
 
 def define_base(args):
-    """mode=base: install one Horcrux from an ISO (unattended, ZFS, UEFI) and keep its disk and its ssh key as the base of the cases"""
-    import shutil
-    import subprocess
-    from vmtest.recipes import make_answers, unattended_install
+    """mode=base: STAGE A of the prepared images (vmtest/imgstore.py): one Horcrux installed from an ISO (unattended, ZFS, UEFI), first boot finished,
+    powered off; its disk and its ssh key are the base of the cases. Written once per image + recipe by `python3 -m vmtest.imgstore ensure`
+    (the daily run writes it again from the published image); the cases take an overlay of it."""
+    from vmtest.recipes import build_stage_a, make_answers
     answers, key = make_answers("horcrux", fs="zfs", disks=["/dev/vda"], hostname="hxa.test.lan")
     node = NodeSpec(name="hxa", mem=int(args.get("mem", 4096)), cpus=3, iso=args["iso"], iso_media="usb", firmware="uefi", disks=[Disk("40G")], extra_drives=[(answers, "usb")],
                     nics=[Nic("user", forwards={"ssh": 22, "web": 8006})], ssh_key=key, console="none", boot_timeout=600, cpu="host")
 
     def run_base(m):
-        n = m["hxa"]
-        unattended_install(m, n)
-        m.check("base-installed", True, "")
-        subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], args["out_base"]])
-        shutil.copyfile(key, args["out_key"])
-        os.chmod(args["out_key"], 0o600)
-        m.check("base-written", os.path.getsize(args["out_base"]) > 1 << 29, args["out_base"])
-    return Test("migrate-move-card-base", nodes=[node], run=run_base, timeout=7200, description="one Horcrux installed from an ISO: its disk and key are the base of the move-card cases")
+        build_stage_a(m, m["hxa"], args["out_base"], args["out_key"], key)   # vmtest: install-ok (builds stage A, run through imgstore)
+    return Test("migrate-move-card-base", nodes=[node], run=run_base, timeout=7200, description="stage A: one Horcrux installed from an ISO and first-booted: its disk and key are the base of the move-card cases")
 
 
 def define(args):

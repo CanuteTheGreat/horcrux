@@ -33,8 +33,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  gate:
+    # PM 2026-12-31: a push that changes only workflow files (retention-days, names, comments) must not start the VM test: ci/vm-push-gate.py says why a push is skipped.
+    # Only a push is judged; every other event, and every error, runs.
+    if: ${{ github.event_name == 'push' }}
+    runs-on: linux-any
+    container: catthehacker/ubuntu:act-26.04
+    outputs:
+      run: ${{ steps.g.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: g
+        run: python3 ci/vm-push-gate.py --workflow .forgejo/workflows/gaming-handoff-e2e.yml
   gaming-handoff-e2e:
     name: Managed GPU hand-off + tuning in a nested VM (real KVM)
+    if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
+    needs: gate
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170  # was 60: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard

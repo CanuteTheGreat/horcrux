@@ -121,13 +121,16 @@ jobs:
           cp gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.initd gentoo/sys-apps/horcrux-netvm/files/horcrux-netvm.service $W/art/
           cp gentoo/sys-apps/horcrux-be/files/be.py $W/art/be.py
           cp keys/release-signing.asc $W/art/release-signing.asc
-      - name: Fetch the image and install the base machine
+      - name: Prepared image, stage A (installed, first boot finished), built once per image on this runner, else the saved one
+        env:
+          # the daily run walks the whole road from the published image and WRITES the image (tools/vmtest/vmtest/imgstore.py); the other runs start from it
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: |
-          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
-          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
-          cd tools/vmtest && python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg mode=base --arg iso=/tmp/image.iso \
-            --arg out_base=$W/base.qcow2 --arg out_key=$W/base.key --out $W/out-base
-          rm -f /tmp/image.iso
+          cd tools/vmtest
+          python3 -B -u -m vmtest.imgstore ensure --stage A --lineage 'move-card-${{ matrix.init }}' --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' \
+            --recipe 'vmtest/recipes.py,scenarios/migrate_move_card.py::define_base' --out $W/stage-a --env-prefix MC_BASE --files qcow2,key -- \
+            bash -c 'bash "$1/ci/vmt-fetch-iso.sh" "$2" "$3" /tmp/image.iso && python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg mode=base --arg iso=/tmp/image.iso --arg out_base="$4" --arg out_key="$5" --out "$6"; rc=$?; rm -f /tmp/image.iso; exit $rc' \
+            _ "$GITHUB_WORKSPACE" '${{ matrix.url }}' '${{ matrix.sha }}' @DISK@ @KEY@ $W/out-base
 
       - name: The cases (one fresh copy of the base each)
         run: |
@@ -137,7 +140,7 @@ jobs:
             if [ -n '${{ github.event.inputs.only }}' ] && [ '${{ github.event.inputs.only }}' != "$c" ]; then continue; fi
             echo "::group::case $c"
             python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg case=$c --arg init=${{ matrix.init }} \
-              --arg base=$W/base.qcow2 --arg key=$W/base.key --arg art=$W/art --out $W/out-$c || rc=1
+              --arg base=$MC_BASE_DISK --arg key=$MC_BASE_KEY --arg art=$W/art --out $W/out-$c || rc=1
             echo "::endgroup::"
             cat $W/out-$c/case.json 2>/dev/null || true; echo
           done

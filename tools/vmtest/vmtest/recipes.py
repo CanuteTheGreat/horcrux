@@ -5,6 +5,7 @@ Shared by install_smoke.py and every scenario that needs an installed Horcrux/Pa
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -94,3 +95,25 @@ def unattended_install(m, n, install_timeout=1700, update=True):
     n.eject_media()
     n.reset_nvram()
     n.update_after_boot = m if update else None      # packages.bring_up_to_date runs at the first horcrux-api wait_for_unit (vmtest/packages.py)
+
+
+def firstboot_over(n):
+    """the image's first boot is over: its tree sync (horcrux-firstboot, emerge-webrsync) no longer runs"""
+    return n.execute("! pgrep -f '[h]orcrux-firstboot' >/dev/null && ! pgrep -x emerge-webrsync >/dev/null", 30)[0] == 0
+
+
+def build_stage_a(m, n, out_base, out_key, key_path, install_timeout=5400, firstboot_timeout=2700):
+    """STAGE A of the prepared images (vmtest/imgstore.py): the published image installed, booted once, its first boot finished, powered off cleanly;
+    the disk is flattened into `out_base` and the ssh key the answer file authorises is copied to `out_key`. Used by the scenarios' `mode=base`.
+    A first boot that does not finish is an error: a half-prepared base must never be stored."""
+    unattended_install(m, n, install_timeout=install_timeout, update=False)
+    n.start()
+    n.q.expect(r"login:", n.T(120))                  # a hint only: ssh decides
+    n.wait_for_ssh(900)
+    n.wait_until(lambda: firstboot_over(n), firstboot_timeout, 15, "the first boot (tree sync) to finish")
+    n.execute("sync; poweroff", 15)
+    m.check("stage-a-powered-off", n.q.wait_exit(n.T(300)), "clean power off before the disk is copied")
+    subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], out_base])
+    shutil.copyfile(key_path, out_key)
+    os.chmod(out_key, 0o600)
+    m.check("stage-a-written", os.path.getsize(out_base) > 1 << 29, out_base)

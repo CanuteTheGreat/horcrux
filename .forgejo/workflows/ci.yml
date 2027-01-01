@@ -220,6 +220,11 @@ jobs:
           python3 ci/test-mutants-infra-kills.py
           bash ci/test-rustc-big-lock.sh   # the big-crate lock and the rustc peak-memory warning (ci/rustc-peak.py)
           bash ci/test-mem-probe.sh        # the per-crate memory probe, its budget and the 0.5 GiB headroom warning
+      - name: A VM scenario starts from a prepared image, it does not install one itself (ci/check-vmtest-installs.py; PM 2026-12-31) and the image store works
+        run: |
+          python3 -I ci/check-vmtest-installs.py
+          python3 -B -m unittest ci.test_vm_push_gate   # a push that only touches workflow files (retention, names, comments) starts no VM test
+          cd tools/vmtest && python3 -B -m unittest tests.test_imgstore
       - name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py; Ron 2026-12-23)
         run: |
           python3 ci/check-artifact-retention.py --selftest
