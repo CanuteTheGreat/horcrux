@@ -1111,7 +1111,34 @@ impl BackupManager {
             Undo::Resume
         };
 
-        let result = self.copy_container(rt, c, staging).await;
+        let result = async {
+            // Freezing userspace does not drain ext4 writeback through the
+            // loop device. Flush the mounted guest filesystem, not the host
+            // filesystem containing rootfs.raw. Keep errors inside the undo
+            // scope so even a failed flush resumes the guest.
+            #[cfg(feature = "lxc")]
+            if matches!(undo, Undo::Resume)
+                && c.runtime == ContainerRuntime::Lxc
+                && rt.lxc_path.join(&c.name).join("rootfs.raw").is_file()
+            {
+                let pid = cm
+                    .lxc()
+                    .get_container_info(&c.name)
+                    .await?
+                    .pid
+                    .ok_or_else(|| Error::System(format!("no init PID for frozen {}", c.name)))?;
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    use std::os::fd::AsRawFd;
+                    let root = std::fs::File::open(format!("/proc/{pid}/root"))?;
+                    nix::unistd::syncfs(root.as_raw_fd())
+                        .map_err(|e| Error::System(format!("flush frozen LXC filesystem: {e}")))
+                })
+                .await
+                .map_err(|e| Error::System(format!("LXC flush task failed: {e}")))??;
+            }
+            self.copy_container(rt, c, staging).await
+        }
+        .await;
 
         let restored = match undo {
             Undo::None => Ok(()),
