@@ -3,3 +3,7 @@
 x11-drivers/nvidia-drivers | image make.conf --usepkg-exclude (kernel module) | 2026-12-27
 app-crypt/libmd | official binhost lag: the tree's libmd-1.3.0 ebuild gained IUSE static-libs after the official binary was built (plan [ebuild R] -static-libs%); drop when the official binary carries the flag | 2026-12-31
 dev-libs/libbsd | official binhost lag: libbsd-0.11.8-r1 is in the tree, the official store still has only 0.11.8; drop when the official index lists -r1 | 2026-12-31
+dev-build/b2 | official binhost lag: new dep b2-5.6.2 is in the tree, the official store has no binary yet; drop when the official index lists it | 2027-01-01
+sys-apps/openrc | official binhost lag: openrc-0.64.5 is in the tree, the official store still has 0.64.4; drop when the official index lists 0.64.5 | 2027-01-01
+app-containers/incus | official binhost lag: plan shows incus-7.8 [ebuild rR] (tree changed after the official binary); drop when the official binary matches the tree | 2027-01-01
+app-containers/podman | official binhost lag: podman-6.2.0 is in the tree, the official store still has 6.1.4; drop when the official index lists 6.2.0 | 2027-01-01
