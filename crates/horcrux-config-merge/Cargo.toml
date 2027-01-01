@@ -7,6 +7,7 @@ license.workspace = true
 description = "Three-way merge of a shipped TOML default into the live /etc file (same module as Patronus patronus-config::config_merge)"
 
 [dependencies]
+horcrux-private-tmp = { path = "../horcrux-private-tmp" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

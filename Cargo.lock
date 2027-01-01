@@ -3135,6 +3135,7 @@ dependencies = [
  "horcrux-nas",
  "horcrux-netvm",
  "horcrux-policy",
+ "horcrux-private-tmp",
  "horcrux-sdn",
  "horcrux-storage",
  "horcrux-svcvm",
@@ -3217,6 +3218,7 @@ dependencies = [
  "horcrux-k8s",
  "horcrux-monitoring",
  "horcrux-policy",
+ "horcrux-private-tmp",
  "horcrux-sdn",
  "horcrux-storage",
  "horcrux-vm",
@@ -3357,6 +3359,7 @@ dependencies = [
  "horcrux-measured",
  "horcrux-netvm",
  "horcrux-policy",
+ "horcrux-private-tmp",
  "horcrux-svcvm",
  "indicatif",
  "libc",
@@ -3384,6 +3387,7 @@ dependencies = [
  "horcrux-core",
  "horcrux-helper",
  "horcrux-monitoring",
+ "horcrux-private-tmp",
  "hostname",
  "num_cpus",
  "reqwest",
@@ -3412,6 +3416,7 @@ name = "horcrux-config-merge"
 version = "0.2.0-dev"
 dependencies = [
  "chrono",
+ "horcrux-private-tmp",
  "serde",
  "serde_json",
  "tempfile",
@@ -3428,6 +3433,7 @@ dependencies = [
  "futures",
  "hex",
  "horcrux-common",
+ "horcrux-private-tmp",
  "horcrux-turn",
  "http 1.5.0",
  "rcgen",
@@ -3465,6 +3471,7 @@ dependencies = [
  "hex",
  "horcrux-common",
  "horcrux-core",
+ "horcrux-private-tmp",
  "horcrux-vm",
  "nix 0.29.0",
  "rand 0.8.8",
@@ -3535,6 +3542,7 @@ dependencies = [
  "hex",
  "horcrux-console-client",
  "horcrux-media",
+ "horcrux-private-tmp",
  "libloading",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
@@ -3567,6 +3575,7 @@ name = "horcrux-guest-tools"
 version = "0.2.0-dev"
 dependencies = [
  "horcrux-guest-proto",
+ "horcrux-private-tmp",
  "libc",
  "opus",
  "opusic-sys",
@@ -3581,6 +3590,7 @@ version = "0.2.0-dev"
 dependencies = [
  "horcrux-common",
  "horcrux-isolate",
+ "horcrux-private-tmp",
  "nix 0.29.0",
  "serde",
  "serde_json",
@@ -3720,6 +3730,7 @@ dependencies = [
  "base64 0.22.1",
  "hex",
  "horcrux-helper",
+ "horcrux-private-tmp",
  "horcrux-vm",
  "libc",
  "ring",
@@ -3745,6 +3756,14 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "uuid",
+]
+
+[[package]]
+name = "horcrux-private-tmp"
+version = "0.2.0-dev"
+dependencies = [
+ "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -3803,6 +3822,7 @@ name = "horcrux-svcvm"
 version = "0.2.0-dev"
 dependencies = [
  "horcrux-netvm",
+ "horcrux-private-tmp",
  "horcrux-vm",
  "libc",
  "serde",
@@ -3958,6 +3978,7 @@ dependencies = [
  "horcrux-helper",
  "horcrux-isolate",
  "horcrux-media",
+ "horcrux-private-tmp",
  "horcrux-relay",
  "horcrux-turn",
  "hyper",

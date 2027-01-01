@@ -230,17 +230,14 @@ fn change(
     if let Some(c) = comment {
         store.comment = c;
     }
-    let tmp = root.join(format!(".edit-{}", std::process::id()));
-    let mut file = fs::File::create_new(&tmp)?;
     let bytes = serde_json::to_vec_pretty(&store)?;
-    let result = file
-        .write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .and_then(|_| fs::rename(&tmp, path));
-    if result.is_err() {
-        let _ = fs::remove_file(tmp);
-    }
-    result?;
+    // the registry file keeps its mode; the new content comes in through a private temporary file of its own
+    // (created new, fsync, rename), so a crashed or parallel edit never leaves or shares a fixed ".edit-<pid>" name
+    let mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&path).map(|m| m.permissions().mode() & 0o7777).unwrap_or(0o644)
+    };
+    horcrux_private_tmp::write_atomic(&path, &bytes, Some(mode))?;
     details(&store)
 }
 
@@ -319,5 +316,29 @@ mod tests {
         change(&root, "store", None).unwrap();
         assert!(list(&root).unwrap().is_empty());
         assert_eq!(fs::read(path.join("backup")).unwrap(), b"data");
+    }
+
+    #[test]
+    fn sixteen_threads_editing_one_datastore_leave_a_whole_file_and_no_temporary_file() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("config");
+        let path = d.path().join("data");
+        create(&root, "store".into(), path, Compression::Dedup, String::new()).unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|t| {
+                let root = root.clone();
+                std::thread::spawn(move || {
+                    for n in 0..10 {
+                        change(&root, "store", Some((None, Some(format!("t{t}-{n}"))))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert!(load(&root, "store").unwrap().comment.starts_with('t'));
+        let names: Vec<_> = fs::read_dir(&root).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names.len(), 1, "left in the registry: {names:?}");
     }
 }

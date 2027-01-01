@@ -174,14 +174,10 @@ impl Store {
     }
     pub fn save(&self, s: &State) -> Result<(), String> {
         std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-        let tmp = self.dir.join(format!(".state.tmp{}", std::process::id()));
         let data = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-        {
-            let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-            f.write_all(&data).map_err(|e| e.to_string())?;
-            f.sync_all().map_err(|e| e.to_string())?;
-        }
-        std::fs::rename(&tmp, self.state_path()).map_err(|e| e.to_string())
+        // a temporary file of its own (two savers never share one), fsync, rename
+        horcrux_private_tmp::write_atomic(&self.state_path(), &data, Some(0o644))
+            .map_err(|e| e.to_string())
     }
     /// Load, change, save under the lock.
     pub fn update<T>(&self, f: impl FnOnce(&mut State) -> Result<T, String>) -> Result<T, String> {

@@ -37,6 +37,7 @@ fn get_cpu_samples() -> &'static Mutex<HashMap<String, CpuSample>> {
 fn current_timestamp_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
+        // temp-name-ok: a sample timestamp for a rate calculation, not a name
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0)
 }

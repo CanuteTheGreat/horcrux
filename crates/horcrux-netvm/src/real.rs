@@ -401,6 +401,7 @@ pub fn run(cfg_path: &str) -> Result<(), String> {
     let _ = std::fs::create_dir_all(crate::status::RUN_DIR);
     let _ = std::fs::write(
         Path::new(crate::status::RUN_DIR).join(SUPERVISOR_PID),
+        // temp-name-ok: the pid is the CONTENT of the supervisor pid file (fixed name in the service's own run dir), not a name
         std::process::id().to_string(),
     );
     if cfg.update_proxy.enabled {

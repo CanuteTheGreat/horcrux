@@ -377,6 +377,7 @@ fn run(
                     threads,
                 );
             }
+            // temp-name-ok: a presentation timestamp of a video frame, not a name
             let pts = (t0.elapsed().as_nanos() / 100) as i64;
             let units = match enc.encode(&nv12, pts) {
                 Ok(u) => u,

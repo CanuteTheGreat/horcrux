@@ -617,33 +617,12 @@ pub fn cloud_init_iso(
     iso_of_files(ctx, path, "cidata", ".cidata", &files, vm)
 }
 
-/// A new, empty staging directory below `parent`, for one request only. The name carries a counter: two requests in the same
-/// nanosecond got the same name (main run 74152), and the old code then removed the directory of the other request. A
-/// directory that is already there is never touched, the next number is taken.
+/// A new, empty, private (0700) staging directory below `parent`, for one request only. Two requests in the same nanosecond got the
+/// same name (main run 74152), and the old code then removed the directory of the other request. The name is now counter + random
+/// (horcrux-private-tmp), a directory that is already there is never touched and never removed: a new name is drawn.
 fn new_stage_dir(parent: &std::path::Path, prefix: &str) -> Result<std::path::PathBuf, OpError> {
-    use std::os::unix::fs::DirBuilderExt;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    for _ in 0..16 {
-        let stage = parent.join(format!(
-            "{prefix}-{}-{nanos}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        match std::fs::DirBuilder::new().mode(0o700).create(&stage) {
-            Ok(()) => return Ok(stage),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(OpError::failed(format!("{}: {e}", stage.display()))),
-        }
-    }
-    Err(OpError::failed(format!(
-        "{}: no free name for a staging directory",
-        parent.display()
-    )))
+    horcrux_private_tmp::create_dir_in(parent, prefix)
+        .map_err(|e| OpError::failed(format!("{}: staging directory: {e}", parent.display())))
 }
 
 /// The unattended-install disc: one file, volume id `HXANSWERS`.

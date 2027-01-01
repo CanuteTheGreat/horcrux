@@ -12,6 +12,7 @@ impl MetricsCollector {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
+            // temp-name-ok: a metric timestamp sent to the collector, not a name
             .as_nanos() as u64;
 
         let mut metrics = Vec::new();
@@ -108,6 +109,7 @@ impl MetricsCollector {
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
+            // temp-name-ok: a metric timestamp sent to the collector, not a name
             .as_nanos() as u64;
 
         vec![

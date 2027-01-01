@@ -22,6 +22,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 /// Tags of copies running in this process; their jobs/nodes are not stale.
+/// `hxbk` + 8 random hex digits, no clock and no process id: two copies of one guest at once cannot share a tag.
+fn new_copy_tag() -> Result<String> {
+    let h = horcrux_private_tmp::secret_hex()
+        .map_err(|e| horcrux_common::Error::System(format!("no random tag for the copy: {e}")))?;
+    Ok(format!("hxbk{}", &h[..8]))
+}
+
 fn active() -> &'static Mutex<HashSet<String>> {
     static A: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
     A.get_or_init(Default::default)
@@ -200,10 +207,7 @@ pub async fn live_copy_disks_with_speed(
     use horcrux_common::Error;
     recover_stale(sock).await?;
     // QEMU node names are at most 31 characters.
-    let tag = format!(
-        "hxbk{:08x}",
-        (std::process::id() << 16) ^ chrono::Utc::now().timestamp_subsec_micros()
-    );
+    let tag = new_copy_tag()?;
     active()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -281,4 +285,29 @@ pub async fn live_copy_disks_with_speed(
     guard.armed = false;
     run?;
     detached
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use super::new_copy_tag;
+
+    #[test]
+    fn sixteen_threads_get_different_copy_tags_that_fit_a_qemu_node_name() {
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..200)
+                        .map(|_| new_copy_tag().unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: std::collections::HashSet<String> =
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert!(
+            all.len() >= 16 * 200 - 2,
+            "32-bit random tags: a repeat in 3200 draws is ~0.1% likely"
+        );
+        assert!(all.iter().all(|t| format!("{t}-t10").len() <= 31));
+    }
 }

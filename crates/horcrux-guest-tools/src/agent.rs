@@ -224,5 +224,6 @@ pub fn now_us() -> u64 {
     static T0: OnceLock<std::time::Instant> = OnceLock::new();
     T0.get_or_init(std::time::Instant::now)
         .elapsed()
+        // temp-name-ok: microseconds since the agent started (a timestamp on frames), not a name
         .as_micros() as u64
 }

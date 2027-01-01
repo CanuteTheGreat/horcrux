@@ -790,17 +790,17 @@ pub fn stream_data_records(dump: &str) -> Option<u64> {
     (seen >= 3).then_some(total)
 }
 
+/// `<snap>-hxverify-<counter>-<random>`: no two requests get the same name (two in the same nanosecond did), nobody can guess it
+/// to take the name first, and `zfs snapshot` refuses a name that exists, so the one destroyed afterwards is always our own.
+fn temp_snapshot_name(snap: &str) -> Option<String> {
+    let tok = horcrux_private_tmp::token().ok()?.replace('.', "-");
+    Some(format!("{snap}-hxverify-{tok}"))
+}
+
 /// Data records in the incremental send stream from `ds@snap` to a temporary snapshot of `ds` taken now (None: any step failed).
 fn stream_records_since(ctx: &Ctx, ds: &str, snap: &str) -> Option<u64> {
     use std::process::{Command, Stdio};
-    let tmp = format!(
-        "{snap}-hxverify-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
+    let tmp = temp_snapshot_name(snap)?;
     let tmp_full = format!("{ds}@{tmp}");
     let tool = adopt_zfs(ctx);
     run(&tool, &["snapshot", "--", &tmp_full]).ok()?;
@@ -1086,5 +1086,30 @@ mod adopt_tests {
             ),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod temp_name_tests {
+    use super::temp_snapshot_name;
+
+    #[test]
+    fn sixteen_threads_never_get_the_same_temporary_snapshot_name() {
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    (0..200)
+                        .map(|_| temp_snapshot_name("daily").unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let all: std::collections::HashSet<String> =
+            hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        assert_eq!(all.len(), 16 * 200);
+        // a snapshot name is letters, digits and `_-.:` only
+        assert!(all.iter().all(|n| n
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-.:".contains(c))));
     }
 }

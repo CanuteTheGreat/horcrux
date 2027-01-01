@@ -183,6 +183,7 @@ impl AlertManager {
     async fn push_history(&self, alert: Alert) {
         let mut history = self.alert_history.write().await;
         // Ordered, unique key: nanoseconds, bumped past the last entry's.
+        // temp-name-ok: the key is bumped past the last entry's on the next lines, so it is unique; an ordered history key, not a file name
         let now = chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0) as u128;
         let last = history
             .last()

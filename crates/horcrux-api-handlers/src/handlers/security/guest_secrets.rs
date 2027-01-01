@@ -321,14 +321,9 @@ impl Vault {
 
     pub async fn audit(&self, actor: &str, action: &str, name: &str, detail: &str) {
         let ts = now();
-        // ordered, unique id: seconds + a counter from the table size is racy,
-        // so use nanoseconds
-        let id = format!(
-            "{:020}",
-            chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .unwrap_or(ts * 1_000_000_000)
-        );
+        // ordered, unique id: the process-wide unique, growing nanosecond stamp (two audits in the same nanosecond got
+        // the same id, and the second replaced the first)
+        let id = format!("{:020}", horcrux_private_tmp::unique_nanos());
         let e = GuestSecretAudit {
             ts,
             actor: actor.into(),

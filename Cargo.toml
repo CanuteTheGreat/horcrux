@@ -37,6 +37,7 @@ members = [
     "horcrux-mobile",
     "horcrux-common",
     "crates/horcrux-config-merge",
+    "crates/horcrux-private-tmp",
     "horcrux-cli",
     "terraform-provider-horcrux",
 ]

@@ -201,6 +201,7 @@ pub fn available(cfg: &Config) -> bool {
 }
 
 fn now_ns(t0: Instant) -> u64 {
+    // temp-name-ok: a clock reading used as a frame timestamp, not a name
     t0.elapsed().as_nanos() as u64 + 1
 }
 

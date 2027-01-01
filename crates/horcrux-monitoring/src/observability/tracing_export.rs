@@ -43,6 +43,7 @@ impl SpanBuilder {
         let start_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
+            // temp-name-ok: a span timestamp sent to the collector, not a name
             .as_nanos() as u64;
 
         Self {
@@ -85,6 +86,7 @@ impl SpanBuilder {
         let end_time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
+            // temp-name-ok: a span timestamp sent to the collector, not a name
             .as_nanos() as u64;
 
         TraceSpan {
