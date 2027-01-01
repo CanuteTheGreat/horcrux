@@ -1,4 +1,5 @@
-//! One helper-owned, read-only mount at a time. The request cannot name a device, filesystem, mount options, destination or
+//! Helper-owned, read-only mounts, each in a directory of its own (at most [`MAX_SCANS`] at a time; a fifth is answered "waiting for
+//! another scan" at once, and so is a request that arrives while another is still being attached). The request cannot name a device, filesystem, mount options, destination or
 //! unmount target. A raw image gets a read-only loop device; a qcow2 (or other virtual disk) image is attached read-only to a free
 //! `/dev/nbdN` by `qemu-nbd`, which is disconnected again at the end. In the daemon only a closed regular image below a scan root is
 //! accepted; a root API that calls the operation in-process (`!ctx.enforce`) may also name a block device, as it did before.
@@ -11,6 +12,12 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
 };
+
+/// How many scan or import mounts are held at the same time.
+pub const MAX_SCANS: usize = 4;
+
+/// What the user reads when no slot is free (the API waits and asks again before it shows this).
+pub const WAITING: &str = "waiting for another scan: the helper is busy with another scan or import mount, try again in a moment";
 
 fn tool(ctx: &Ctx, name: &str, args: &[&str]) -> Result<String, OpError> {
     let out = own::run_raw(&own::san_tool(ctx, name), args, 30)?;
@@ -186,11 +193,18 @@ pub fn mount(ctx: &Ctx, image: &AbsPath, ro: bool) -> OpResult {
         meta
     };
     let source = source_of(ctx, path, &meta)?;
-    let mut lease = ctx.scan.lock().unwrap_or_else(|e| e.into_inner());
-    if lease.is_some() {
-        return Err(OpError::refused("a scan is active"));
-    }
-    let mount = ctx.store.root.join("run/horcrux-scan");
+    // one attach at a time (the free nbd device is picked from sysfs); another request is not left hanging behind it
+    let _attaching = ctx
+        .scan_attach
+        .try_lock()
+        .map_err(|_| OpError::refused(WAITING))?;
+    let mount = {
+        let lease = ctx.scan.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = (0..MAX_SCANS)
+            .find(|i| !lease.iter().any(|(m, _)| *m == slot_dir(ctx, *i)))
+            .ok_or_else(|| OpError::refused(WAITING))?;
+        slot_dir(ctx, slot)
+    };
     std::fs::create_dir(&mount).map_err(|_| OpError::refused("scan directory busy"))?;
     let mp = mount
         .to_str()
@@ -267,8 +281,22 @@ pub fn mount(ctx: &Ctx, image: &AbsPath, ro: bool) -> OpResult {
         let _ = std::fs::remove_dir(&mount);
     }
     let held = result?;
-    *lease = Some(held);
-    Ok(serde_json::json!({"mountpoint":mp}))
+    let mp_s = mount.to_string_lossy().into_owned();
+    ctx.scan
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((mount, held));
+    Ok(serde_json::json!({"mountpoint":mp_s}))
+}
+
+/// The mount directory of slot `i`: the first keeps the name it always had.
+fn slot_dir(ctx: &Ctx, i: usize) -> std::path::PathBuf {
+    let base = ctx.store.root.join("run");
+    if i == 0 {
+        base.join("horcrux-scan")
+    } else {
+        base.join(format!("horcrux-scan-{i}"))
+    }
 }
 
 fn encrypted(fs: &str) -> Option<&'static str> {
@@ -279,15 +307,23 @@ fn encrypted(fs: &str) -> Option<&'static str> {
     }
 }
 
-pub fn unmount(ctx: &Ctx) -> OpResult {
+pub fn unmount(ctx: &Ctx, mountpoint: Option<&AbsPath>) -> OpResult {
     let mut lease = ctx.scan.lock().unwrap_or_else(|e| e.into_inner());
-    let held = lease
-        .clone()
-        .ok_or_else(|| OpError::refused("no helper scan"))?;
-    let mount = ctx.store.root.join("run/horcrux-scan");
+    let at = match mountpoint {
+        Some(m) => lease.iter().position(|(d, _)| d.as_path() == m.as_path()),
+        None if lease.len() == 1 => Some(0),
+        None if lease.is_empty() => None,
+        None => {
+            return Err(OpError::refused(
+                "several scans are held: name the mount point",
+            ))
+        }
+    }
+    .ok_or_else(|| OpError::refused("no helper scan"))?;
+    let (mount, held) = lease[at].clone();
     tool(ctx, "umount", &[&mount.to_string_lossy()])?;
     release(ctx, &held)?;
-    *lease = None;
+    lease.remove(at);
     std::fs::remove_dir(mount).map_err(|e| OpError::failed(e.to_string()))?;
     Ok(serde_json::json!({}))
 }

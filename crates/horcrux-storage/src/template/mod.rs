@@ -601,6 +601,7 @@ impl TemplateManager {
                 vm_id,
                 src_format: None,
                 from_snapshot: None,
+                progress: false,
             },
         };
         crate::storage::helper::call(op).await?;

@@ -80,6 +80,26 @@ pub(super) fn mounted_at(ctx: &Ctx, dir: &Path) -> Option<String> {
     })
 }
 
+/// What `/proc/self/mountinfo` says about the mount at `dir`: (file system type, source, st_dev as `major:minor`). The last entry
+/// wins (the one on top).
+pub(super) fn mountinfo_at(ctx: &Ctx, dir: &Path) -> Option<(String, String, String)> {
+    let text = std::fs::read_to_string(&ctx.store.proc_mountinfo).ok()?;
+    let want = dir.to_str()?;
+    text.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split(' ').collect();
+            let sep = f.iter().position(|w| *w == "-")?;
+            (f.len() > sep + 2 && f.len() > 5 && unescape(f[4]) == want).then(|| {
+                (
+                    f[sep + 1].to_string(),
+                    f[sep + 2].to_string(),
+                    f[2].to_string(),
+                )
+            })
+        })
+        .next_back()
+}
+
 fn unescape(s: &str) -> String {
     s.replace("\\040", " ")
         .replace("\\011", "\t")

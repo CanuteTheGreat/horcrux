@@ -102,7 +102,19 @@ pub fn handle(mut s: UnixStream, ctx: &Ctx) {
         // the whole frame has FRAME_TIMEOUT per read; a trickle cannot extend it past MAX_FRAME bytes
         match proto::read_frame(&mut s) {
             Ok(Some(req)) => {
+                // an operation that can tell how far it is (an image conversion) sends interim frames before its answer
+                let id = req.id;
+                let listens = matches!(
+                    req.call,
+                    crate::proto::Op::ImageConvert { progress: true, .. }
+                );
+                if let (true, Ok(mut w)) = (listens, s.try_clone()) {
+                    crate::ops::own::set_progress_sink(Some(Box::new(move |p| {
+                        let _ = proto::write_frame(&mut w, &Reply::progress(id, p));
+                    })));
+                }
                 let reply = execute(ctx, req);
+                crate::ops::own::set_progress_sink(None);
                 if proto::write_frame(&mut s, &reply).is_err() {
                     return;
                 }

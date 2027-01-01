@@ -146,7 +146,7 @@ pub async fn verified_image(
     report: &(dyn Fn(f32) + Sync),
 ) -> Result<(), ApiError> {
     let d = dst.to_string_lossy();
-    qemu_img(&["convert", "-f", fmt, "-O", "qcow2", src, &d]).await?;
+    convert_with_progress(fmt, src, &d, report).await?;
     qemu_img(&["compare", "-U", "-f", fmt, "-F", "qcow2", src, &d]).await?;
     tokio::fs::File::open(dst).await?.sync_all().await?;
     report(1.0);
@@ -156,19 +156,70 @@ pub async fn verified_image(
 /// The longest an image import may take: the client waits this long for a convert or compare.
 const IMAGE_SECS: u64 = 4 * 3600 + 600;
 
+/// `qemu-img convert` of an import, with the percentage the tool prints: the helper sends it as it goes (interim frames; in process
+/// the same code reads the tool's output) and `report` gets it as a fraction (0 to 1) on the import page and in the job the
+/// command line shows.
+async fn convert_with_progress(
+    fmt: &str,
+    src: &str,
+    dst: &str,
+    report: &(dyn Fn(f32) + Sync),
+) -> Result<(), ApiError> {
+    use horcrux_helper::client;
+    let mut op = typed_op(&["convert", "-f", fmt, "-O", "qcow2", src, dst])?;
+    if let horcrux_helper::proto::Op::ImageConvert { progress, .. } = &mut op {
+        *progress = true;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<f32>();
+    let job = tokio::task::spawn_blocking(move || {
+        client::backend().call_progress(
+            op,
+            std::time::Duration::from_secs(IMAGE_SECS),
+            Some(Box::new(move |p| {
+                let _ = tx.send(p);
+            })),
+        )
+    });
+    // the channel closes when the call ends (the sink is dropped with it)
+    while let Some(p) = rx.recv().await {
+        report((p / 100.0).clamp(0.0, 1.0));
+    }
+    job.await
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+        .map_err(|e| ApiError::Internal(qemu_img_error("convert", &e.to_string())))?;
+    Ok(())
+}
+
 /// One `qemu-img` request of the import page, as a typed operation: the helper daemon runs it (its own checks apply), a root API
 /// runs the same code in this process with the tool's own answers. Only the argument layouts the import uses are known.
 pub async fn qemu_img(args: &[&str]) -> Result<String, ApiError> {
-    use horcrux_helper::{
-        client,
-        proto::{AbsPath, ImageFormat, Op, SourceFormat},
-    };
+    use horcrux_helper::client;
+    let op = typed_op(args)?;
+    let verb = args[0].to_string();
+    use horcrux_helper::proto::Op;
+    let long = matches!(op, Op::ImageConvert { .. } | Op::ImageCompare { .. });
+    let result = tokio::task::spawn_blocking(move || {
+        if long {
+            client::backend().call_within(op, std::time::Duration::from_secs(IMAGE_SECS))
+        } else {
+            client::backend().call(op)
+        }
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(|e| ApiError::Internal(qemu_img_error(&verb, &e.to_string())))?;
+    Ok(result["text"].as_str().unwrap_or_default().to_owned())
+}
+
+/// The typed operation of one of the `qemu-img` argument layouts the import uses.
+fn typed_op(args: &[&str]) -> Result<horcrux_helper::proto::Op, ApiError> {
+    use horcrux_helper::proto::{AbsPath, ImageFormat, Op, SourceFormat};
     let path = |s: &str| AbsPath::new(s).map_err(|e| ApiError::BadRequest(e.to_string()));
     let format = |s: &str| {
         serde_json::from_value::<SourceFormat>(serde_json::Value::String(s.into()))
             .map_err(|_| ApiError::BadRequest(format!("unsupported image format {s:?}")))
     };
-    let op = match args {
+    Ok(match args {
         ["info", "--output=json", src] => Op::ImageInfo { path: path(src)? },
         ["compare", "-U", "-f", fmt, "-F", "qcow2", src, dst] => Op::ImageCompare {
             src: path(src)?,
@@ -182,6 +233,7 @@ pub async fn qemu_img(args: &[&str]) -> Result<String, ApiError> {
             src_format: Some(format(fmt)?),
             vm_id: None,
             from_snapshot: None,
+            progress: false,
         },
         ["resize", "-f", "qcow2", dst, size] => Op::ImageResize {
             path: path(dst)?,
@@ -193,20 +245,7 @@ pub async fn qemu_img(args: &[&str]) -> Result<String, ApiError> {
                 .ok_or_else(|| ApiError::BadRequest("invalid disk size".into()))?,
         },
         _ => return Err(ApiError::BadRequest("unsupported image operation".into())),
-    };
-    let verb = args[0].to_string();
-    let long = matches!(op, Op::ImageConvert { .. } | Op::ImageCompare { .. });
-    let result = tokio::task::spawn_blocking(move || {
-        if long {
-            client::backend().call_within(op, std::time::Duration::from_secs(IMAGE_SECS))
-        } else {
-            client::backend().call(op)
-        }
     })
-    .await
-    .map_err(|e| ApiError::Internal(e.to_string()))?
-    .map_err(|e| ApiError::Internal(qemu_img_error(&verb, &e.to_string())))?;
-    Ok(result["text"].as_str().unwrap_or_default().to_owned())
 }
 
 /// Removes the temporary files on every exit path.

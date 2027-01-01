@@ -161,7 +161,13 @@ fn service_policy_precedes_every_tool() {
         .unwrap();
     }
     assert_eq!(run(request(true)).code, Code::Ok);
-    assert_eq!(run(request(true)).code, Code::Refused);
+    // a second scan has its own mount directory; an unmount of two has to name one
+    assert_eq!(run(request(true)).code, Code::Ok);
+    assert_eq!(run(json!({"op":"scan_unmount"})).code, Code::Refused);
+    assert_eq!(
+        run(json!({"op":"scan_unmount","mountpoint":dir.path().join("run/horcrux-scan-1")})).code,
+        Code::Ok
+    );
     assert_eq!(run(json!({"op":"scan_unmount"})).code, Code::Ok);
     assert_eq!(
         run(json!({"op":"sys_group_member","group":"horcrux-audit","user":"alice","add":true}))

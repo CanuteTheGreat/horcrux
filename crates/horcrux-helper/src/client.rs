@@ -67,14 +67,30 @@ impl Backend {
     }
 
     pub fn call_within(&self, op: Op, limit: Duration) -> Result<serde_json::Value, HelperError> {
+        self.call_progress(op, limit, None)
+    }
+
+    /// As [`call_within`](Self::call_within); `progress` gets the percentage (0 to 100) of an operation that reports one (an image
+    /// conversion), in the daemon from its interim frames, in process from the same code.
+    pub fn call_progress(
+        &self,
+        op: Op,
+        limit: Duration,
+        progress: Option<Box<dyn FnMut(f32)>>,
+    ) -> Result<serde_json::Value, HelperError> {
         let req = Request {
             v: VERSION,
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             call: op,
         };
         let reply = match self {
-            Backend::Direct(ctx) => execute(ctx, req),
-            Backend::Socket(p) => roundtrip(p, &req, limit)?,
+            Backend::Direct(ctx) => {
+                crate::ops::own::set_progress_sink(progress);
+                let r = execute(ctx, req);
+                crate::ops::own::set_progress_sink(None);
+                r
+            }
+            Backend::Socket(p) => roundtrip(p, &req, limit, progress)?,
         };
         if reply.code == Code::Ok {
             Ok(reply.data)
@@ -96,14 +112,27 @@ fn unreachable(m: impl Into<String>) -> HelperError {
     }
 }
 
-fn roundtrip(path: &std::path::Path, req: &Request, limit: Duration) -> Result<Reply, HelperError> {
+fn roundtrip(
+    path: &std::path::Path,
+    req: &Request,
+    limit: Duration,
+    mut progress: Option<Box<dyn FnMut(f32)>>,
+) -> Result<Reply, HelperError> {
     let mut s =
         UnixStream::connect(path).map_err(|e| unreachable(format!("{}: {e}", path.display())))?;
     s.set_write_timeout(Some(Duration::from_secs(10))).ok();
     s.set_read_timeout(Some(limit)).ok();
     proto::write_frame(&mut s, req).map_err(|e| unreachable(e.to_string()))?;
-    let reply: Reply = read_reply(&mut s)?;
-    Ok(reply)
+    loop {
+        let reply: Reply = read_reply(&mut s)?;
+        if reply.code == Code::Progress {
+            if let (Some(f), Some(p)) = (progress.as_mut(), reply.data["percent"].as_f64()) {
+                f(p as f32);
+            }
+            continue;
+        }
+        return Ok(reply);
+    }
 }
 
 fn read_reply(s: &mut UnixStream) -> Result<Reply, HelperError> {

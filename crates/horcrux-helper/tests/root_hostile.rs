@@ -86,6 +86,7 @@ impl Lab {
         ctx.store.san_tool_dir = Some(p.join("tools"));
         ctx.store.zfs = vec![p.join("tools/zfs").display().to_string()];
         ctx.store.dev_dir = p.join("dev");
+        ctx.store.proc_mountinfo = p.join("mountinfo");
         ctx.store.mount_tool = vec![p.join("tools/mount").display().to_string()];
         logger(&p.join("tools/tar"), &p.join("tar.log"), "printf TARDATA");
         logger(
@@ -108,6 +109,32 @@ impl Lab {
         );
         let _ = ZFS_MP;
         Lab { dir, ctx }
+    }
+    /// `mountinfo` says the directory `dir` (below the lab) is a mount of `src` (type `ty`) with the device the directory has now.
+    fn mountinfo(&self, dir: &str, ty: &str, src: &str) {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(self.path(dir)).unwrap();
+        std::fs::write(
+            self.path("mountinfo"),
+            format!(
+                "36 25 {}:{} / {} rw - {ty} {src} rw\n",
+                nix::sys::stat::major(m.dev()),
+                nix::sys::stat::minor(m.dev()),
+                self.path(dir).display()
+            ),
+        )
+        .unwrap();
+    }
+    /// A `zfs` that reports the saved-state dataset as not mounted and runs `on_mount` (shell) when asked to mount it.
+    fn zfs_unmounted(&self, on_mount: &str) {
+        script(
+            &self.path("tools/zfs"),
+            &format!(
+                "echo \"$0 $*\" >> '{log}'\ncase \"$*\" in\n*keystatus,mounted,mountpoint*) printf 'available\\nno\\n{mp}\\n';;\nesac\nif [ \"$1\" = mount ]; then\n{on_mount}\nfi\n",
+                log = self.path("zfs.log").display(),
+                mp = self.path("data").display()
+            ),
+        );
     }
     fn path(&self, n: &str) -> PathBuf {
         self.dir.path().join(n)
@@ -540,6 +567,7 @@ fn a_volume_is_opened_with_the_root_key_and_mounted_once() {
 #[test]
 fn a_zfs_volume_is_opened_only_at_the_dataset_mount_point() {
     let lab = Lab::new();
+    lab.mountinfo("data", "zfs", "rpool/horcrux/saved-state");
     let call = |mp: &str| json!({"op": "crypt_volume_open", "volume": {"kind": "zfs", "dataset": "rpool/horcrux/saved-state"}, "mountpoint": mp});
     // the fake dataset says it is mounted at the listed directory: fine, and nothing is loaded or mounted (key available, mounted)
     let (code, msg) = lab.run(call(&lab.s("data")));
@@ -571,4 +599,101 @@ fn the_query_reports_the_volume() {
     assert_eq!(code, Code::Ok, "{msg}");
     let (code, _) = lab.run(json!({"op": "crypt_volume_query", "volume": {"kind": "luks", "image": lab.s("vault/none.img")}}));
     assert_eq!(code, Code::Ok);
+}
+
+// ----------------------------------------------------- the ZFS mount-point race
+
+fn zfs_open_call(lab: &Lab) -> Value {
+    json!({"op": "crypt_volume_open", "volume": {"kind": "zfs", "dataset": "rpool/horcrux/saved-state"}, "mountpoint": lab.s("data")})
+}
+
+fn mode_of(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+#[test]
+fn a_zfs_mount_that_landed_on_the_directory_is_handed_over() {
+    let lab = Lab::new();
+    let d = lab.s("data");
+    // the fake mount puts a new directory in place (a new inode, as a mounted file system's root is one)
+    lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+    lab.mountinfo("data", "zfs", "rpool/horcrux/saved-state");
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Ok, "{msg}");
+    assert_eq!(mode_of(&lab.path("data")), 0o700);
+}
+
+#[test]
+fn a_mount_point_swapped_for_a_link_while_zfs_mounts_is_not_handed_over() {
+    let lab = Lab::new();
+    let (d, e) = (lab.s("data"), lab.s("elsewhere"));
+    // between the check and the mount the directory is replaced by a link to somebody else's directory
+    lab.zfs_unmounted(&format!("mv '{d}' '{d}.orig'; ln -s '{e}' '{d}'"));
+    lab.mountinfo("elsewhere", "zfs", "rpool/horcrux/saved-state");
+    let before = mode_of(&lab.path("elsewhere"));
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused, "{msg}");
+    assert_eq!(
+        mode_of(&lab.path("elsewhere")),
+        before,
+        "ownership/mode landed on the decoy"
+    );
+    assert_ne!(mode_of(&lab.path("data.orig")), 0o700);
+    // and the mount was taken back
+    let log = std::fs::read_to_string(lab.path("zfs.log")).unwrap();
+    assert!(
+        log.contains("unmount -- rpool/horcrux/saved-state"),
+        "{log}"
+    );
+}
+
+#[test]
+fn a_mount_that_is_swapped_back_after_it_landed_elsewhere_is_refused() {
+    let lab = Lab::new();
+    // the path is the very directory it was before (the mount went to another inode and the path was put back)
+    lab.zfs_unmounted("true");
+    lab.mountinfo("data", "zfs", "rpool/horcrux/saved-state");
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused, "{msg}");
+    assert_ne!(mode_of(&lab.path("data")), 0o700);
+    let log = std::fs::read_to_string(lab.path("zfs.log")).unwrap();
+    assert!(log.contains("unmount --"), "{log}");
+}
+
+#[test]
+fn a_replaced_directory_that_mountinfo_does_not_call_the_dataset_is_refused() {
+    let lab = Lab::new();
+    let d = lab.s("data");
+    for (ty, src) in [
+        ("ext4", "rpool/horcrux/saved-state"),
+        ("zfs", "rpool/other"),
+    ] {
+        lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+        lab.mountinfo("data", ty, src);
+        let (code, msg) = lab.run(zfs_open_call(&lab));
+        assert_eq!(code, Code::Refused, "{ty} {src}: {msg}");
+        assert_ne!(mode_of(&lab.path("data")), 0o700);
+    }
+    // a device number that is not the directory's
+    lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+    std::fs::write(
+        lab.path("mountinfo"),
+        format!("36 25 0:999999 / {d} rw - zfs rpool/horcrux/saved-state rw\n"),
+    )
+    .unwrap();
+    let (code, _) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused);
+}
+
+#[test]
+fn a_mount_point_that_is_a_link_before_the_mount_never_reaches_zfs_mount() {
+    let lab = Lab::new();
+    let (d, e) = (lab.s("data"), lab.s("elsewhere"));
+    lab.zfs_unmounted("true");
+    std::fs::remove_dir(&d).unwrap();
+    std::os::unix::fs::symlink(&e, &d).unwrap();
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused, "{msg}");
+    let log = std::fs::read_to_string(lab.path("zfs.log")).unwrap_or_default();
+    assert!(!log.contains("mount rpool"), "{log}");
 }

@@ -199,12 +199,20 @@ pub fn convert(
         &from_s,
         &to_s,
     );
-    let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut argv = args.iter().map(String::as_str).collect::<Vec<_>>();
+    // when the caller listens, the tool prints its percentage (`-p`) and every whole percent is passed on
+    let progress = own::wants_progress();
+    if progress {
+        argv.insert(1, "-p");
+    }
     // a conversion for a VM is the user waiting for it; one without (an import) runs at idle priority
-    if vm.is_some() {
-        run(&qemu_img(ctx), &argv)?;
-    } else {
+    let idle = vm.is_none();
+    if progress {
+        own::run_progress(&qemu_img(ctx), &argv, idle)?;
+    } else if idle {
         run_idle(&qemu_img(ctx), &argv)?;
+    } else {
+        run(&qemu_img(ctx), &argv)?;
     }
     if let Err(e) = record(ctx, &to, vm) {
         let _ = std::fs::remove_file(&to);

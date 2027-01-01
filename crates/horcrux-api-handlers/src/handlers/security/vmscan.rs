@@ -245,9 +245,16 @@ async fn scan_mount(disk: &Path, _secs: u64) -> Result<Prepared, String> {
     helper_mount(disk).await.map(Prepared::Dir)
 }
 
-fn unmount() -> Result<serde_json::Value, horcrux_helper::client::HelperError> {
-    horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ScanUnmount {})
+fn unmount(mountpoint: &Path) -> Result<serde_json::Value, horcrux_helper::client::HelperError> {
+    let mountpoint = mountpoint
+        .to_str()
+        .and_then(|m| horcrux_helper::proto::AbsPath::new(m).ok());
+    horcrux_helper::client::backend().call(horcrux_helper::proto::Op::ScanUnmount { mountpoint })
 }
+
+/// How long a request waits for a free scan slot of the helper, asking again every 2 s (each time the helper answers "waiting for
+/// another scan" at once), before the user is told so.
+const SLOT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 async fn helper_mount(disk: &Path) -> Result<Mount, String> {
     use horcrux_helper::{
@@ -257,9 +264,23 @@ async fn helper_mount(disk: &Path) -> Result<Mount, String> {
     let image =
         AbsPath::new(disk.to_str().ok_or("non-UTF8 scan path")?).map_err(|e| e.to_string())?;
     tokio::task::spawn_blocking(move || {
-        let reply = client::backend()
-            .call(Op::ScanMount { image, ro: true })
-            .map_err(|e| e.to_string())?;
+        let start = std::time::Instant::now();
+        let reply = loop {
+            match client::backend().call(Op::ScanMount {
+                image: image.clone(),
+                ro: true,
+            }) {
+                Ok(r) => break r,
+                Err(e) if e.to_string().contains("waiting for another scan") => {
+                    if start.elapsed() > SLOT_WAIT {
+                        return Err(e.to_string());
+                    }
+                    tracing::info!("waiting for another scan to finish");
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        };
         let mountpoint = PathBuf::from(reply["mountpoint"].as_str().ok_or("missing scan mount")?);
         Ok(Mount { mountpoint })
     })
@@ -310,7 +331,7 @@ pub struct Mount {
 
 impl Drop for Mount {
     fn drop(&mut self) {
-        let _ = unmount();
+        let _ = unmount(&self.mountpoint);
     }
 }
 

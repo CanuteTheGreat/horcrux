@@ -43,6 +43,8 @@ pub struct StorageEnv {
     /// tests only: the device in a disk guard is a plain file, not a block device
     pub allow_nonblock: bool,
     pub proc_mounts: PathBuf,
+    /// `/proc/self/mountinfo` (device numbers of mounts)
+    pub proc_mountinfo: PathBuf,
     pub proc_swaps: PathBuf,
     /// `/sys/class/block`
     pub sys_block: PathBuf,
@@ -74,6 +76,7 @@ impl StorageEnv {
             root: "/".into(),
             allow_nonblock: false,
             proc_mounts: "/proc/mounts".into(),
+            proc_mountinfo: "/proc/self/mountinfo".into(),
             proc_swaps: "/proc/swaps".into(),
             sys_block: "/sys/class/block".into(),
             dev_zvol: "/dev/zvol".into(),
@@ -248,6 +251,118 @@ pub fn run_env(tool: &[String], args: &[&str], env: &[(&str, &str)]) -> Result<S
 /// As [`run`], at idle CPU and IO priority: the work of an import, which must not slow the host's guests.
 pub fn run_idle(tool: &[String], args: &[&str]) -> Result<String, OpError> {
     run_cmd(tool, args, &[], true)
+}
+
+/// A function that is told the percentage (0 to 100) of the running operation.
+pub type ProgressSink = Box<dyn FnMut(f32)>;
+
+thread_local! {
+    /// Where the running operation of this thread reports how far it is (percent). The connection (or the in-process client) sets it.
+    static PROGRESS: std::cell::RefCell<Option<ProgressSink>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Install (or remove) the progress sink of the operation this thread is about to run.
+pub fn set_progress_sink(sink: Option<ProgressSink>) {
+    PROGRESS.with(|p| *p.borrow_mut() = sink);
+}
+
+fn progress_wanted() -> bool {
+    PROGRESS.with(|p| p.borrow().is_some())
+}
+
+fn report_progress(pct: f32) {
+    PROGRESS.with(|p| {
+        if let Some(f) = p.borrow_mut().as_mut() {
+            f(pct)
+        }
+    });
+}
+
+/// The last `(12.34/100%)` of what `qemu-img -p` has written so far (`\r` separated, no line ends).
+pub fn parse_progress(text: &str) -> Option<f32> {
+    let end = text.rfind("/100%)")?;
+    let head = &text[..end];
+    let start = head.rfind('(')?;
+    head[start + 1..]
+        .trim()
+        .parse::<f32>()
+        .ok()
+        .filter(|p| (0.0..=100.0).contains(p))
+}
+
+/// Whether the operation's caller listens to progress: a tool that prints it (`qemu-img convert -p`) is then asked to.
+pub fn wants_progress() -> bool {
+    progress_wanted()
+}
+
+/// As [`run`] / [`run_idle`] for a tool that prints `(NN.NN/100%)` on its standard output (`qemu-img convert -p`): every whole
+/// percent gained is sent to the progress sink of this thread. No deadline, as with [`run`].
+pub fn run_progress(tool: &[String], args: &[&str], idle: bool) -> Result<String, OpError> {
+    use std::io::Read;
+    let mut c = Command::new(&tool[0]);
+    c.args(&tool[1..])
+        .args(args)
+        .env_clear()
+        .env("PATH", tool_path())
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if idle {
+        idle_priority(&mut c);
+    }
+    let mut child = c
+        .spawn()
+        .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;
+    let mut se = child.stderr.take().expect("piped");
+    let t = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = se.by_ref().take(1 << 20).read_to_end(&mut b);
+        b
+    });
+    let mut so = child.stdout.take().expect("piped");
+    let (mut buf, mut window, mut last) = ([0u8; 512], String::new(), -1i32);
+    loop {
+        let n = so.read(&mut buf).unwrap_or(0);
+        if n == 0 {
+            break;
+        }
+        window.push_str(&String::from_utf8_lossy(&buf[..n]));
+        if let Some(p) = parse_progress(&window) {
+            if p as i32 > last {
+                last = p as i32;
+                report_progress(p);
+            }
+        }
+        // only the tail can hold the start of the next figure
+        if window.len() > 64 {
+            let mut cut = window.len() - 32;
+            while !window.is_char_boundary(cut) {
+                cut += 1;
+            }
+            window.drain(..cut);
+        }
+    }
+    let status = child
+        .wait()
+        .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;
+    let err = t.join().unwrap_or_default();
+    if status.success() {
+        Ok(String::new())
+    } else {
+        let mut argv: Vec<&str> = tool[1..].iter().map(String::as_str).collect();
+        argv.extend_from_slice(args);
+        let err: String = String::from_utf8_lossy(&err)
+            .trim()
+            .chars()
+            .take(600)
+            .collect();
+        Err(OpError::failed(format!(
+            "{} {}: {err}",
+            tool[0],
+            argv.join(" ")
+        )))
+    }
 }
 
 /// CPU niceness 19 and the idle IO class, set by the process itself between fork and exec (no `nice`, no `ionice`).

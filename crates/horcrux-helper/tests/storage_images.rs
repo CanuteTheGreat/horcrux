@@ -367,3 +367,58 @@ fn a_seed_in_a_folder_that_does_not_exist_yet_makes_the_folder_even_for_requests
     l.refused(json!({"op":"cloud_init_iso","path":l.p("vms/link/new3/x.iso"),"user_data":"a","meta_data":"b","network_config":null,"vm_id":null}));
     assert!(!std::path::Path::new(&l.p("outside/new3")).exists());
 }
+
+/// Every frame the daemon sends for one request, up to and including the answer.
+fn frames(l: &Lab, op: serde_json::Value) -> Vec<Reply> {
+    let mut s = UnixStream::connect(&l.sock).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+    let body = json!({"v":1,"id":7,"call":op}).to_string();
+    let mut f = (body.len() as u32).to_be_bytes().to_vec();
+    f.extend_from_slice(body.as_bytes());
+    s.write_all(&f).unwrap();
+    let mut all = Vec::new();
+    loop {
+        let mut h = [0u8; 4];
+        s.read_exact(&mut h).unwrap();
+        let mut b = vec![0u8; u32::from_be_bytes(h) as usize];
+        s.read_exact(&mut b).unwrap();
+        let r: Reply = serde_json::from_slice(&b).unwrap();
+        let last = r.code != Code::Progress;
+        all.push(r);
+        if last {
+            return all;
+        }
+    }
+}
+
+#[test]
+fn a_conversion_streams_its_percentage_only_to_a_client_that_asks() {
+    let l = lab();
+    let a = l.p("vms/p.qcow2");
+    let r = l.ask(json!({"op":"image_create","path":a,"format":"qcow2","size_bytes":67108864,"backing":null,"backing_format":null,"vm_id":null}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    // asked: progress frames (0..=100, never backwards) and then the answer
+    let got = frames(
+        &l,
+        json!({"op":"image_convert","src":a,"dst":l.p("vms/p1.qcow2"),"format":"qcow2","vm_id":null,"progress":true}),
+    );
+    let (answer, interim) = got.split_last().unwrap();
+    assert_eq!(answer.code, Code::Ok, "{answer:?}");
+    assert!(!interim.is_empty(), "no progress frame: {got:?}");
+    let pct: Vec<f64> = interim
+        .iter()
+        .map(|r| {
+            assert_eq!(r.id, 7);
+            r.data["percent"].as_f64().unwrap()
+        })
+        .collect();
+    assert!(pct.iter().all(|p| (0.0..=100.0).contains(p)), "{pct:?}");
+    assert!(pct.windows(2).all(|w| w[0] <= w[1]), "{pct:?}");
+    // not asked: the one answer, as before
+    let got = frames(
+        &l,
+        json!({"op":"image_convert","src":a,"dst":l.p("vms/p2.qcow2"),"format":"qcow2","vm_id":null}),
+    );
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(got[0].code, Code::Ok);
+}

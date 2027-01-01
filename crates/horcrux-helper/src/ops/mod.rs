@@ -66,7 +66,10 @@ impl OpError {
 pub type OpResult = Result<serde_json::Value, OpError>;
 
 pub struct Ctx {
-    scan: Mutex<Option<String>>,
+    /// The scan mounts that are held: (mount directory, what to give back). At most [`scan::MAX_SCANS`].
+    scan: Mutex<Vec<(std::path::PathBuf, String)>>,
+    /// Held while one scan is being attached: another request is answered at once instead of waiting behind it.
+    scan_attach: Mutex<()>,
     pub policy: Policy,
     /// Check requests against the policy (daemon). Off in the in-process mode of a root API.
     pub enforce: bool,
@@ -81,7 +84,8 @@ pub struct Ctx {
 impl Ctx {
     pub fn new(policy: Policy) -> Ctx {
         Ctx {
-            scan: Mutex::new(None),
+            scan: Mutex::new(Vec::new()),
+            scan_attach: Mutex::new(()),
             policy,
             enforce: true,
             net: tap::TapEnv::system(),
@@ -186,7 +190,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::LibvirtUndefine { domain } => libvirt::undefine(ctx, domain),
         Op::SysGroupMember { group, user, add } => services::membership(ctx, group, user, *add),
         Op::ScanMount { image, ro } => scan::mount(ctx, image, *ro),
-        Op::ScanUnmount {} => scan::unmount(ctx),
+        Op::ScanUnmount { mountpoint } => scan::unmount(ctx, mountpoint.as_ref()),
         Op::InterfaceAddress {
             dev,
             addr,
@@ -302,6 +306,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             vm_id,
             src_format,
             from_snapshot,
+            progress: _,
         } => image::convert(
             ctx,
             src,

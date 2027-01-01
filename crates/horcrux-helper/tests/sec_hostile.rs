@@ -785,8 +785,42 @@ fn scan_mount_attaches_virtual_disks_read_only_and_gives_them_back() {
         c.contains("-i -t ext4 -o ro,nosuid,nodev,noexec,noload /dev/nbd0p2 "),
         "{c}"
     );
-    // one scan at a time; the unmount gives the export back
-    assert_eq!(lab.code(req(&disk)), Code::Refused);
+    // a second scan gets a mount directory of its own; with two held, an unmount has to name one
+    let r2 = lab.run(req(&disk));
+    assert_eq!(r2.code, Code::Ok, "{}", r2.message);
+    let second = lab.path("run/horcrux-scan-1");
+    assert_eq!(r2.data["mountpoint"], second.to_str().unwrap());
+    assert_eq!(lab.code(json!({"op":"scan_unmount"})), Code::Refused);
+    // a mount point that is not one the helper holds is refused
+    assert_eq!(
+        lab.code(json!({"op":"scan_unmount","mountpoint":lab.path("run/horcrux-scan-3")})),
+        Code::Refused
+    );
+    // all slots taken: the answer is immediate and says why
+    for i in 2..4 {
+        let r = lab.run(req(&disk));
+        assert_eq!(r.code, Code::Ok, "{}", r.message);
+        assert_eq!(
+            r.data["mountpoint"],
+            lab.path(&format!("run/horcrux-scan-{i}")).to_str().unwrap()
+        );
+    }
+    let full = lab.run(req(&disk));
+    assert_eq!(full.code, Code::Refused);
+    assert!(
+        full.message.starts_with("waiting for another scan"),
+        "{}",
+        full.message
+    );
+    for i in 1..4 {
+        assert_eq!(
+            lab.code(
+                json!({"op":"scan_unmount","mountpoint":lab.path(&format!("run/horcrux-scan-{i}"))})
+            ),
+            Code::Ok
+        );
+    }
+    // the unmount gives the export back
     lab.clear();
     assert_eq!(lab.code(json!({"op":"scan_unmount"})), Code::Ok);
     let c = lab.calls();

@@ -176,10 +176,77 @@ fn hand_over(ctx: &Ctx, mp: &Path) {
     let Ok(d) = own::open_nosym(mp, nix::libc::O_RDONLY | nix::libc::O_DIRECTORY, 0) else {
         return;
     };
+    hand_over_fd(ctx, &d);
+}
+
+fn hand_over_fd(ctx: &Ctx, d: &std::fs::File) {
     if let Some((uid, gid)) = ctx.policy.api.filter(|_| ctx.enforce) {
-        let _ = std::os::unix::fs::fchown(&d, Some(uid), Some(gid));
+        let _ = std::os::unix::fs::fchown(d, Some(uid), Some(gid));
     }
     let _ = d.set_permissions(std::fs::Permissions::from_mode(0o700));
+}
+
+fn dev_key(m: &std::fs::Metadata) -> String {
+    let d = m.dev();
+    format!("{}:{}", nix::sys::stat::major(d), nix::sys::stat::minor(d))
+}
+
+/// The directory `mp` is the mount of the ZFS file system `d`: the descriptor's device is the one `mountinfo` gives for a `zfs`
+/// mount of `d` at that path. A directory a taken-over API swapped in, or a mount that landed elsewhere, does not match.
+fn verify_zfs_mount(ctx: &Ctx, d: &str, mp: &Path, fd: &std::fs::File) -> Result<(), OpError> {
+    let m = fd
+        .metadata()
+        .map_err(|e| OpError::failed(format!("{}: {e}", mp.display())))?;
+    match mounts::mountinfo_at(ctx, mp) {
+        Some((ty, src, dev)) if ty == "zfs" && src == d && dev == dev_key(&m) => Ok(()),
+        _ => Err(OpError::refused(format!(
+            "{} is not the mount of {d} (the directory changed while it was mounted)",
+            mp.display()
+        ))),
+    }
+}
+
+/// Mount or create a ZFS file system whose mount point is `mp`, without trusting the path twice: the directory is opened without
+/// following a link BEFORE the mount (device and inode noted) and again AFTER; the new handle must be a different directory that
+/// `mountinfo` names as the mount of `d`, else the mount is taken back and nothing is handed over. `zfs` resolves the path itself,
+/// so this cannot prevent a swap, it makes it fail closed: the API's ownership never lands on a directory that is not the dataset.
+fn zfs_mount_checked(
+    ctx: &Ctx,
+    d: &str,
+    mp: &Path,
+    mount: impl FnOnce() -> Result<(), OpError>,
+) -> Result<std::fs::File, OpError> {
+    let pre = own::open_nosym(mp, nix::libc::O_RDONLY | nix::libc::O_DIRECTORY, 0)
+        .map_err(|e| OpError::refused(format!("{}: {e}", mp.display())))?;
+    let m0 = pre
+        .metadata()
+        .map_err(|e| OpError::failed(format!("{}: {e}", mp.display())))?;
+    if ctx.enforce && (ctx.policy.untrusted.contains(&m0.uid()) || m0.mode() & 0o022 != 0) {
+        return Err(OpError::refused(format!(
+            "{} belongs to the API account or is writable by others",
+            mp.display()
+        )));
+    }
+    mount()?;
+    let checked = own::open_nosym(mp, nix::libc::O_RDONLY | nix::libc::O_DIRECTORY, 0)
+        .map_err(|e| OpError::refused(format!("{}: {e}", mp.display())))
+        .and_then(|post| {
+            let m1 = post
+                .metadata()
+                .map_err(|e| OpError::failed(format!("{}: {e}", mp.display())))?;
+            if (m1.dev(), m1.ino()) == (m0.dev(), m0.ino()) {
+                return Err(OpError::refused(format!(
+                    "{} is still the directory it was before the mount",
+                    mp.display()
+                )));
+            }
+            verify_zfs_mount(ctx, d, mp, &post)?;
+            Ok(post)
+        });
+    if checked.is_err() {
+        let _ = zfs::zfs(ctx, &["unmount", "--", d]);
+    }
+    checked
 }
 
 fn make_mountpoint(mp: &Path) -> Result<(), OpError> {
@@ -421,8 +488,10 @@ pub fn create(ctx: &Ctx, v: &CryptVolume, mountpoint: &AbsPath, size: u64) -> Op
                 "--".into(),
                 d.to_string(),
             ];
-            zfs::zfs(ctx, &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-            hand_over(ctx, &mp);
+            let top = zfs_mount_checked(ctx, d, &mp, || {
+                zfs::zfs(ctx, &args.iter().map(String::as_str).collect::<Vec<_>>()).map(|_| ())
+            })?;
+            hand_over_fd(ctx, &top);
             Ok(json!({"dataset": d, "key_file": key.to_string_lossy()}))
         }
     }
@@ -486,10 +555,15 @@ pub fn open(ctx: &Ctx, v: &CryptVolume, mountpoint: &AbsPath) -> OpResult {
             if l.first().copied() != Some("available") {
                 zfs::zfs(ctx, &["load-key", "--", d])?;
             }
-            if l.get(1).copied() != Some("yes") {
-                zfs::zfs(ctx, &["mount", d])?;
-            }
-            hand_over(ctx, &mp);
+            let top = if l.get(1).copied() != Some("yes") {
+                zfs_mount_checked(ctx, d, &mp, || zfs::zfs(ctx, &["mount", d]).map(|_| ()))?
+            } else {
+                let fd = own::open_nosym(&mp, nix::libc::O_RDONLY | nix::libc::O_DIRECTORY, 0)
+                    .map_err(|e| OpError::refused(format!("{}: {e}", mp.display())))?;
+                verify_zfs_mount(ctx, d, &mp, &fd)?;
+                fd
+            };
+            hand_over_fd(ctx, &top);
             Ok(json!({"unlocked": true}))
         }
     }

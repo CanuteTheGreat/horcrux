@@ -71,6 +71,7 @@ pub(crate) async fn convert(
         vm_id: vm.map(vm_id).transpose()?,
         src_format: src_format.map(Into::into),
         from_snapshot: from_snapshot.map(snap).transpose()?,
+        progress: false,
     })
     .await
     .map(|_| ())

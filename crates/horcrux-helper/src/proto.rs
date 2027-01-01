@@ -1501,7 +1501,11 @@ pub enum Op {
         image: AbsPath,
         ro: bool,
     },
-    ScanUnmount {},
+    /// Give one scan mount back: the mount point `scan_mount` answered with; none = the only one that is held.
+    ScanUnmount {
+        #[serde(default)]
+        mountpoint: Option<AbsPath>,
+    },
     FenceAction {
         agent: FenceAgent,
         target: String,
@@ -1832,6 +1836,9 @@ pub enum Op {
         /// Read this internal qcow2 snapshot of the source (`-l snapshot.name=`); the source may be open in a running VM.
         #[serde(default)]
         from_snapshot: Option<SnapLabel>,
+        /// Send the tool's percentage as interim `progress` frames before the answer (only a client that reads them asks).
+        #[serde(default)]
+        progress: bool,
     },
     /// Turn a verified qcow2 download the API account owns (below a policy `ingest_roots` directory) into a new qcow2 below a write root, and
     /// grow it to `size_bytes` when that is more than it has. The helper copies the file to a private file first and refuses an image with a
@@ -2403,7 +2410,7 @@ impl Op {
             Op::InterfaceAddress { .. } => "interface_address",
             Op::PortVlans { .. } => "port_vlans",
             Op::ScanMount { .. } => "scan_mount",
-            Op::ScanUnmount {} => "scan_unmount",
+            Op::ScanUnmount { .. } => "scan_unmount",
             Op::FenceAction { .. } => "fence_action",
             Op::SysGroupMember { .. } => "sys_group_member",
             Op::ClusterQuery { .. } => "cluster_query",
@@ -2690,7 +2697,7 @@ impl Op {
             | Op::InterfaceAddress { .. }
             | Op::PortVlans { .. }
             | Op::ScanMount { .. }
-            | Op::ScanUnmount {}
+            | Op::ScanUnmount { .. }
             | Op::FenceAction { .. }
             | Op::SysGroupMember { .. }
             | Op::ClusterQuery { .. }
@@ -3232,6 +3239,8 @@ pub enum Code {
     Malformed,
     /// The operation was tried and failed.
     Failed,
+    /// Not an answer: a running operation says how far it is (`data.percent`, 0 to 100). The answer follows on the same connection.
+    Progress,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3246,6 +3255,15 @@ pub struct Reply {
 }
 
 impl Reply {
+    /// An interim frame of a running operation (an image conversion): `percent` 0 to 100.
+    pub fn progress(id: u64, percent: f32) -> Reply {
+        Reply {
+            id,
+            code: Code::Progress,
+            message: String::new(),
+            data: serde_json::json!({ "percent": percent }),
+        }
+    }
     pub fn ok(id: u64, data: serde_json::Value) -> Reply {
         Reply {
             id,
