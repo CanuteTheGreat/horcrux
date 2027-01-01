@@ -40,14 +40,22 @@ awk -v a="$two" -v b="$other" 'BEGIN{exit !(a >= 1.9 && b < 1.9)}' || { echo "FA
 # peak check (ci/rustc-peak.py): a "rustc" that holds 300 MB; limit 700 MB -> within 0.5 GiB -> warning; limit 4 GiB -> a line, no warning
 cat > "$t/fat" <<'FAT'
 #!/usr/bin/env python3
-# holds 300 MB and stays until the sampler of ci/rustc-peak.py has reported seeing it (no fixed sleep: a slow host just waits longer)
+# holds 300 MB, says so (its own RssAnon once every page is touched) and stays until the sampler of ci/rustc-peak.py has reported seeing
+# that much: no fixed sleep and no guess of a number (run 74012: the fake was let go at 250 MiB while the sampler had read 0.26 GiB of the
+# 0.31 GiB, below the 80 % line of the warning test). A slow host just waits longer.
 import os, sys, time
 b = bytearray(300 * 2**20); b[::4096] = b"x" * len(b[::4096])
+def anon():
+    for l in open("/proc/self/status"):
+        if l.startswith("RssAnon:"):
+            return int(l.split()[1]) * 1024
+    return 0
+held = anon()
 seen = os.environ.get("RW_PEAK_SEEN_FILE")
 deadline = time.time() + 120
 while seen and time.time() < deadline:
     try:
-        if int(open(seen).read() or 0) >= 250 * 2**20:
+        if int(open(seen).read() or 0) >= held:
             break
     except (OSError, ValueError):
         pass
