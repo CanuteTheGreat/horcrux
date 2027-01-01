@@ -30,10 +30,11 @@ from vmtest.recipes import PROJECTS, PW, make_answers, unattended_install  # noq
 LOGDIR = "/var/log/whole-path"
 HTTP_PORT = 18099
 HX_QGA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "horcrux-api", "tests", "hx_qga.py")
-# the ordinary update. Gentoo packages come as binaries only (a package the binhost does not have yet is skipped, never compiled); the Horcrux
-# packages come from the overlay (scripts and the prebuilt manager tarball, nothing is compiled), and the manager is named, because @world alone keeps the
-# installed one (an any-of dependency is satisfied by what is there).
-UPDATE_CMD = 'emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world && emerge --getbinpkg --oneshot --update app-emulation/horcrux-bin'
+# the ordinary update, in two steps. First the Horcrux packages, by name (overlay scripts and the prebuilt manager tarball, nothing is compiled; they are
+# not on the binhost, so --usepkgonly would skip them, and @world alone keeps the installed manager because an any-of dependency is satisfied by it).
+# They bring the Portage settings of the role (util-linux[caps]). Then @world, Gentoo packages as binaries only (a package the binhost does not have yet
+# is skipped, never compiled).
+UPDATE_CMD = 'emerge --getbinpkg --oneshot --update $(qlist -IC | grep -E \'^(sys-apps|net-misc|app-emulation)/horcrux-|^sec-keys/openpgp-keys-errantsolutions$\') && emerge --getbinpkg --usepkgonly --verbose --update --deep --newuse @world'
 PHASES = ["install", "update", "role", "netvm", "svcvm", "domains", "policy", "frames", "vault", "crypt", "reboot", "update2"]
 CARD_MAC = "52:54:00:60:00:09"
 
