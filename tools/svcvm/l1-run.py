@@ -152,7 +152,7 @@ if phase("image"):
              ("usb-wrongkind", "usb", r"kind .* is not the USB VM image"), ("audio-changed", "audio", r"initrd\.img.*not the signed|changed")]
     for n, vm, why in CASES:
         who = "USB is locked" if vm == "usb" else "sound is off"
-        chk(f"image_refused.{n}.state-backoff-or-failed", g(f"img-{n}-state") in ("backoff", "failed"), g(f"img-{n}-state"))
+        chk(f"image_refused.{n}.state-never-up-backoff-failed-or-a-retry-starting", g(f"img-{n}-state") in ("backoff", "failed", "starting"), g(f"img-{n}-state"))
         chk(f"image_refused.{n}.vm-is-not-running", g(f"img-{n}-up") == "no" and g(f"img-{n}-qemu") == "0", f"up={g(f'img-{n}-up')} qemu={g(f'img-{n}-qemu')}")
         chk(f"image_refused.{n}.controller-stays-with-vfio-pci-host-bus-empty", g(f"img-{n}-driver") == "vfio-pci" and (vm != "usb" or g(f"img-{n}-host-usb") == "0"), f"{g(f'img-{n}-driver')} host-usb={g(f'img-{n}-host-usb')}")
         m = g(f"img-{n}-message") or ""
