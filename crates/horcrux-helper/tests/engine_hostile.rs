@@ -1,0 +1,553 @@
+//! A taken-over API asks the helper's engine operations for what they must refuse. The engine is a fake HTTP server on a unix socket
+//! that logs every request, so each test shows the refusal and that no changing request (POST, PUT, DELETE) reached the engine.
+use horcrux_helper::ops::{execute, Ctx};
+use horcrux_helper::policy::Policy;
+use horcrux_helper::proto::{Code, Reply, Request, VERSION};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+use std::os::unix::net::UnixListener;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+type Log = Arc<Mutex<Vec<String>>>;
+
+struct Fake {
+    dir: tempfile::TempDir,
+    log: Log,
+    ctx: Ctx,
+}
+
+/// `route(method, path, body)` -> (status, body text)
+fn fake(route: impl Fn(&str, &str, &Value) -> (u16, String) + Send + 'static) -> Fake {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("engine.sock");
+    let l = UnixListener::bind(&sock).unwrap();
+    let log: Log = Default::default();
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { continue };
+            let mut raw = vec![];
+            let mut buf = [0u8; 8192];
+            let (head_end, len) = loop {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break (0, 0);
+                }
+                raw.extend_from_slice(&buf[..n]);
+                if let Some(p) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&raw[..p]).to_ascii_lowercase();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            l.strip_prefix("content-length:")
+                                .map(|v| v.trim().parse().unwrap_or(0))
+                        })
+                        .unwrap_or(0usize);
+                    break (p + 4, len);
+                }
+            };
+            if head_end == 0 {
+                continue;
+            }
+            while raw.len() < head_end + len {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let text = String::from_utf8_lossy(&raw[..head_end]).into_owned();
+            let mut it = text.lines().next().unwrap_or("").split(' ');
+            let (m, p) = (
+                it.next().unwrap_or("").to_string(),
+                it.next().unwrap_or("").to_string(),
+            );
+            let body: Value = serde_json::from_slice(&raw[head_end..]).unwrap_or(Value::Null);
+            log2.lock().unwrap().push(format!("{m} {p}"));
+            let (code, out) = route(&m, &p, &body);
+            let _ = s.write_all(
+                format!("HTTP/1.1 {code} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len())
+                    .as_bytes(),
+            );
+        }
+    });
+    let mut ctx = Ctx::new(Policy::builtin());
+    ctx.policy.engine.docker_socket = Some(sock.clone());
+    ctx.policy.engine.incus_socket = Some(sock);
+    Fake { dir, log, ctx }
+}
+
+impl Fake {
+    fn run(&self, v: Value) -> Reply {
+        execute(
+            &self.ctx,
+            Request {
+                v: VERSION,
+                id: 1,
+                call: serde_json::from_value(v).unwrap(),
+            },
+        )
+    }
+    fn call(&self, engine: &str, call: Value) -> Reply {
+        self.run(json!({"op":"engine","engine":engine,"call":call}))
+    }
+    fn docker(&self, call: Value) -> Reply {
+        self.call("docker", call)
+    }
+    fn changed(&self) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|l| !l.starts_with("GET "))
+            .cloned()
+            .collect()
+    }
+    fn all(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+    fn path(&self, n: &str) -> PathBuf {
+        self.dir.path().join(n)
+    }
+}
+
+fn inspect(labels: Value, host: Value) -> String {
+    json!({"Id":"abcdef0123456789","Name":"/web","State":{"Status":"running","Running":true,"Pid":42},
+        "Config":{"Image":"busybox","Labels":labels,"Tty":false},"HostConfig":host,"Mounts":[],
+        "NetworkSettings":{"Networks":{}}})
+    .to_string()
+}
+
+fn docker_fake(labels: Value, host: Value) -> Fake {
+    fake(move |m, p, _| match (m, p) {
+        ("GET", p) if p.starts_with("/containers/web/json") => {
+            (200, inspect(labels.clone(), host.clone()))
+        }
+        ("GET", "/networks/foreign") => (
+            200,
+            json!({"Id":"n1","Name":"foreign","Driver":"bridge","Labels":{}}).to_string(),
+        ),
+        ("GET", "/volumes/foreign") => (200, json!({"Name":"foreign","Labels":{}}).to_string()),
+        ("POST", "/containers/create?name=new") => {
+            (201, json!({"Id":"feedface00112233"}).to_string())
+        }
+        _ => (204, String::new()),
+    })
+}
+
+fn mark() -> Value {
+    json!({"horcrux.managed":"1"})
+}
+
+fn refused(r: &Reply) -> bool {
+    r.code == Code::Refused
+}
+
+#[test]
+fn fields_that_make_a_container_dangerous_do_not_parse() {
+    let f = docker_fake(mark(), json!({}));
+    for extra in [
+        json!({"privileged": true}),
+        json!({"cap_add": ["SYS_ADMIN"]}),
+        json!({"devices": ["/dev/sda"]}),
+        json!({"pid_mode": "host"}),
+        json!({"network_mode": "host"}),
+        json!({"security_opt": ["seccomp=unconfined"]}),
+        json!({"volumes_from": ["x"]}),
+        json!({"entrypoint": ["sh"]}),
+        json!({"labels": [{"key":"horcrux.managed","value":"0"}]}),
+    ] {
+        let mut spec = json!({"name":"new","image":"busybox"});
+        spec.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let r = serde_json::from_value::<Request>(
+            json!({"v":1,"id":1,"call":{"op":"engine","engine":"docker","call":{"verb":"create","spec":spec}}}),
+        );
+        assert!(r.is_err(), "{extra}");
+    }
+    // not a verb either
+    assert!(serde_json::from_value::<Request>(json!({"v":1,"id":1,"call":{"op":"engine","engine":"docker","call":{"verb":"run","args":["--privileged"]}}})).is_err());
+    assert!(f.all().is_empty());
+}
+
+#[test]
+fn bind_mounts_outside_the_roots_are_refused_before_the_engine_is_asked() {
+    let f = docker_fake(mark(), json!({}));
+    let root = std::fs::canonicalize(f.path("")).unwrap();
+    let ok = root.join("data");
+    std::fs::create_dir_all(&ok).unwrap();
+    let evil = root.join("data/escape");
+    std::os::unix::fs::symlink("/etc", &evil).unwrap();
+    let mut f = f;
+    f.ctx.policy.engine.bind_roots = vec![ok.clone()];
+    let sock = root.join("data/s.sock");
+    let _l = UnixListener::bind(&sock).unwrap();
+    for src in [
+        "/",
+        "/etc",
+        "/var/run/docker.sock",
+        evil.to_str().unwrap(),
+        sock.to_str().unwrap(),
+        "/proc",
+        root.to_str().unwrap(),
+    ] {
+        let r = f.docker(
+            json!({"verb":"create","spec":{"name":"new","image":"busybox",
+            "mounts":[{"kind":"bind","source":src,"target":"/mnt"}]}}),
+        );
+        assert!(refused(&r), "{src}: {r:?}");
+    }
+    assert!(f.all().is_empty(), "{:?}", f.all());
+    // inside the root: allowed, and the request carries the mark and no privilege
+    let r = f.docker(json!({"verb":"create","spec":{"name":"new","image":"busybox",
+        "mounts":[{"kind":"bind","source":ok.join("sub").to_str().unwrap(),"target":"/mnt","ro":true}]}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert_eq!(f.changed(), ["POST /containers/create?name=new"]);
+}
+
+#[test]
+fn an_unmarked_container_is_never_changed() {
+    let f = docker_fake(json!({"com.example":"other product"}), json!({}));
+    for call in [
+        json!({"verb":"start","name":"web"}),
+        json!({"verb":"stop","name":"web"}),
+        json!({"verb":"restart","name":"web"}),
+        json!({"verb":"pause","name":"web"}),
+        json!({"verb":"unpause","name":"web"}),
+        json!({"verb":"remove","name":"web","force":true}),
+        json!({"verb":"exec","name":"web","argv":["id"]}),
+        json!({"verb":"logs","name":"web"}),
+        json!({"verb":"stats","name":"web"}),
+        json!({"verb":"commit","name":"web","image":"x:1"}),
+        json!({"verb":"inspect","name":"web"}),
+        json!({"verb":"network_connect","network":"foreign","container":"web"}),
+        json!({"verb":"network_remove","name":"foreign"}),
+        json!({"verb":"network_disconnect","network":"foreign","container":"web"}),
+        json!({"verb":"volume_remove","name":"foreign"}),
+    ] {
+        let r = f.docker(call.clone());
+        assert!(refused(&r), "{call}: {r:?}");
+    }
+    assert!(f.changed().is_empty(), "{:?}", f.changed());
+}
+
+#[test]
+fn the_legacy_label_counts_only_when_the_policy_says_so() {
+    let mut f = docker_fake(json!({"horcrux.id":"ct-1"}), json!({}));
+    assert_eq!(
+        f.docker(json!({"verb":"start","name":"web"})).code,
+        Code::Ok
+    );
+    f.ctx.policy.engine.legacy_label = false;
+    assert!(refused(&f.docker(json!({"verb":"start","name":"web"}))));
+    assert_eq!(f.changed().len(), 1);
+}
+
+#[test]
+fn a_marked_container_with_a_dangerous_configuration_is_not_started_or_entered() {
+    let bad = [
+        json!({"Privileged": true}),
+        json!({"PidMode": "host"}),
+        json!({"IpcMode": "host"}),
+        json!({"UTSMode": "host"}),
+        json!({"UsernsMode": "host"}),
+        json!({"NetworkMode": "host"}),
+        json!({"CapAdd": ["SYS_ADMIN"]}),
+        json!({"Devices": [{"PathOnHost": "/dev/sda"}]}),
+        json!({"SecurityOpt": ["seccomp=unconfined"]}),
+        json!({"SecurityOpt": ["apparmor=unconfined"]}),
+        json!({"VolumesFrom": ["other"]}),
+        json!({"Binds": ["/:/host"]}),
+        json!({"Binds": ["/var/run/docker.sock:/var/run/docker.sock"]}),
+        json!({"CgroupParent": "/x"}),
+        json!({"Runtime": "evil"}),
+    ];
+    for h in bad {
+        let f = docker_fake(mark(), h.clone());
+        for call in [
+            json!({"verb":"start","name":"web"}),
+            json!({"verb":"exec","name":"web","argv":["id"]}),
+            json!({"verb":"restart","name":"web"}),
+        ] {
+            let r = f.docker(call);
+            assert!(refused(&r), "{h}: {r:?}");
+        }
+        assert!(f.changed().is_empty(), "{h}");
+    }
+    // a bind mount that the container has at the moment (swapped directory) is found too
+    let f = fake(|m, p, _| match (m, p) {
+        ("GET", _) => (
+            200,
+            json!({"Id":"ab","Name":"/web","State":{},"Config":{"Labels":{"horcrux.managed":"1"}},
+            "HostConfig":{},"Mounts":[{"Type":"bind","Source":"/etc","Destination":"/x"}]})
+            .to_string(),
+        ),
+        _ => (204, String::new()),
+    });
+    assert!(refused(&f.docker(json!({"verb":"start","name":"web"}))));
+    assert!(f.changed().is_empty());
+}
+
+#[test]
+fn the_host_network_is_never_used_and_other_networks_must_be_marked() {
+    let f = docker_fake(mark(), json!({}));
+    for n in ["host", "foreign"] {
+        let r =
+            f.docker(json!({"verb":"create","spec":{"name":"new","image":"busybox","network":n}}));
+        assert!(refused(&r), "{n}: {r:?}");
+    }
+    assert!(f.changed().is_empty());
+}
+
+#[test]
+fn what_the_helper_creates_carries_the_mark_and_nothing_dangerous() {
+    let bodies: Arc<Mutex<Vec<Value>>> = Default::default();
+    let b2 = bodies.clone();
+    let f = fake(move |m, p, body| {
+        if m == "POST" {
+            b2.lock().unwrap().push(body.clone());
+        }
+        match (m, p) {
+            ("POST", p) if p.starts_with("/containers/create") => {
+                (201, json!({"Id":"feedface00112233"}).to_string())
+            }
+            ("POST", "/networks/create") => (201, json!({"Id":"aabbccddeeff0011"}).to_string()),
+            ("POST", "/volumes/create") => (
+                201,
+                json!({"Name":"v1","Labels":{"horcrux.managed":"1"}}).to_string(),
+            ),
+            _ => (204, String::new()),
+        }
+    });
+    let r = f.docker(json!({"verb":"create","spec":{"name":"new","image":"busybox","memory_mb":64,"cpus":2,
+        "labels":[{"key":"horcrux.id","value":"ct-1"}],"env":["A=1"],"ports":[{"host_port":8080,"container_port":80,"proto":"tcp"}],
+        "mounts":[{"kind":"volume","name":"data","target":"/data"}],"command":["sleep","60"]}}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert_eq!(r.data["id"], "feedface0011");
+    assert_eq!(
+        f.docker(json!({"verb":"network_create","spec":{"name":"n1","subnet":"10.9.0.0/24"}}))
+            .code,
+        Code::Ok
+    );
+    assert_eq!(
+        f.docker(json!({"verb":"volume_create","name":"v1"})).code,
+        Code::Ok
+    );
+    let b = bodies.lock().unwrap();
+    let c = &b[0];
+    assert_eq!(c["Labels"]["horcrux.managed"], "1");
+    assert_eq!(c["Labels"]["horcrux.id"], "ct-1");
+    assert_eq!(c["HostConfig"]["Memory"], 64 * 1024 * 1024);
+    assert_eq!(c["HostConfig"]["NanoCpus"], 2_000_000_000u64);
+    assert_eq!(c["HostConfig"]["Binds"][0], "data:/data");
+    assert_eq!(c["Cmd"], json!(["sleep", "60"]));
+    for k in [
+        "Privileged",
+        "CapAdd",
+        "Devices",
+        "PidMode",
+        "NetworkMode",
+        "SecurityOpt",
+        "Entrypoint",
+    ] {
+        assert!(
+            c["HostConfig"].get(k).is_none() && c.get(k).is_none(),
+            "{k}"
+        );
+    }
+    assert_eq!(b[1]["Labels"]["horcrux.managed"], "1");
+    assert_eq!(b[1]["Driver"], "bridge");
+    assert_eq!(b[2]["Labels"]["horcrux.managed"], "1");
+}
+
+#[test]
+fn a_managed_container_runs_through_its_life() {
+    let mut mux = vec![];
+    for (k, t) in [(1u8, "hello\n"), (2, "oops\n")] {
+        mux.extend_from_slice(&[k, 0, 0, 0, 0, 0, 0, t.len() as u8]);
+        mux.extend_from_slice(t.as_bytes());
+    }
+    let mux = String::from_utf8(mux).unwrap();
+    let f = fake(move |m, p, _| match (m, p) {
+        ("GET", p) if p.starts_with("/containers/web/json") => {
+            (200, inspect(json!({"horcrux.managed":"1"}), json!({})))
+        }
+        ("POST", p) if p.ends_with("/exec") => (201, json!({"Id":"e1e1"}).to_string()),
+        ("POST", "/exec/e1e1/start") => (200, mux.clone()),
+        ("GET", "/exec/e1e1/json") => (200, json!({"ExitCode":3}).to_string()),
+        ("GET", p) if p.contains("/logs") => (200, mux.clone()),
+        ("POST", p) if p.ends_with("/stop?t=10") => (304, String::new()),
+        _ => (204, String::new()),
+    });
+    let r = f.docker(
+        json!({"verb":"exec","name":"web","argv":["sh","-c","echo hello; echo oops >&2; exit 3"]}),
+    );
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert_eq!(
+        (
+            r.data["stdout"].as_str(),
+            r.data["stderr"].as_str(),
+            r.data["exit_code"].as_i64()
+        ),
+        (Some("hello\n"), Some("oops\n"), Some(3))
+    );
+    assert_eq!(
+        f.docker(json!({"verb":"logs","name":"web","tail":5})).data["text"],
+        "hello\noops\n"
+    );
+    assert_eq!(
+        f.docker(json!({"verb":"stop","name":"web"})).data["changed"],
+        false
+    );
+    assert_eq!(
+        f.docker(json!({"verb":"remove","name":"web"})).code,
+        Code::Ok
+    );
+    assert!(
+        f.all()
+            .iter()
+            .any(|l| l == "DELETE /containers/abcdef0123456789?force=0&v=0"),
+        "{:?}",
+        f.all()
+    );
+}
+
+#[test]
+fn a_root_api_without_the_policy_check_keeps_todays_behaviour() {
+    let mut f = docker_fake(json!({}), json!({"Privileged": true}));
+    f.ctx.enforce = false;
+    assert_eq!(
+        f.docker(json!({"verb":"start","name":"web"})).code,
+        Code::Ok
+    );
+}
+
+#[test]
+fn a_long_list_is_cut_to_fit_one_frame() {
+    let many: Vec<Value> = (0..3000)
+        .map(|i| json!({"Id":format!("{i:064x}"),"Names":[format!("/c{i}")],"State":"running","Image":"busybox","Labels":{},"Ports":[]}))
+        .collect();
+    let body = Value::Array(many).to_string();
+    let f = fake(move |_, _, _| (200, body.clone()));
+    let r = f.docker(json!({"verb":"list","all":true}));
+    assert_eq!(r.code, Code::Ok);
+    assert_eq!(r.data["truncated"], true);
+    assert!(serde_json::to_vec(&r).unwrap().len() < horcrux_helper::proto::MAX_FRAME);
+}
+
+// ---- Incus ---------------------------------------------------------------------------------------------------------------
+
+fn incus_fake(config: Value, devices: Value) -> Fake {
+    fake(move |m, p, _| {
+        let inst = json!({"type":"sync","metadata":{"name":"c1","status":"Running","config":config.clone(),"expanded_devices":devices.clone()}});
+        match (m, p) {
+            ("GET", "/1.0/instances/c1") => (200, inst.to_string()),
+            ("PUT", "/1.0/instances/c1/state") | ("DELETE", "/1.0/instances/c1") | ("POST", "/1.0/instances") | ("POST", "/1.0/instances/c1/exec") => {
+                (202, json!({"type":"async","operation":"/1.0/operations/0a1b-22"}).to_string())
+            }
+            ("GET", p) if p.starts_with("/1.0/operations/0a1b-22/wait") => {
+                (200, json!({"type":"sync","metadata":{"status_code":200,"metadata":{"return":0,"output":{}}}}).to_string())
+            }
+            _ => (200, json!({"type":"sync","metadata":{}}).to_string()),
+        }
+    })
+}
+
+#[test]
+fn incus_only_touches_marked_or_adopted_instances() {
+    let mut f = incus_fake(json!({}), json!({}));
+    for call in [
+        json!({"verb":"start","name":"c1"}),
+        json!({"verb":"stop","name":"c1","force":true}),
+        json!({"verb":"remove","name":"c1"}),
+        json!({"verb":"exec","name":"c1","argv":["id"]}),
+        json!({"verb":"copy","name":"c1","target":"c2"}),
+        json!({"verb":"instance_stateful","name":"c1","on":true}),
+    ] {
+        assert!(refused(&f.call("incus", call.clone())), "{call}");
+    }
+    assert!(f.changed().is_empty());
+    // an adopted name may be started and stopped, but not removed, copied or entered
+    f.ctx.policy.engine.instances = vec!["c*".into()];
+    assert_eq!(
+        f.call("incus", json!({"verb":"start","name":"c1"})).code,
+        Code::Ok
+    );
+    assert_eq!(
+        f.call(
+            "incus",
+            json!({"verb":"instance_stateful","name":"c1","on":true})
+        )
+        .code,
+        Code::Ok
+    );
+    for call in [
+        json!({"verb":"remove","name":"c1"}),
+        json!({"verb":"exec","name":"c1","argv":["id"]}),
+        json!({"verb":"copy","name":"c1","target":"c2"}),
+    ] {
+        assert!(refused(&f.call("incus", call)));
+    }
+    assert_eq!(
+        f.changed(),
+        ["PUT /1.0/instances/c1/state", "PATCH /1.0/instances/c1"]
+    );
+}
+
+#[test]
+fn incus_exec_refuses_a_privileged_or_device_instance() {
+    for (c, d) in [
+        (
+            json!({"user.horcrux.managed":"1","security.privileged":"true"}),
+            json!({}),
+        ),
+        (
+            json!({"user.horcrux.managed":"1","raw.lxc":"lxc.mount.entry=/ x none bind"}),
+            json!({}),
+        ),
+        (
+            json!({"user.horcrux.managed":"1"}),
+            json!({"h":{"type":"disk","source":"/","path":"/host"}}),
+        ),
+        (
+            json!({"user.horcrux.managed":"1"}),
+            json!({"g":{"type":"unix-block","source":"/dev/sda"}}),
+        ),
+    ] {
+        let f = incus_fake(c.clone(), d);
+        assert!(
+            refused(&f.call("incus", json!({"verb":"exec","name":"c1","argv":["id"]}))),
+            "{c}"
+        );
+        assert!(f.changed().is_empty());
+    }
+}
+
+#[test]
+fn incus_create_takes_an_image_and_two_limits_only() {
+    let f = incus_fake(json!({"user.horcrux.managed":"1"}), json!({}));
+    for extra in [
+        json!({"mounts":[{"kind":"bind","source":"/srv/x","target":"/x"}]}),
+        json!({"env":["A=1"]}),
+        json!({"network":"br0"}),
+        json!({"command":["sh"]}),
+    ] {
+        let mut spec = json!({"name":"c9","image":"images:debian/12"});
+        spec.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        assert!(
+            refused(&f.call("incus", json!({"verb":"create","spec":spec}))),
+            "{extra}"
+        );
+    }
+    assert!(refused(&f.call(
+        "incus",
+        json!({"verb":"create","spec":{"name":"c9","image":"evil:x"}})
+    )));
+    assert!(f.changed().is_empty());
+    assert_eq!(f.call("incus", json!({"verb":"create","spec":{"name":"c9","image":"images:debian/12","memory_mb":256,"cpus":1}})).code, Code::Ok);
+    assert_eq!(f.changed(), ["POST /1.0/instances"]);
+}
