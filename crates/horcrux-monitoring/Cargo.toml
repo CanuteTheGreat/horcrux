@@ -10,6 +10,7 @@ horcrux-helper = { path = "../horcrux-helper" }
 horcrux-common = { path = "../../horcrux-common" }
 horcrux-core = { path = "../horcrux-core" }
 chrono = { workspace = true }
+futures = { workspace = true }
 hex = { workspace = true }
 hmac = { workspace = true }
 hostname = { workspace = true }
