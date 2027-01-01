@@ -329,6 +329,8 @@ pub async fn run_install(
     let wake = std::sync::Arc::new(tokio::sync::Notify::new());
     WAKE.lock().unwrap().insert(vm.clone(), wake.clone());
     let mut delay = 1;
+    // temp-name-ok: replay key of ONE install request, the same on every retry on purpose (guest replays the saved exit
+    // code under it); not a temp name: guest folder is root-only and installs of one VM run in turn, each with its own time
     let key = started.timestamp_nanos_opt().unwrap().to_string();
     let result = loop {
         if !guest_running(&vm, qga) {
