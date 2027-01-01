@@ -72,7 +72,12 @@ pub fn run(ctx: &Ctx, api: &Api, kind: EngineKind, call: &EngineCall) -> OpResul
             }
             Ok(json!({}))
         }
-        EngineCall::Logs { name, tail, since } => logs(ctx, api, name, *tail, *since),
+        EngineCall::Logs {
+            name,
+            tail,
+            since,
+            timestamps,
+        } => logs(ctx, api, name, *tail, *since, *timestamps),
         EngineCall::Exec {
             name,
             argv,
@@ -100,9 +105,16 @@ pub fn run(ctx: &Ctx, api: &Api, kind: EngineKind, call: &EngineCall) -> OpResul
                 id: short(j["Id"].as_str().unwrap_or("")),
             })
         }
-        EngineCall::Copy { .. } | EngineCall::InstanceStateful { .. } => Err(OpError::failed(
-            format!("{}: this call is for Incus and LXD", kind.name()),
-        )),
+        EngineCall::NicNames { name, ct_id } => {
+            let v = target(ctx, api, name, false)?;
+            nic_names(ctx, &v, ct_id.as_str())
+        }
+        EngineCall::Copy { .. }
+        | EngineCall::InstanceStateful { .. }
+        | EngineCall::InstanceHostName { .. } => Err(OpError::failed(format!(
+            "{}: this call is for Incus and LXD",
+            kind.name()
+        ))),
         EngineCall::ImageList {} => images(api),
         EngineCall::ImagePull { image } => pull(api, image),
         EngineCall::ImageRemove { image, force } => {
@@ -719,13 +731,15 @@ fn logs(
     name: &EngineName,
     tail: Option<u32>,
     since: Option<u64>,
+    timestamps: bool,
 ) -> OpResult {
     let v = target(ctx, api, name, false)?;
     let tty = v["Config"]["Tty"].as_bool().unwrap_or(false);
     let mut q = format!(
-        "/containers/{}/logs?stdout=1&stderr=1&tail={}",
+        "/containers/{}/logs?stdout=1&stderr=1&tail={}&timestamps={}",
         id_of(&v),
-        tail.unwrap_or(200)
+        tail.unwrap_or(200),
+        timestamps as u8
     );
     if let Some(s) = since {
         q.push_str(&format!("&since={s}"));
@@ -1038,6 +1052,66 @@ fn events(api: &Api, since: u64) -> OpResult {
         }
     }
     Ok(json!({"events": list}))
+}
+
+/// The host side of a container's veth pairs under their stable names. The interfaces of the container are read from its own
+/// `/sys` (`/proc/PID/root/sys/class/net/*/iflink` is the host peer's index); only a port the runtime named `veth*` is renamed.
+fn nic_names(ctx: &Ctx, v: &Value, ct_id: &str) -> OpResult {
+    use super::super::own;
+    let pid = v["State"]["Pid"].as_u64().unwrap_or(0);
+    if pid == 0 {
+        return Ok(json!({"named": []}));
+    }
+    let root = &ctx.store.root;
+    let netdir = root.join(format!("proc/{pid}/root/sys/class/net"));
+    let mut peers: Vec<(String, u32)> = vec![];
+    for e in std::fs::read_dir(&netdir)
+        .map_err(|e| OpError::failed(format!("interfaces of the container: {e}")))?
+        .flatten()
+    {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Ok(i) = std::fs::read_to_string(e.path().join("iflink")) {
+            let own_idx = std::fs::read_to_string(e.path().join("ifindex"))
+                .ok()
+                .and_then(|x| x.trim().parse::<u32>().ok());
+            if let Ok(p) = i.trim().parse::<u32>() {
+                // a veth's peer has another index than itself (`lo` and dummy ports point at themselves)
+                if Some(p) != own_idx {
+                    peers.push((n, p));
+                }
+            }
+        }
+    }
+    peers.sort();
+    let host_net = root.join("sys/class/net");
+    let host_name_of = |idx: u32| -> Option<String> {
+        std::fs::read_dir(&host_net).ok()?.flatten().find_map(|e| {
+            let i = std::fs::read_to_string(e.path().join("ifindex")).ok()?;
+            (i.trim().parse::<u32>().ok() == Some(idx))
+                .then(|| e.file_name().to_string_lossy().into_owned())
+        })
+    };
+    let mut named = vec![];
+    for (n, (_, peer)) in peers.into_iter().enumerate() {
+        let want = horcrux_common::ct_veth_name(ct_id, n);
+        let Some(cur) = host_name_of(peer) else {
+            continue;
+        };
+        if cur == want {
+            named.push(want);
+            continue;
+        }
+        if !cur.starts_with("veth") {
+            // not a port the runtime made: never renamed
+            continue;
+        }
+        let ip = own::san_tool(ctx, "ip");
+        own::run(&ip, &["link", "set", "dev", &cur, "down"])?;
+        own::run(&ip, &["link", "set", "dev", &cur, "name", &want])?;
+        own::run(&ip, &["link", "set", "dev", &want, "up"])?;
+        named.push(want);
+    }
+    Ok(json!({"named": named}))
 }
 
 #[cfg(test)]

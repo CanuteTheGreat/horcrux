@@ -1,9 +1,12 @@
-//! LXD container integration
+//! LXD container integration, through the typed engine client (`super::engine`, the LXD REST API on its unix socket, asked by
+//! the helper): no `lxc` command, and no `lxd` group for the API account.
 //! LXD can manage both VMs and containers - this module handles containers
+use super::engine::Engine;
 use super::Container;
 use horcrux_common::{ContainerConfig, ContainerRuntime, ContainerStatus, Result};
-use tokio::process::Command;
 use tracing::{error, info};
+
+const E: Engine = Engine::LXD;
 
 /// LXD container manager
 pub struct LxdContainerManager {}
@@ -26,29 +29,18 @@ impl LxdContainerManager {
             config.name, config.id
         );
 
-        // Launch container instance with LXD
         // The image the user chose in the form (it used to be ignored and
         // every container became Ubuntu 22.04).
-        let output = Command::new("lxc")
-            .arg("init")
-            .arg(super::instance_image(&config.rootfs))
-            .arg(&config.name)
-            .arg("-c")
-            .arg(format!("limits.cpu={}", config.cpus))
-            .arg("-c")
-            .arg(format!("limits.memory={}MB", config.memory))
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lxc init: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("lxc init failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create LXD container: {}",
-                stderr
-            )));
-        }
+        let mut spec = super::engine::spec_from_config(&ContainerConfig {
+            rootfs: super::instance_image(&config.rootfs),
+            options: Default::default(),
+            ..config.clone()
+        })?;
+        spec.command.clear();
+        E.create(spec).await.map_err(|e| {
+            error!("lxc init failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to create LXD container: {}", e))
+        })?;
 
         info!("LXD container {} created successfully", config.id);
 
@@ -80,23 +72,10 @@ impl LxdContainerManager {
             )));
         }
 
-        let output = Command::new("lxc")
-            .arg("start")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run lxc start: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("lxc start failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to start LXD container: {}",
-                stderr
-            )));
-        }
+        E.start(&container.name).await.map_err(|e| {
+            error!("lxc start failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to start LXD container: {}", e))
+        })?;
 
         info!("LXD container {} started successfully", container.id);
         Ok(())
@@ -116,22 +95,13 @@ impl LxdContainerManager {
             )));
         }
 
-        let output = Command::new("lxc")
-            .arg("stop")
-            .arg("--force") // Stop = force off; a plain stop waits forever for a guest that ignores it
-            .arg(&container.name)
-            .output()
+        // Stop = force off; a plain stop waits forever for a guest that ignores it
+        E.stop(&container.name, None, true, false)
             .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lxc stop: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("lxc stop failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to stop LXD container: {}",
-                stderr
-            )));
-        }
+            .map_err(|e| {
+                error!("lxc stop failed: {}", e);
+                horcrux_common::Error::System(format!("Failed to stop LXD container: {}", e))
+            })?;
 
         info!("LXD container {} stopped successfully", container.id);
         Ok(())
@@ -151,23 +121,10 @@ impl LxdContainerManager {
             )));
         }
 
-        let output = Command::new("lxc")
-            .arg("delete")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run lxc delete: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            error!("lxc delete failed: {}", stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to delete LXD container: {}",
-                stderr
-            )));
-        }
+        E.remove(&container.name, false, false).await.map_err(|e| {
+            error!("lxc delete failed: {}", e);
+            horcrux_common::Error::System(format!("Failed to delete LXD container: {}", e))
+        })?;
 
         info!("LXD container {} deleted successfully", container.id);
         Ok(())
@@ -175,120 +132,33 @@ impl LxdContainerManager {
 
     /// Pause/freeze a container
     pub async fn pause_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("lxc")
-            .arg("pause")
-            .arg(&container.name)
-            .output()
+        E.pause(&container.name)
             .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run lxc pause: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to pause container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to pause container: {}", e)))
     }
 
     /// Resume/unfreeze a container
     pub async fn resume_container(&self, container: &Container) -> Result<()> {
-        let output = Command::new("lxc")
-            .arg("start")
-            .arg(&container.name)
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!("Failed to run lxc start: {}", e))
-            })?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to resume container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+        E.unpause(&container.name).await.map_err(|e| {
+            horcrux_common::Error::System(format!("Failed to resume container: {}", e))
+        })
     }
 
     /// Get container status
     pub async fn get_container_status(&self, name: &str) -> Result<ContainerStatus> {
-        let output = Command::new("lxc")
-            .arg("info")
-            .arg(name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lxc info: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(horcrux_common::Error::ContainerNotFound(name.to_string()));
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        if stdout.contains("Status: Running") || stdout.contains("Status: RUNNING") {
-            Ok(ContainerStatus::Running)
-        } else if stdout.contains("Status: Stopped") || stdout.contains("Status: STOPPED") {
-            Ok(ContainerStatus::Stopped)
-        } else if stdout.contains("Status: Frozen") || stdout.contains("Status: FROZEN") {
-            Ok(ContainerStatus::Paused)
-        } else {
-            Ok(ContainerStatus::Unknown)
-        }
+        E.status(name).await
     }
 
     /// Execute command in container
     pub async fn exec_command(&self, name: &str, command: &[String]) -> Result<String> {
-        let mut cmd = Command::new("lxc");
-        cmd.arg("exec").arg(name).arg("--");
-
-        for arg in command {
-            cmd.arg(arg);
-        }
-
-        let output = cmd
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lxc exec: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Command failed: {}",
-                stderr
-            )));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        E.exec_text(name, command).await
     }
 
     /// Clone a container
     pub async fn clone_container(&self, source: &str, target: &str, snapshot: bool) -> Result<()> {
-        let mut cmd = Command::new("lxc");
-        cmd.arg("copy").arg(source).arg(target);
-
-        if snapshot {
-            cmd.arg("--instance-only");
-        }
-
-        let output = cmd
-            .output()
+        E.copy_instance(source, target, snapshot)
             .await
-            .map_err(|e| horcrux_common::Error::System(format!("Failed to run lxc copy: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to clone container: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
+            .map(drop)
+            .map_err(|e| horcrux_common::Error::System(format!("Failed to clone container: {}", e)))
     }
 }

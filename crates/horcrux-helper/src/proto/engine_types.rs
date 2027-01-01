@@ -451,6 +451,9 @@ pub enum EngineCall {
         tail: Option<u32>,
         #[serde(default)]
         since: Option<u64>,
+        /// Prefix every line with its RFC 3339 time (nanoseconds, fixed width).
+        #[serde(default)]
+        timestamps: bool,
     },
     /// Run a command in a running container, no terminal, no input, as the container's own user; the answer has its exit code and the
     /// end of its output.
@@ -479,6 +482,17 @@ pub enum EngineCall {
     InstanceStateful {
         name: EngineName,
         on: bool,
+    },
+    /// Docker and Podman: give the host side of the container's interfaces their stable names (`vc<hash>i<n>` from `ct_id`), so the
+    /// container's firewall rules match its traffic. Only a runtime-made `veth*` port is renamed; answers the names now in place.
+    NicNames {
+        name: EngineName,
+        ct_id: EngineName,
+    },
+    /// Incus and LXD: the host-side name of the instance's `eth0` (`host_name` device option), set before the instance starts.
+    InstanceHostName {
+        name: EngineName,
+        host_name: super::IfName,
     },
     ImageList {},
     ImagePull {
@@ -547,6 +561,8 @@ impl EngineCall {
             EngineCall::Commit { .. } => "commit",
             EngineCall::Copy { .. } => "copy",
             EngineCall::InstanceStateful { .. } => "instance_stateful",
+            EngineCall::NicNames { .. } => "nic_names",
+            EngineCall::InstanceHostName { .. } => "instance_host_name",
             EngineCall::ImageList {} => "image_list",
             EngineCall::ImagePull { .. } => "image_pull",
             EngineCall::ImageRemove { .. } => "image_remove",
@@ -576,6 +592,8 @@ impl EngineCall {
             | EngineCall::Remove { name, .. }
             | EngineCall::Commit { name, .. }
             | EngineCall::Copy { name, .. }
+            | EngineCall::NicNames { name, .. }
+            | EngineCall::InstanceHostName { name, .. }
             | EngineCall::InstanceStateful { name, .. } => Some(name.as_str()),
             _ => None,
         }

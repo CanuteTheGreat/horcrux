@@ -6,8 +6,46 @@ use horcrux_helper::policy::Policy;
 use horcrux_helper::proto::{Code, Request, VERSION};
 use serde_json::{json, Value};
 
+/// `engine_lab e2e`: the client of the init-system end-to-end run. A fake Docker socket (`/var/run/docker.sock`, a script that logs
+/// every changing request to /run/engine.log) holds a marked container `web`, an unmarked `plain` and a privileged marked `priv`.
+/// Through the helper daemon (`HORCRUX_HELPER=on`) only `web` may be started; with the switch off (a root API) all three are.
+fn e2e() {
+    use horcrux_helper::client;
+    use horcrux_helper::proto::{EngineCall, EngineKind, EngineName, Op};
+    let start = |n: &str| {
+        client::backend().call(Op::Engine {
+            engine: EngineKind::Docker,
+            call: EngineCall::Start {
+                name: EngineName::new(n).unwrap(),
+            },
+        })
+    };
+    let remote = client::is_remote();
+    assert!(start("web").is_ok());
+    for n in ["plain", "priv"] {
+        match start(n) {
+            Ok(_) => assert!(!remote, "{n} started through the daemon"),
+            Err(e) => assert!(
+                remote && e.code == horcrux_helper::proto::Code::Refused,
+                "{n}: {e}"
+            ),
+        }
+    }
+    let v = client::backend()
+        .call(Op::Engine {
+            engine: EngineKind::Docker,
+            call: EngineCall::Version {},
+        })
+        .unwrap();
+    assert_eq!(v["engine"], "docker");
+    println!("engine calls passed, remote={remote}");
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.get(1).map(String::as_str) == Some("e2e") {
+        return e2e();
+    }
     let (engine, image) = (a[1].clone(), a[2].clone());
     let work = a
         .get(3)
@@ -17,8 +55,8 @@ fn main() {
     let mut ctx = Ctx::new(Policy::builtin());
     ctx.policy.engine.bind_roots = vec![work.clone().into()];
     let mut fails = 0;
-    let mut call = |c: Value| {
-        let r = execute(
+    let call = |c: Value| {
+        execute(
             &ctx,
             Request {
                 v: VERSION,
@@ -26,8 +64,7 @@ fn main() {
                 call: serde_json::from_value(json!({"op":"engine","engine":engine,"call":c}))
                     .unwrap(),
             },
-        );
-        r
+        )
     };
     let mut check = |name: &str, ok: bool, detail: String| {
         println!(
