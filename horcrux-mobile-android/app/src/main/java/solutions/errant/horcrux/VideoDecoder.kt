@@ -42,6 +42,18 @@ class VideoDecoder(
     // doubles (to 40 s) after each restart that did not bring a picture back, and returns on the next picture.
     @Volatile private var wedgeMs = WEDGE_MS
     @Volatile private var stallShown = false
+    // The stall check backs off the same way (run 73869: a loaded host, input buffers full, 19 restarts in 13 minutes,
+    // each new codec slower to start than the last): the limit doubles after a restart that brought no picture and
+    // returns on the next picture. After FALLBACK_AFTER restarts in a row without one, the decoder is replaced by
+    // another H.264 decoder of the device (a software one when the failing one was hardware) and the log says so.
+    @Volatile private var stallMs = STALL_MS
+    @Volatile private var restartsWithoutPicture = 0
+    private val failedDecoders = HashSet<String>()
+    @Volatile private var forcedDecoder: String? = null
+    // the parameter sets last seen: a keyframe that arrives without them can still start a fresh codec
+    private var lastSps: ByteArray? = null
+    private var lastPps: ByteArray? = null
+    private var lastKeyframeAsk = 0L
     private var thread = newWorker()
     /** Workers abandoned because they sat in a codec call for good. */
     val wedges = AtomicLong()
@@ -92,6 +104,15 @@ class VideoDecoder(
         }, "horcrux-video-release").apply { isDaemon = true; start() }
         oldThread.interrupt()
         thread = newWorker()
+        lastKeyframeAsk = 0L
+        askKeyframe()
+    }
+
+    /** Ask the node for a keyframe, at most every KEYFRAME_ASK_MS (a decoder without a codec asks for every unit it drops). */
+    private fun askKeyframe() {
+        val now = System.nanoTime()
+        if (lastKeyframeAsk != 0L && now - lastKeyframeAsk < KEYFRAME_ASK_MS * 1_000_000) return
+        lastKeyframeAsk = now
         wantKeyframe()
     }
 
@@ -110,7 +131,7 @@ class VideoDecoder(
                 queue.clear()
             } else {
                 dropped.incrementAndGet()
-                wantKeyframe()
+                askKeyframe()
                 return
             }
         }
@@ -125,8 +146,15 @@ class VideoDecoder(
     }
 
     private fun configure(au: Au): MediaCodec? {
-        val sps = H264.nal(au.data, 7) ?: return null
-        val pps = H264.nal(au.data, 8) ?: return null
+        H264.nal(au.data, 7)?.let { lastSps = it }
+        H264.nal(au.data, 8)?.let { lastPps = it }
+        val sps = lastSps
+        val pps = lastPps
+        if (sps == null || pps == null) {
+            Log.w(TAG, "keyframe without SPS/PPS (sps=${sps != null} pps=${pps != null}): no codec yet, asking for another")
+            askKeyframe()
+            return null
+        }
         val (w, h) = H264.spsSize(sps) ?: (1920 to 1080)
         val f = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h)
         f.setByteBuffer("csd-0", ByteBuffer.wrap(START + sps))
@@ -137,7 +165,8 @@ class VideoDecoder(
         f.setInteger("vendor.qti-ext-dec-low-latency.enable", 1)
         f.setInteger("vendor.low-latency.enable", 1)
         f.setInteger("vendor.rtc-ext-dec-low-latency.enable", 1)
-        val name = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f)
+        val name = forcedDecoder?.takeIf { it !in failedDecoders }
+            ?: MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f)
             ?: return null.also { Log.e(TAG, "no H.264 decoder for ${w}x$h") }
         val c = MediaCodec.createByCodecName(name)
         c.configure(f, surface, null, 0)
@@ -166,7 +195,7 @@ class VideoDecoder(
                         c = null
                     }
                     if (c == null) {
-                        if (!au.key) { beat = System.nanoTime(); wantKeyframe(); continue }
+                        if (!au.key) { beat = System.nanoTime(); askKeyframe(); continue }
                         c = configure(au) ?: continue
                         if (gen != g) { try { c.release() } catch (_: Exception) {}; return }
                         codec = c
@@ -186,7 +215,7 @@ class VideoDecoder(
                         buf.clear()
                         if (au.data.size > buf.capacity()) {
                             c.queueInputBuffer(idx, 0, 0, au.atUs, 0)
-                            wantKeyframe()
+                            askKeyframe()
                         } else {
                             buf.put(au.data)
                             c.queueInputBuffer(idx, 0, au.data.size, au.atUs, 0)
@@ -210,7 +239,7 @@ class VideoDecoder(
                 dropCodec()
                 dropped.addAndGet(queue.size.toLong())
                 queue.clear()
-                wantKeyframe()
+                askKeyframe()
                 Thread.sleep(100)
               }
             }
@@ -233,7 +262,7 @@ class VideoDecoder(
      * while the session itself is fine. Input unanswered for STALL_MS means: throw
      * the codec away, drop the queue and ask for a fresh keyframe.
      */
-    private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > STALL_MS * 1_000_000
+    private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > stallMs * 1_000_000
 
     private fun sizeChanged(au: Au): Boolean {
         val sps = H264.nal(au.data, 7) ?: return false
@@ -253,8 +282,12 @@ class VideoDecoder(
         val waited = if (pendingSince == 0L) 0 else (System.nanoTime() - pendingSince) / 1_000_000
         Log.w(TAG, "decoder stalled: codec=$codecName waited=${waited}ms inputs_unanswered=$inputsSinceOutput " +
             "queued=${queue.size} last_input_buffer=$lastIn last_output_dequeue=$lastOut surface_valid=${surface.isValid} " +
-            "received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()} restarts_so_far=${restarts.get()}: restarting it")
+            "received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()} restarts_so_far=${restarts.get()} " +
+            "without_picture=${restartsWithoutPicture + 1} limit=${stallMs}ms: restarting it")
         restarts.incrementAndGet()
+        restartsWithoutPicture++
+        stallMs = minOf(stallMs * 2, STALL_MAX_MS)
+        if (restartsWithoutPicture >= FALLBACK_AFTER) switchDecoder()
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
@@ -262,8 +295,33 @@ class VideoDecoder(
         inputsSinceOutput = 0
         dropped.addAndGet(queue.size.toLong())
         queue.clear()
-        wantKeyframe()
+        lastKeyframeAsk = 0L
+        askKeyframe()
     }
+
+    /** The decoder did not recover after FALLBACK_AFTER restarts: the next codec is another H.264 decoder of the device. */
+    private fun switchDecoder() {
+        val bad = codecName
+        if (bad.isNotEmpty()) failedDecoders.add(bad)
+        val infos = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { i ->
+            !i.isEncoder && i.name !in failedDecoders && i.supportedTypes.any { it.equals(MediaFormat.MIMETYPE_VIDEO_AVC, true) }
+        }
+        val badSoftware = bad.startsWith("c2.android.") || bad.startsWith("OMX.google.")
+        // a software decoder when the failing one is a hardware one, else whatever is left
+        val next = (if (badSoftware) null else infos.firstOrNull { isSoftware(it) }) ?: infos.firstOrNull()
+        restartsWithoutPicture = 0
+        if (next == null) {
+            failedDecoders.clear()
+            forcedDecoder = null
+            Log.w(TAG, "decoder $bad did not recover after $FALLBACK_AFTER restarts and the device has no other H.264 decoder: staying with it")
+            return
+        }
+        forcedDecoder = next.name
+        Log.w(TAG, "decoder $bad did not recover after $FALLBACK_AFTER restarts: switching to ${next.name} (${if (isSoftware(next)) "software" else "hardware"})")
+    }
+
+    private fun isSoftware(i: android.media.MediaCodecInfo) =
+        if (Build.VERSION.SDK_INT >= 29) i.isSoftwareOnly else i.name.startsWith("OMX.google.") || i.name.startsWith("c2.android.")
 
     private fun drain(c: MediaCodec, info: MediaCodec.BufferInfo) {
         while (true) {
@@ -277,6 +335,8 @@ class VideoDecoder(
                     decoded.incrementAndGet()
                     beat = System.nanoTime()
                     wedgeMs = WEDGE_MS
+                    stallMs = STALL_MS
+                    restartsWithoutPicture = 0
                     if (stallShown) { stallShown = false; onStall(false) }
                     onFrame(System.nanoTime() / 1000 - info.presentationTimeUs)
                 }
@@ -295,6 +355,10 @@ class VideoDecoder(
         private const val TAG = "HorcruxVideo"
         private const val MAX_BACKLOG = 6
         private const val STALL_MS = 4000L
+        private const val STALL_MAX_MS = 32_000L
+        /** restarts in a row without a picture before another decoder is tried */
+        private const val FALLBACK_AFTER = 3
+        private const val KEYFRAME_ASK_MS = 500L
         private const val WEDGE_MS = 10_000L
         private const val WEDGE_MAX_MS = 40_000L
         /** a user never stares at a frozen picture without a word on the screen */

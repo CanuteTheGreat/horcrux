@@ -386,35 +386,56 @@ def session_stats():
 
 
 WATCHDOG_LOG = []      # the app's own "decoder stalled" lines (quoted in the output)
-RESTART_STATE = {"restarts": 0, "unrecovered_at": None, "fired": 0, "recovered": 0}
+# The decoder watchdog, judged per app process (pid): every "decoder stalled" line names how many frames the
+# process had decoded (decoded=N); the restart recovered when the same process is seen with more than N decoded,
+# in a later stats line or a later stall line. Run 73869 failed here without a proof of a dead decoder: the old
+# bookkeeping looked only at the LAST stats line, sampled a few times, and carried its marker into the next app
+# process (counters start again at 0, so it never cleared): fired 19x, "recovered" 3x. The state now survives the
+# `logcat -c` of every app start, and the test waits for the picture before it stops the app.
+WD = {"stalls": {}, "maxdec": {}, "switched": []}
+
+
+def watchdog_scan():
+    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", "HorcruxVideo:W", check_rc=False)
+    for l in out.splitlines():
+        f = l.split()
+        if len(f) < 6 or not f[2].isdigit():
+            continue
+        pid = f[2]
+        m = re.search(r"\bdecoded=(\d+)", l)
+        if m:
+            WD["maxdec"][pid] = max(WD["maxdec"].get(pid, 0), int(m.group(1)))
+        if "decoder stalled" in l and l not in WD["stalls"]:
+            WD["stalls"][l] = (pid, int(m.group(1)) if m else 0)
+            WATCHDOG_LOG.append(l)
+            print(f"DEBUG decoder watchdog fired: {l.split('HorcruxVideo:', 1)[-1].strip()}", flush=True)
+        elif "switching to" in l and l not in WD["switched"]:
+            WD["switched"].append(l)
+            print(f"DEBUG decoder watchdog switched decoder: {l.split('HorcruxVideo:', 1)[-1].strip()}", flush=True)
+
+
+def watchdog_unrecovered():
+    return [l for l, (pid, d) in WD["stalls"].items() if WD["maxdec"].get(pid, 0) <= d]
+
+
+def wait_recovered(timeout=90):
+    """Until every restart seen so far is followed by decoded frames of the same app process."""
+    end = time.time() + timeout
+    while True:
+        watchdog_scan()
+        if not watchdog_unrecovered() or time.time() > end:
+            return not watchdog_unrecovered()
+        time.sleep(2)
 
 
 def app_stats():
-    """The app's last `stats` log line as a dict. Also watches the decoder watchdog:
-    a restart (restarts counter up) must be followed by decoded frames again."""
-    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", "HorcruxVideo:W", check_rc=False)
-    for l in out.splitlines():
-        if "decoder stalled" in l and l not in WATCHDOG_LOG:
-            WATCHDOG_LOG.append(l)
-            print(f"DEBUG decoder watchdog fired: {l.split('HorcruxVideo:', 1)[-1].strip()}", flush=True)
+    """The app's last `stats` log line as a dict (and the decoder watchdog's bookkeeping brought up to date)."""
+    watchdog_scan()
+    out = adb("logcat", "-d", "-s", "HorcruxConsole:I", check_rc=False)
     lines = [l for l in out.splitlines() if " stats " in l]
     if not lines:
         return {}
-    st = dict(kv.split("=", 1) for kv in lines[-1].split(" stats ", 1)[1].split() if "=" in kv)
-    try:
-        r, d = int(st.get("restarts", 0)), int(st.get("decoded", 0))
-        if r < RESTART_STATE["restarts"]:      # a new app process: counters start again
-            RESTART_STATE["restarts"] = 0
-        if r > RESTART_STATE["restarts"]:
-            RESTART_STATE["fired"] += r - RESTART_STATE["restarts"]
-            RESTART_STATE["unrecovered_at"] = d
-        RESTART_STATE["restarts"] = r
-        if RESTART_STATE["unrecovered_at"] is not None and d > RESTART_STATE["unrecovered_at"]:
-            RESTART_STATE["unrecovered_at"] = None
-            RESTART_STATE["recovered"] += 1
-    except ValueError:
-        pass
-    return st
+    return dict(kv.split("=", 1) for kv in lines[-1].split(" stats ", 1)[1].split() if "=" in kv)
 
 
 def shot(name):
@@ -464,6 +485,7 @@ def dismiss_anr():
 
 
 def start_app(**extra):
+    wait_recovered(60)      # a restart the last app process made must have brought its picture back before it is stopped
     dismiss_anr()
     adb("shell", "am", "force-stop", PKG)
     if os.environ.get("HXA_KEEP_ANR_EVIDENCE", "1") == "1":
@@ -1115,6 +1137,7 @@ if TOOLS_ISO and LINUX_IMAGE and not RELEASE:
           "End session removes the live session on the node and closes the Android viewer")
 
     # nothing of the transfers outlives the session
+    wait_recovered(60)
     adb("shell", "am", "force-stop", PKG)
     start_app(vpad="off", touchMode="touch", dataSaver="off")
     time.sleep(8)
@@ -1145,9 +1168,10 @@ else:
     print("SKIP files: no guest tools CD / Debian test image given (HXA_TOOLS_ISO, HXA_LINUX_IMAGE)", flush=True)
 
 save_anr_evidence("final", full=False)
-app_stats()
-check(RESTART_STATE["unrecovered_at"] is None,
-      f"the decoder watchdog never restarted a codec without a recovered picture (fired {RESTART_STATE['fired']}x, recovered {RESTART_STATE['recovered']}x{'; ' + WATCHDOG_LOG[-1][-300:] if WATCHDOG_LOG else ''})")
+wait_recovered(90)
+_unrec = watchdog_unrecovered()
+check(not _unrec,
+      f"the decoder watchdog never restarted a codec without a recovered picture (fired {len(WD['stalls'])}x, recovered {len(WD['stalls']) - len(_unrec)}x, decoder switches {len(WD['switched'])}{'; ' + (_unrec or WATCHDOG_LOG)[-1][-300:] if WATCHDOG_LOG else ''})")
 check(not OWN_ANR, f"the app itself never hit an ANR during the run (am_anr lines naming {PKG}: {OWN_ANR[:2]})")
 print("RESULTS " + json.dumps(RESULTS), flush=True)
 with open(os.path.join(OUT, "results.json"), "w") as f:
