@@ -1435,8 +1435,13 @@ mod tests {
         let (tx, rx) = mpsc::sync_channel::<Msg>(1024);
         let mut f = Files::new(Some(root), None, 2000, 100);
         f.host_hello(&hh(true), &tx);
-        let mut stored = 0u32;
-        for i in 0..1500u32 {
+        let (mut stored, mut refused) = (0u32, 0u32);
+        // The race is exercised when uploads went through (the folder was a folder) AND were refused (it was a link) while it was swapped. How many of each a
+        // run gets depends on how the two threads share the CPUs (fresh-install-style starved VM, run 73012: 1500 uploads, none stored), so the loop runs until
+        // both have happened enough times, never for a fixed count or a time; only a very generous bound ends a run that cannot get there.
+        let (want_stored, want_refused, min_tries, max_tries) = (20u32, 20u32, 1500u32, 2_000_000u32);
+        let mut i = 0u32;
+        while i < min_tries || ((stored < want_stored || refused < want_refused) && i < max_tries) {
             f.handle(
                 Msg::FileOpen(FileOpen {
                     id: i + 1,
@@ -1457,19 +1462,27 @@ mod tests {
                 }),
                 &tx,
             );
+            let mut answered = false;
             while let Ok(m) = rx.try_recv() {
-                if matches!(m, Msg::FileStatus(ref s) if s.done && s.error.is_none()) {
-                    stored += 1;
+                if let Msg::FileStatus(ref s) = m {
+                    if s.done && s.error.is_none() {
+                        stored += 1;
+                        answered = true;
+                    }
                 }
             }
+            if !answered {
+                refused += 1;
+            }
+            i += 1;
+            if i % 64 == 0 {
+                // the swapper and this loop are two threads: on a starved CPU give it the processor, so that both states are seen
+                std::thread::yield_now();
+            }
         }
-        // the test means something only when uploads did go through while the folder was being swapped
-        assert!(
-            stored > 0,
-            "no upload was ever stored: the race was not exercised"
-        );
         stop.store(true, Ordering::Relaxed);
         swapper.join().unwrap();
+        // the security assertion FIRST: a precondition that fails must never hide a file that landed behind the link
         let leaked: Vec<_> = std::fs::read_dir(outside.join("work"))
             .unwrap()
             .flatten()
@@ -1478,6 +1491,11 @@ mod tests {
         assert!(
             leaked.is_empty(),
             "files written behind the link: {leaked:?}"
+        );
+        // the test means something only when uploads went through AND were refused while the folder was being swapped
+        assert!(
+            stored >= want_stored && refused >= want_refused,
+            "the race was not exercised: {stored} uploads stored, {refused} refused in {i} tries"
         );
         let _ = std::fs::remove_dir_all(home);
         let _ = std::fs::remove_dir_all(outside);
