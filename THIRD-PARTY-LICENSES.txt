@@ -1686,7 +1686,7 @@ semver 1.0.28
 send_wrapper 0.6.0
     license: MIT/Apache-2.0
     source:  https://github.com/thk1/send_wrapper
-serde 1.0.229
+serde 1.0.230
     license: MIT OR Apache-2.0
     source:  https://github.com/serde-rs/serde
 serde-wasm-bindgen 0.5.0
@@ -1695,10 +1695,10 @@ serde-wasm-bindgen 0.5.0
 serde-wasm-bindgen 0.6.5
     license: MIT
     source:  https://github.com/RReverser/serde-wasm-bindgen
-serde_core 1.0.229
+serde_core 1.0.230
     license: MIT OR Apache-2.0
     source:  https://github.com/serde-rs/serde
-serde_derive 1.0.229
+serde_derive 1.0.230
     license: MIT OR Apache-2.0
     source:  https://github.com/serde-rs/serde
 serde_json 1.0.157
