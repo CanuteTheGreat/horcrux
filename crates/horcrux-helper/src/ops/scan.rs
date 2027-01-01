@@ -212,7 +212,17 @@ pub fn mount(ctx: &Ctx, image: &AbsPath, ro: bool) -> OpResult {
     let result = (|| {
         let (dev, held) = attach(ctx, image, &source)?;
         let attempt = (|| {
-            let rows = tool(ctx, "lsblk", &["-nrpo", "PATH,FSTYPE", &dev])?;
+            // a device that was attached a moment ago is still being scanned for partitions (the probe then finds no file system):
+            // ask again for a short while before deciding that there is none
+            let mut rows = String::new();
+            for round in 0..20 {
+                rows = tool(ctx, "lsblk", &["-nrpo", "PATH,FSTYPE", &dev])?;
+                let seen = rows.lines().any(|l| l.split_whitespace().nth(1).is_some());
+                if seen || matches!(source, Source::Device) || round == 19 {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
             let mut cands: Vec<(String, &str, &str)> = Vec::new();
             let mut first = true;
             for line in rows.lines() {
