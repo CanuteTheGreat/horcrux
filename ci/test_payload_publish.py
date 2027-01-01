@@ -318,6 +318,10 @@ elif url.endswith("/zip") and "/actions/artifacts/" in url:
         for n in names:
             z.writestr(n, "x")
     sys.exit(0)
+elif "/releases/download/" in url and url.endswith(".meta"):
+    # GitHub answers a release asset with a redirect: without -L curl writes an empty file and exits 0
+    follow = any(x == "--location" or (x.startswith("-") and not x.startswith("--") and "L" in x) for x in a)
+    open(out, "w").write(os.environ.get("STUB_META", "") if follow else ""); sys.exit(0)
 else:
     sys.stderr.write("stub curl: unexpected " + url + "\n"); sys.exit(22)
 data = json.dumps(body)
@@ -395,6 +399,32 @@ class GateStep(unittest.TestCase):
 
     def tools(self):
         return self.gate()[1]["tools"]
+
+    # --- at most one payload a day ---------------------------------------------------------------------------------------------------------
+    def last_payload(self, hours_ago, meta=True):
+        """a payload of the current commit is out since `hours_ago`; main then moves on by a commit that changes the product"""
+        import time
+        last, pv = self.sha, "0.2.0_pre202612311219"
+        open(os.path.join(self.work, "build/live-iso/project/Dockerfile.app"), "w").write("2\n")
+        self.commit("product change"); self.g("push", "-q", "origin", "main"); self.sha = self.g("rev-parse", "HEAD")
+        return {"STUB_ASSETS": self.json.dumps([{"name": "horcrux-payload-%s.meta" % pv, "id": 1}]),
+                "STUB_META": "version=%s\ncommit=%s\npublished=%d\n" % (pv, last, time.time() - hours_ago * 3600) if meta else ""}
+
+    def test_a_change_waits_when_the_last_payload_is_recent(self):
+        r, o = self.gate(env=self.last_payload(2))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(o["go"], "no", o)
+        self.assertIn("only 2 h old", o["reason"])
+
+    def test_a_change_goes_out_after_a_day(self):
+        r, o = self.gate(env=self.last_payload(30))
+        self.assertEqual(o["go"], "yes", r.stdout + r.stderr)
+        self.assertIn("30 h old", o["reason"])
+
+    def test_an_unreadable_meta_is_not_a_first_payload(self):
+        r, o = self.gate(env=self.last_payload(2, meta=False))
+        self.assertEqual(o["go"], "no", r.stdout + r.stderr)
+        self.assertIn("cannot be read", o["reason"])
 
     # --- reuse -------------------------------------------------------------------------------------------------------------------------------
     def test_a_payload_run_of_the_same_commit_is_reused_not_built_again(self):

@@ -206,8 +206,15 @@ print(rs[0]["commit_sha"], rs[0]["id"]) if rs else print("")') || { out_kv go no
   newest=$laststamp; [ "${ovstamp:-0}" \> "$newest" ] && newest=$ovstamp
   last=""; lastepoch=0
   if [ -n "$lastpv" ]; then
-    curl -fsS --retry 3 --max-time 60 "https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-payload-$lastpv.meta" -o "$tmpd/meta" \
-      && { last=$(sed -n 's/^commit=//p' "$tmpd/meta"); lastepoch=$(sed -n 's/^published=//p' "$tmpd/meta"); }
+    # -L: a release asset is a redirect. Without it the answer was empty with exit 0, the gate said "first payload" every time and every green main
+    # was built and published (three versions on 2027-01-01). A version whose meta cannot be read is never "the first one": try again at the next tick.
+    curl -fsSL --retry 3 --max-time 60 "https://github.com/$GH_REPO/releases/download/$RELTAG/horcrux-payload-$lastpv.meta" -o "$tmpd/meta" || : > "$tmpd/meta"
+    last=$(sed -n 's/^commit=//p' "$tmpd/meta"); lastepoch=$(sed -n 's/^published=//p' "$tmpd/meta")
+    if [ -z "$last" ] || [ -z "$lastepoch" ]; then
+      if [ "${PAYLOAD_FORCE:-no}" != yes ] && [ "${PAYLOAD_DRY:-no}" != yes ]; then
+        out_kv go no; out_kv reason "the meta of the last payload $lastpv cannot be read (no commit or date in it): trying again at the next tick"; exit 0
+      fi
+    fi
   fi
   out_kv old_pv "$(newest_overlay_pv)"
   out_kv sha "$sha"; out_kv stamp "$stamp"; out_kv base "$base"; out_kv pv "$pv"; out_kv ci_run "$cirun"
