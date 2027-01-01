@@ -110,6 +110,12 @@ def url_identity(url, sha=""):
     return "url:" + url + "|" + "|".join(parts)
 
 
+def set_mode(path, name):
+    """the private key of a stored base must be 0600: ssh ignores a key that others can read, and every machine started from a stored base then
+    'was not reachable' (2026-12-31: run 73159, 4 cases x 108 min). A copy out of the store gets the default umask (0644) unless it is set here."""
+    os.chmod(path, 0o600 if name == "key" else 0o644)
+
+
 class Store:
     """One directory of images (`<key>.qcow2`, `<key>.<extra>`, `<key>.meta`, `locks/<key>.d`), reached either directly or through a docker volume.
     Every operation is a small `sh` script run with $C = the directory, so both backends behave the same."""
@@ -164,6 +170,7 @@ class Store:
                     raise RuntimeError(f"{key}.{nm} is not in the store")
                 continue
             os.rename(dst + ".part", dst)
+            set_mode(dst, nm)
             got[nm] = dst
         self.sh('touch "$C/$1.qcow2" "$C/$1.meta"', key, check=False)
         return got
@@ -283,6 +290,7 @@ def peer_fetch(key, out_dir, names):
                 dst = os.path.join(out_dir, f"{key}.{nm}")
                 with urllib.request.urlopen(f"{base.rstrip('/')}/{key}.{nm}", timeout=60) as r, open(dst, "wb") as f:
                     shutil.copyfileobj(r, f, 1 << 20)
+                set_mode(dst, nm)
                 got[nm] = dst
             try:
                 with urllib.request.urlopen(f"{base.rstrip('/')}/{key}.qcow2.sha256", timeout=30) as r:

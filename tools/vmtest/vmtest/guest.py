@@ -9,6 +9,7 @@ same daemon differently, pass `aliases={"sshd": {"systemd": "ssh"}}` on the Node
 from __future__ import annotations
 
 import base64
+import os
 import shlex
 import subprocess
 import time
@@ -103,6 +104,8 @@ def wrap_for_serial(cmd: str):
 class SshChannel:
     def __init__(self, port: int, key: str | None, user: str = "root", host: str = "127.0.0.1"):
         self.port, self.key, self.user, self.host = port, key, user, host
+        if key and os.path.isfile(key) and os.stat(key).st_uid == os.getuid() and os.stat(key).st_mode & 0o077:
+            os.chmod(key, 0o600)       # ssh ignores a private key that others can read, and then the guest is "not reachable" for ever
 
     def _base(self):
         a = ["ssh", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR",

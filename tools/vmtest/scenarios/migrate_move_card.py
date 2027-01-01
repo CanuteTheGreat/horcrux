@@ -128,7 +128,14 @@ def define(args):
         def diag():
             """what the machine knows, collected when a case fails (the harness's own artifacts do not include these)"""
             txt = ""
+            if not (H.ssh_ok or H.shell_ready):
+                # no channel to the machine: every ask below would wait for a serial shell for boot_timeout (900 s) and 6 times over = 108 min per case (run 73159)
+                open(os.path.join(out, "hx-diag.txt"), "w").write("no diagnostics: the machine was never reachable (no ssh, no serial shell); see the serial log of this case\n")
+                return
+            t_diag = time.time()
             for _ in range(6):     # the machine may be busy (a nested net VM boots on it): ask again, do not give up on the first banner timeout
+              if time.time() - t_diag > 600:
+                  break            # the diagnostics never take more than about 10 minutes in all
               try:
                 txt = H.execute(H.init.is_active(H._unit("horcrux-handover")) + "; echo handover-active-rc=$?; date +%s; cat /proc/uptime; horcrux-handover due; echo due-rc=$?; ps -eo pid,ppid,stat,wchan:20,args | grep -E '[h]orcrux-handover| D ' ; ps -eo pid,pcpu,etime,args --sort=-pcpu | head -8; for f in /var/lib/horcrux/migrate/handover.json /var/lib/horcrux/migrate/handover.log /var/lib/horcrux/migrate/handover.out /var/lib/horcrux/migrate/handover.cmds /var/log/mm.log "
                                 "/var/log/horcrux/netvm-console.log /var/log/horcrux/netvmd.log /etc/horcrux/occlumency/netvm.toml; do echo \"=== $f\"; tail -40 $f 2>&1; done; "

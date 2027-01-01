@@ -82,6 +82,23 @@ class ImgStoreTest(unittest.TestCase):
         self.assertEqual(len(n), 1)
         self.assertEqual(sorted(res), ["built", "hit"])
 
+    def test_a_copy_out_of_the_store_has_a_private_key(self):
+        # run 73159 (2026-12-31): the key came out of the store as 0644, ssh ignores such a key, every case was "ssh not reachable" for 108 minutes
+        st, n = mk(self.tmp), []
+        imgstore.ensure("A", "lin", {"i": 1}, writer(n), os.path.join(self.tmp, "o1"), store=st)
+        p, how = imgstore.ensure("A", "lin", {"i": 1}, writer(n), os.path.join(self.tmp, "o2"), store=st)
+        self.assertEqual(how, "hit")
+        self.assertEqual(os.stat(p["key"]).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(p["qcow2"]).st_mode & 0o777, 0o644)
+
+    def test_ssh_channel_makes_its_key_private(self):
+        from vmtest import guest
+        k = os.path.join(self.tmp, "k")
+        open(k, "w").write("x")
+        os.chmod(k, 0o644)
+        guest.SshChannel(1, k)
+        self.assertEqual(os.stat(k).st_mode & 0o777, 0o600)
+
     def test_dead_builder_lock_is_taken_over(self):
         st = mk(self.tmp)
         st.usable()

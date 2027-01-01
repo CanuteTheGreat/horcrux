@@ -133,16 +133,21 @@ jobs:
             _ "$GITHUB_WORKSPACE" '${{ matrix.url }}' '${{ matrix.sha }}' @DISK@ @KEY@ $W/out-base
 
       - name: The cases (one fresh copy of the base each)
+        shell: bash
         run: |
           cd tools/vmtest
           rc=0
+          rm -f $W/setup-error
           for c in good netvm_down wrong_vlan no_dhcp powercut unconfirmed reboot_kept bootoff; do
             if [ -n '${{ github.event.inputs.only }}' ] && [ '${{ github.event.inputs.only }}' != "$c" ]; then continue; fi
             echo "::group::case $c"
             python3 -B -u -m vmtest run scenarios/migrate_move_card.py --arg case=$c --arg init=${{ matrix.init }} \
-              --arg base=$MC_BASE_DISK --arg key=$MC_BASE_KEY --arg art=$W/art --out $W/out-$c || rc=1
+              --arg base=$MC_BASE_DISK --arg key=$MC_BASE_KEY --arg art=$W/art --out $W/out-$c 2>&1 | tee $W/log-$c || rc=1
+            [ "${PIPESTATUS[0]}" = 0 ] || rc=1
             echo "::endgroup::"
             cat $W/out-$c/case.json 2>/dev/null || true; echo
+            # two cases in a row that fail with the same setup error (machine not reachable...): the rest cannot tell anything new (ci/vmt-case-guard.py)
+            python3 -B "$GITHUB_WORKSPACE/ci/vmt-case-guard.py" $W/log-$c $W/setup-error $c || { rc=1; break; }
           done
           exit $rc
       - name: Evidence (always)
