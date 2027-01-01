@@ -1066,7 +1066,7 @@ N periods not already covered. Protected backups are always kept.
 
 | Method | Path | Body | Result |
 |---|---|---|---|
-| GET / POST | `/api/backup-targets` | `TargetInput` (POST) | `[Target]` / 201 `Target` |
+| GET / POST | `/api/backup-targets` | `TargetInput` (POST; `encrypt`, `recovery_key`) | `[Target]` / 201 `Target` (+ `recovery_key`, once, for a new encrypted target) |
 | PUT / DELETE | `/api/backup-targets/:id` | `TargetInput` (PUT) | `Target` / 204 |
 | POST | `/api/backup-targets/:id/test` | | `{ok, steps}` |
 | GET | `/api/backup-targets/:id/backups` | | complete backups at the target |

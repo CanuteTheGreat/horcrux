@@ -23,6 +23,7 @@ pub mod remote;
 pub mod retention;
 pub mod s3;
 pub mod scheduler;
+pub mod seal;
 mod store;
 pub mod verify_sched;
 

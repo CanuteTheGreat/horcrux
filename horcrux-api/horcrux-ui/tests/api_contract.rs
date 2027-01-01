@@ -4526,6 +4526,8 @@ async fn backup_targets_contract() {
         access_key: "AKCONTRACT".into(),
         secret_key: "contract-secret-value".into(),
         bandwidth_kib_s: 512,
+        encrypt: true,
+        recovery_key: None,
     };
     let (status, body) = post(
         &c,
@@ -4544,9 +4546,18 @@ async fn backup_targets_contract() {
         (t.id.as_str(), t.prefix.as_str(), t.bandwidth_kib_s),
         (id, "node/", 512)
     );
+    // the recovery key comes once, with the create answer
+    assert!(t.encrypted);
+    assert!(
+        t.recovery_key
+            .as_deref()
+            .is_some_and(|k| k.starts_with("HXRK-")),
+        "{t:?}"
+    );
 
     let (_, raw) = get_raw(&c, &token, "/backup-targets").await;
     assert!(!raw.contains("contract-secret-value"), "secret in list");
+    assert!(!raw.contains("HXRK-"), "recovery key in list");
     let list: Vec<bk::Target> = fetch(&c, &token, "/backup-targets").await;
     assert!(list.iter().any(|x| x.id == id));
 

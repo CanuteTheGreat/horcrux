@@ -22,6 +22,14 @@
           "text": "Bucket name",
           "values": []
         },
+        "encrypt": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Encrypt everything on this node before it is uploaded. A new key is made; its recovery key is printed ONCE: keep it away from this node, without it the copies cannot be read",
+          "values": []
+        },
         "endpoint": {
           "defaults": [
             ""
@@ -42,6 +50,12 @@
           ],
           "required": false,
           "text": "Key prefix inside the bucket",
+          "values": []
+        },
+        "recovery-key": {
+          "defaults": [],
+          "required": false,
+          "text": "Recovery key (HXRK-...) of an already encrypted target, to use it on a node that does not have the key (default: HORCRUX_RECOVERY_KEY)",
           "values": []
         },
         "region": {
@@ -76,6 +90,7 @@
   "route": "POST /api/backup-targets",
   "web": {
     "ui2/pages/backups/offsite.rs#add_backup_target": [
+      "create_rw_signal(false)",
       "create_rw_signal(false)",
       "create_rw_signal(false)",
       "create_rw_signal(false)",

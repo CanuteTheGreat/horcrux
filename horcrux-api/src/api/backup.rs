@@ -4,7 +4,9 @@
 //! storage managers, starts the backup job scheduler and returns the
 //! `/api/backups*`, `/api/backup-jobs*` and `/api/backup-storages` routes.
 use crate::alerts::{Alert, AlertSeverity, AlertStatus};
-use crate::backup::remote::{CopyTask, RemoteBackup, TargetInput, TargetView, TestResult};
+use crate::backup::remote::{
+    CopyTask, RemoteBackup, TargetCreated, TargetInput, TargetView, TestResult,
+};
 use crate::backup::retention::PruneDecision;
 use crate::backup::{
     Backup, BackupConfig, BackupJob, BackupRuntime, BackupUpdate, JobHook, JobRunReport,
@@ -121,7 +123,7 @@ async fn get_target(
 async fn add_target(
     State(state): St,
     Json(inp): Json<TargetInput>,
-) -> Result<(StatusCode, Json<TargetView>), ApiError> {
+) -> Result<(StatusCode, Json<TargetCreated>), ApiError> {
     Ok((
         StatusCode::CREATED,
         Json(state.backup_manager.add_target(inp).await?),

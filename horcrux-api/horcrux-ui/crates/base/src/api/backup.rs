@@ -379,6 +379,12 @@ pub struct Target {
     pub last_test_ok: Option<bool>,
     #[serde(default)]
     pub last_test_error: Option<String>,
+    /// Copies are encrypted on the node before upload.
+    #[serde(default)]
+    pub encrypted: bool,
+    /// Only in the answer to create: shown once, never returned again.
+    #[serde(default)]
+    pub recovery_key: Option<String>,
 }
 
 fn yes() -> bool {
@@ -398,6 +404,9 @@ pub struct TargetInput {
     pub access_key: String,
     pub secret_key: String,
     pub bandwidth_kib_s: u64,
+    pub encrypt: bool,
+    /// Recovery key of an encrypted target, for a node that lacks the key.
+    pub recovery_key: Option<String>,
 }
 
 impl TargetInput {

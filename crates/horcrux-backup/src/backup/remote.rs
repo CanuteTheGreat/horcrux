@@ -16,6 +16,7 @@
 //!   backup.
 
 use super::s3::{S3Client, S3Conn, Throttle};
+use super::seal::{self, Seal};
 use super::{now, Backup, BackupManager, RestoreRequest, RestoreResult};
 use crate::encryption::{EncryptionConfig, EncryptionManager};
 use horcrux_common::{Error, Result};
@@ -57,6 +58,15 @@ pub struct RemoteTarget {
     pub last_test_ok: Option<bool>,
     #[serde(default)]
     pub last_test_error: Option<String>,
+    /// Client-side encryption: public fingerprint of the key ("" = copies
+    /// are stored as they are).
+    #[serde(default)]
+    pub key_fp: String,
+    /// The key, encrypted like the secret key above. The node keeps it so
+    /// scheduled copies can run unattended; the customer's recovery key is
+    /// the copy that survives the node.
+    #[serde(default)]
+    pub key_enc: String,
 }
 
 fn s3_kind() -> String {
@@ -87,6 +97,19 @@ pub struct TargetView {
     pub last_test_at: Option<i64>,
     pub last_test_ok: Option<bool>,
     pub last_test_error: Option<String>,
+    /// Copies are encrypted on this node before upload.
+    pub encrypted: bool,
+    pub key_fingerprint: String,
+}
+
+/// Answer to creating a target: the recovery key is in it exactly once.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetCreated {
+    #[serde(flatten)]
+    pub target: TargetView,
+    /// Shown once, never stored in readable form, never returned again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_key: Option<String>,
 }
 
 impl From<&RemoteTarget> for TargetView {
@@ -107,6 +130,8 @@ impl From<&RemoteTarget> for TargetView {
             last_test_at: t.last_test_at,
             last_test_ok: t.last_test_ok,
             last_test_error: t.last_test_error.clone(),
+            encrypted: !t.key_fp.is_empty(),
+            key_fingerprint: t.key_fp.clone(),
         }
     }
 }
@@ -132,6 +157,15 @@ pub struct TargetInput {
     pub secret_key: String,
     #[serde(default)]
     pub bandwidth_kib_s: u64,
+    /// Create: encrypt everything on this node before it is uploaded (a new
+    /// key is made and its recovery key returned once). Ignored on update:
+    /// a target's encryption never changes afterwards.
+    #[serde(default)]
+    pub encrypt: bool,
+    /// Create: the recovery key of an encrypted target, to use it on a node
+    /// that does not have the key (a new node after a disaster).
+    #[serde(default)]
+    pub recovery_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -212,6 +246,12 @@ pub struct RemoteMeta {
     pub copied_at: i64,
     #[serde(default)]
     pub source_node: String,
+    /// The archive object is a series of sealed parts (`part_size` bytes of
+    /// plaintext each; 0 = one sealed object, as the dedup index).
+    #[serde(default)]
+    pub encrypted: bool,
+    #[serde(default)]
+    pub part_size: u64,
 }
 
 /// A backup found at a target.
@@ -271,14 +311,41 @@ fn norm_prefix(p: &str) -> Result<String> {
 }
 
 /// Object key of a dedup chunk (shared by every backup at the target).
-fn chunk_key(t: &RemoteTarget, hash: &str) -> String {
+fn chunk_key(t: &RemoteTarget, seal: Option<&Seal>, hash: &str) -> String {
+    // encrypted: the name is keyed, so it says nothing about the content
+    let name = match seal {
+        Some(s) => s.chunk_name(hash),
+        None => hash.to_string(),
+    };
     format!(
         "{}chunks/{}/{}/{}",
         t.prefix,
-        &hash[0..2],
-        &hash[2..4],
-        hash
+        &name[0..2],
+        &name[2..4],
+        name
     )
+}
+
+/// Put an object, sealed when the target is encrypted.
+async fn put_obj(
+    c: &S3Client,
+    seal: Option<&Seal>,
+    key: &str,
+    data: Vec<u8>,
+    th: &Throttle,
+) -> Result<()> {
+    match seal {
+        Some(s) => c.put(key, s.seal(key, &data)?, th).await.map(|_| ()),
+        None => c.put(key, data, th).await.map(|_| ()),
+    }
+}
+
+async fn get_obj(c: &S3Client, seal: Option<&Seal>, key: &str) -> Result<Vec<u8>> {
+    let raw = c.get(key, None).await?;
+    match seal {
+        Some(s) => s.open(key, &raw),
+        None => Ok(raw),
+    }
 }
 
 fn backup_dir(t: &RemoteTarget, backup_id: &str) -> String {
@@ -343,6 +410,31 @@ impl BackupManager {
         })
     }
 
+    /// The seal of an encrypted target (None = plain target).
+    async fn seal_of(&self, t: &RemoteTarget) -> Result<Option<Seal>> {
+        if t.key_fp.is_empty() {
+            return Ok(None);
+        }
+        let hexkey = self.secrets().await?.decrypt_string(&t.key_enc).await.map_err(|e| {
+            Error::System(format!(
+                "target '{}': the stored encryption key cannot be decrypted ({e}); add the target again with its recovery key",
+                t.name
+            ))
+        })?;
+        let raw = hex::decode(hexkey.trim())
+            .map_err(|_| Error::System("the stored encryption key is damaged".into()))?;
+        let master: [u8; 32] = raw
+            .try_into()
+            .map_err(|_| Error::System("the stored encryption key is damaged".into()))?;
+        let s = Seal::from_master(&master);
+        if s.fingerprint() != t.key_fp {
+            return Err(Error::System(
+                "the stored encryption key does not match its fingerprint".into(),
+            ));
+        }
+        Ok(Some(s))
+    }
+
     async fn client_of(&self, t: &RemoteTarget) -> Result<S3Client> {
         S3Client::new(self.conn_of(t).await?)
     }
@@ -370,7 +462,7 @@ impl BackupManager {
     // Target CRUD
     // ------------------------------------------------------------------
 
-    pub async fn add_target(&self, inp: TargetInput) -> Result<TargetView> {
+    pub async fn add_target(&self, inp: TargetInput) -> Result<TargetCreated> {
         Self::validate_input(&inp)?;
         if inp.secret_key.is_empty() {
             return Err(Error::Validation("secret_key is required".into()));
@@ -393,6 +485,38 @@ impl BackupManager {
             .await?
             .encrypt_string(&inp.secret_key)
             .await?;
+        // Client-side encryption: a new key, or the customer's recovery key.
+        let (key_fp, key_enc, recovery_key) = match inp
+            .recovery_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+        {
+            Some(rk) => {
+                let master = seal::parse_recovery_key(rk)?;
+                let s = Seal::from_master(&master);
+                let enc = self
+                    .secrets()
+                    .await?
+                    .encrypt_string(&hex::encode(master))
+                    .await?;
+                (s.fingerprint().to_string(), enc, None)
+            }
+            None if inp.encrypt => {
+                let (master, s) = Seal::generate();
+                let enc = self
+                    .secrets()
+                    .await?
+                    .encrypt_string(&hex::encode(master))
+                    .await?;
+                (
+                    s.fingerprint().to_string(),
+                    enc,
+                    Some(seal::recovery_key(&master)),
+                )
+            }
+            None => (String::new(), String::new(), None),
+        };
         let t = RemoteTarget {
             id,
             name: inp.name.trim().to_string(),
@@ -412,9 +536,14 @@ impl BackupManager {
             last_test_at: None,
             last_test_ok: None,
             last_test_error: None,
+            key_fp,
+            key_enc,
         };
         self.store.put_target(&t).await?;
-        Ok((&t).into())
+        Ok(TargetCreated {
+            target: (&t).into(),
+            recovery_key,
+        })
     }
 
     pub async fn update_target(&self, id: &str, inp: TargetInput) -> Result<TargetView> {
@@ -546,15 +675,36 @@ impl BackupManager {
                 .await
                 .map(|_| format!("bucket {} reachable", t.bucket))
         });
+        let seal = match self.seal_of(t).await {
+            Ok(s) => s,
+            Err(e) => {
+                return TestResult {
+                    ok: false,
+                    steps: vec![TestStep {
+                        name: "encryption key".into(),
+                        ok: false,
+                        ms: 0,
+                        detail: e.to_string(),
+                    }],
+                }
+            }
+        };
+        let seal = seal.as_ref();
         let key = format!("{}.horcrux-test/{}", t.prefix, uuid::Uuid::new_v4());
         let payload = format!("horcrux target test {}", now()).into_bytes();
         step!("write", async {
-            c.put(&key, payload.clone(), &Throttle::unlimited())
+            put_obj(&c, seal, &key, payload.clone(), &Throttle::unlimited())
                 .await
-                .map(|_| format!("{} bytes", payload.len()))
+                .map(|_| {
+                    if seal.is_some() {
+                        format!("{} bytes (encrypted)", payload.len())
+                    } else {
+                        format!("{} bytes", payload.len())
+                    }
+                })
         });
         step!("read back", async {
-            let got = c.get(&key, None).await?;
+            let got = get_obj(&c, seal, &key).await?;
             if got == payload {
                 Ok("content matches".to_string())
             } else {
@@ -702,6 +852,13 @@ impl BackupManager {
         throttle: &Throttle,
     ) -> Result<()> {
         use super::dedup;
+        let seal_owned = self.seal_of(t).await?;
+        let seal = seal_owned.as_ref();
+        let sealed_extra = if seal.is_some() {
+            seal::OVERHEAD as u64
+        } else {
+            0
+        };
         let index = b.path.clone();
         let (idx_sha, idx_len) = super::archive::sha256_file_async(index.clone())
             .await
@@ -725,16 +882,26 @@ impl BackupManager {
         // one listing of the chunk area is cheaper.
         let mut have = std::collections::HashSet::new();
         if hashes.len() > 512 {
+            let mut names = std::collections::HashSet::new();
             for o in c.list(&format!("{}chunks/", t.prefix), None).await?.objects {
                 if let Some(h) = o.key.rsplit('/').next() {
                     if dedup::valid_hash(h) && o.size > 0 {
-                        have.insert(h.to_string());
+                        names.insert(h.to_string());
                     }
+                }
+            }
+            for h in &hashes {
+                let name = match seal {
+                    Some(s) => s.chunk_name(h),
+                    None => h.clone(),
+                };
+                if names.contains(&name) {
+                    have.insert(h.clone());
                 }
             }
         } else {
             for h in &hashes {
-                if matches!(c.head(&chunk_key(t, h)).await?, Some((sz, _)) if sz > 0) {
+                if matches!(c.head(&chunk_key(t, seal, h)).await?, Some((sz, _)) if sz > 0) {
                     have.insert(h.clone());
                 }
             }
@@ -753,7 +920,7 @@ impl BackupManager {
             let packed = tokio::fs::read(dedup::chunk_path(&root, h)).await?;
             dedup::check_packed(h, &packed)?;
             let n = packed.len() as u64;
-            c.put(&chunk_key(t, h), packed, throttle).await?;
+            put_obj(c, seal, &chunk_key(t, seal, h), packed, throttle).await?;
             task.bytes_done += n;
             task.chunks_sent += 1;
             if i % 16 == 15 {
@@ -763,10 +930,9 @@ impl BackupManager {
 
         let dir = backup_dir(t, &b.id);
         let key = format!("{dir}{file_name}");
-        c.put(&key, tokio::fs::read(&index).await?, throttle)
-            .await?;
+        put_obj(c, seal, &key, tokio::fs::read(&index).await?, throttle).await?;
         match c.head(&key).await? {
-            Some((sz, _)) if sz == idx_len => {}
+            Some((sz, _)) if sz == idx_len + sealed_extra => {}
             _ => {
                 return Err(Error::System(
                     "after upload the index is missing or has the wrong size".into(),
@@ -784,10 +950,18 @@ impl BackupManager {
             size: idx_len,
             copied_at: now(),
             source_node: hostname(),
+            encrypted: seal.is_some(),
+            part_size: 0,
         };
         let body = serde_json::to_vec_pretty(&meta).map_err(|e| Error::System(e.to_string()))?;
-        c.put(&format!("{dir}{META}"), body, &Throttle::unlimited())
-            .await?;
+        put_obj(
+            c,
+            seal,
+            &format!("{dir}{META}"),
+            body,
+            &Throttle::unlimited(),
+        )
+        .await?;
         task.remote_key = Some(key);
         Ok(())
     }
@@ -797,6 +971,13 @@ impl BackupManager {
         let t = self.get_target(&task.target_id).await?;
         let c = self.client_of(&t).await?;
         let throttle = Throttle::new(t.bandwidth_kib_s.saturating_mul(1024));
+        let seal_owned = self.seal_of(&t).await?;
+        let seal = seal_owned.as_ref();
+        let extra = if seal.is_some() {
+            seal::OVERHEAD as u64
+        } else {
+            0
+        };
         if b.compression == super::Compression::Dedup {
             return self.copy_dedup(&c, &t, &b, task, &throttle).await;
         }
@@ -834,7 +1015,16 @@ impl BackupManager {
         };
         task.part_size = part_size;
 
-        if meta_len <= part_size {
+        // Encrypted: every part is its own sealed blob (AAD = key#part), so
+        // the same multipart path serves, also for an archive of one part.
+        let total_parts = meta_len.div_ceil(part_size).max(1) as u32;
+        let sealed_len = meta_len
+            + if seal.is_some() {
+                total_parts as u64 * extra
+            } else {
+                0
+            };
+        if meta_len <= part_size && seal.is_none() {
             let data = tokio::fs::read(&b.path).await?;
             c.put(&key, data, &throttle).await?;
             task.sent_parts = 1;
@@ -847,7 +1037,7 @@ impl BackupManager {
                 if let Some(parts) = c.list_parts(&key, &uid).await? {
                     for (n, etag, size) in parts {
                         let off = (n as u64 - 1) * part_size;
-                        let want = part_size.min(meta_len.saturating_sub(off));
+                        let want = part_size.min(meta_len.saturating_sub(off)) + extra;
                         if size == want {
                             done.push((n, etag));
                         }
@@ -866,7 +1056,6 @@ impl BackupManager {
             task.parts = done.clone();
             self.store.put_copy(task).await?;
 
-            let total_parts = meta_len.div_ceil(part_size) as u32;
             let mut f = tokio::fs::File::open(&b.path).await?;
             for n in 1..=total_parts {
                 if done.iter().any(|(p, _)| *p == n) {
@@ -878,6 +1067,9 @@ impl BackupManager {
                 let mut buf = vec![0u8; len];
                 f.seek(std::io::SeekFrom::Start(off)).await?;
                 f.read_exact(&mut buf).await?;
+                if let Some(sl) = seal {
+                    buf = sl.seal(&format!("{key}#{n}"), &buf)?;
+                }
                 let etag = c.upload_part(&key, &upload_id, n, buf, &throttle).await?;
                 done.push((n, etag));
                 task.sent_parts += 1;
@@ -891,10 +1083,10 @@ impl BackupManager {
 
         // The object must really be there with the right size.
         match c.head(&key).await? {
-            Some((sz, _)) if sz == meta_len => {}
+            Some((sz, _)) if sz == sealed_len => {}
             Some((sz, _)) => {
                 return Err(Error::System(format!(
-                    "after upload the object has {sz} bytes, expected {meta_len}"
+                    "after upload the object has {sz} bytes, expected {sealed_len}"
                 )))
             }
             None => return Err(Error::System("after upload the object is missing".into())),
@@ -912,10 +1104,18 @@ impl BackupManager {
             size: meta_len,
             copied_at: now(),
             source_node: hostname(),
+            encrypted: seal.is_some(),
+            part_size,
         };
         let body = serde_json::to_vec_pretty(&meta).map_err(|e| Error::System(e.to_string()))?;
-        c.put(&format!("{dir}{META}"), body, &Throttle::unlimited())
-            .await?;
+        put_obj(
+            &c,
+            seal,
+            &format!("{dir}{META}"),
+            body,
+            &Throttle::unlimited(),
+        )
+        .await?;
         task.remote_key = Some(key);
         Ok(())
     }
@@ -928,13 +1128,28 @@ impl BackupManager {
     pub async fn list_remote_backups(&self, target_id: &str) -> Result<Vec<RemoteBackup>> {
         let t = self.get_target(target_id).await?;
         let c = self.client_of(&t).await?;
+        let seal_owned = self.seal_of(&t).await?;
+        let seal = seal_owned.as_ref();
         let listing = c.list(&format!("{}backups/", t.prefix), Some("/")).await?;
         let mut out = Vec::new();
+        let mut unreadable = 0;
         for p in listing.prefixes {
-            let Ok(raw) = c.get(&format!("{p}{META}"), None).await else {
-                continue;
+            let raw = match c.get(&format!("{p}{META}"), None).await {
+                Ok(r) => r,
+                Err(_) => continue,
+            };
+            let raw = match seal {
+                Some(s) => match s.open(&format!("{p}{META}"), &raw) {
+                    Ok(r) => r,
+                    Err(_) => {
+                        unreadable += 1;
+                        continue;
+                    }
+                },
+                None => raw,
             };
             let Ok(m) = serde_json::from_slice::<RemoteMeta>(&raw) else {
+                unreadable += 1;
                 continue;
             };
             out.push(RemoteBackup {
@@ -947,6 +1162,11 @@ impl BackupManager {
                 sha256: m.sha256,
                 source_node: m.source_node,
             });
+        }
+        if out.is_empty() && unreadable > 0 {
+            return Err(Error::System(format!(
+                "{unreadable} backup(s) at the target cannot be opened: wrong recovery key, or the target holds unencrypted copies"
+            )));
         }
         out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
         Ok(out)
@@ -965,6 +1185,8 @@ impl BackupManager {
             return Err(Error::Validation("invalid backup id".into()));
         }
         let c = self.client_of(t).await?;
+        let seal_owned = self.seal_of(t).await?;
+        let seal = seal_owned.as_ref();
         let dir = backup_dir(t, backup_id);
         let raw = c.get(&format!("{dir}{META}"), None).await.map_err(|e| {
             Error::NotFound(format!(
@@ -972,6 +1194,10 @@ impl BackupManager {
                 t.id
             ))
         })?;
+        let raw = match seal {
+            Some(s) => s.open(&format!("{dir}{META}"), &raw)?,
+            None => raw,
+        };
         let meta: RemoteMeta = serde_json::from_slice(&raw)
             .map_err(|e| Error::System(format!("meta.json at the target is unreadable: {e}")))?;
         // The file name comes from the target: never let it leave `dest`.
@@ -996,23 +1222,76 @@ impl BackupManager {
             tokio::fs::remove_file(&part).await.ok();
             have = 0;
         }
+        if meta.encrypted && seal.is_none() {
+            return Err(Error::System(
+                "this backup is encrypted but the target has no key: add the target with its recovery key".into(),
+            ));
+        }
+        if meta.encrypted && meta.part_size > 0 {
+            // whole sealed parts only: continue after the last complete one
+            have -= have % meta.part_size;
+            tokio::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&part)
+                .await?
+                .set_len(have)
+                .await?;
+        }
         let mut f = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&part)
             .await?;
         const CHUNK: u64 = 16 * 1024 * 1024;
-        while have < meta.size {
-            let end = (have + CHUNK).min(meta.size) - 1;
-            let data = c.get(&key, Some((have, end))).await?;
-            if data.len() as u64 != end - have + 1 {
-                return Err(Error::System(format!(
-                    "short read from the target at byte {have}"
-                )));
+        if let (true, Some(sl)) = (meta.encrypted, seal) {
+            if meta.part_size == 0 {
+                // one sealed object (the dedup index)
+                let data = sl.open(&key, &c.get(&key, None).await?)?;
+                tokio::fs::File::create(&part)
+                    .await?
+                    .write_all(&data)
+                    .await?;
+                have = data.len() as u64;
+                drop(f);
+                f = tokio::fs::OpenOptions::new()
+                    .append(true)
+                    .open(&part)
+                    .await?;
+            } else {
+                let total = meta.size.div_ceil(meta.part_size).max(1);
+                let step = meta.part_size + seal::OVERHEAD as u64;
+                let mut n = have / meta.part_size + 1;
+                while n <= total {
+                    let off = (n - 1) * step;
+                    let plain = meta.part_size.min(meta.size - (n - 1) * meta.part_size);
+                    let data = c
+                        .get(&key, Some((off, off + plain + seal::OVERHEAD as u64 - 1)))
+                        .await?;
+                    let data = sl.open(&format!("{key}#{n}"), &data)?;
+                    if data.len() as u64 != plain {
+                        return Err(Error::System(format!("part {n} has the wrong size")));
+                    }
+                    f.write_all(&data).await?;
+                    have += plain;
+                    n += 1;
+                }
             }
-            f.write_all(&data).await?;
-            have += data.len() as u64;
+        } else {
+            while have < meta.size {
+                let end = (have + CHUNK).min(meta.size) - 1;
+                let data = c.get(&key, Some((have, end))).await?;
+                if data.len() as u64 != end - have + 1 {
+                    return Err(Error::System(format!(
+                        "short read from the target at byte {have}"
+                    )));
+                }
+                f.write_all(&data).await?;
+                have += data.len() as u64;
+            }
         }
+        let _ = have;
         f.flush().await?;
         drop(f);
         let (sum, _) = super::archive::sha256_file_async(part.clone()).await?;
@@ -1041,9 +1320,10 @@ impl BackupManager {
                 if let Some(d) = p.parent() {
                     tokio::fs::create_dir_all(d).await?;
                 }
-                let data = c.get(&chunk_key(t, &h), None).await.map_err(|e| {
+                let ck = chunk_key(t, seal, &h);
+                let data = get_obj(&c, seal, &ck).await.map_err(|e| {
                     Error::System(format!(
-                        "chunk {h} of backup '{backup_id}' is missing at the target: {e}"
+                        "chunk {h} of backup '{backup_id}' is missing or unreadable at the target: {e}"
                     ))
                 })?;
                 dedup::check_packed(&h, &data).map_err(|e| {
@@ -1131,11 +1411,61 @@ mod tests {
             })
             .await
             .unwrap();
+        assert!(v.recovery_key.is_none());
+        let v = v.target;
         assert_eq!(v.id, "wasabi-eu");
         assert!(v.has_secret);
+        assert!(!v.encrypted);
         let stored = m.get_target("wasabi-eu").await.unwrap();
         assert!(!stored.secret_enc.contains("SUPERSECRET"));
         assert!(!serde_json::to_string(&v).unwrap().contains("SUPERSECRET"));
         assert_eq!(m.conn_of(&stored).await.unwrap().secret_key, "SUPERSECRET");
+    }
+
+    #[tokio::test]
+    async fn encrypted_target_keeps_key_only_encrypted_and_recovery_key_reopens_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = BackupManager::with_restore_dir(dir.path().to_path_buf());
+        let inp = |id: &str| TargetInput {
+            id: id.into(),
+            name: "E".into(),
+            bucket: "b".into(),
+            access_key: "AK".into(),
+            secret_key: "S".into(),
+            ..Default::default()
+        };
+        let c = m
+            .add_target(TargetInput {
+                encrypt: true,
+                ..inp("enc")
+            })
+            .await
+            .unwrap();
+        let rk = c.recovery_key.clone().expect("shown once");
+        assert!(c.target.encrypted && !c.target.key_fingerprint.is_empty());
+        let stored = m.get_target("enc").await.unwrap();
+        let master = seal::parse_recovery_key(&rk).unwrap();
+        assert!(!stored.key_enc.contains(&hex::encode(master)));
+        assert!(!serde_json::to_string(&c.target).unwrap().contains("HXRK"));
+        // a second node: same bucket, only the recovery key
+        let dir2 = tempfile::tempdir().unwrap();
+        let m2 = BackupManager::with_restore_dir(dir2.path().to_path_buf());
+        let c2 = m2
+            .add_target(TargetInput {
+                recovery_key: Some(rk),
+                ..inp("enc")
+            })
+            .await
+            .unwrap();
+        assert!(c2.recovery_key.is_none());
+        assert_eq!(c2.target.key_fingerprint, c.target.key_fingerprint);
+        // a wrong key is refused at once
+        assert!(m2
+            .add_target(TargetInput {
+                recovery_key: Some("HXRK-nope".into()),
+                ..inp("x")
+            })
+            .await
+            .is_err());
     }
 }

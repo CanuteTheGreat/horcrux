@@ -26,6 +26,7 @@ pub fn Offsite() -> impl IntoView {
     let test_out = create_rw_signal(None::<(String, bk::TargetTest)>);
     let browsing = create_rw_signal(None::<String>);
     let remote = create_rw_signal(Vec::<bk::RemoteBackup>::new());
+    let new_key = create_rw_signal(None::<(String, String)>);
     let sort = create_rw_signal(("id", true));
     let sort_r = create_rw_signal(("when", false));
 
@@ -106,6 +107,13 @@ pub fn Offsite() -> impl IntoView {
             let ep = if t.endpoint.is_empty() { "AWS".to_string() } else { t.endpoint.clone() };
             view! { <span>{format!("{} / {}", t.bucket, t.prefix)}<br/><span class="faint small">{ep}</span></span> }.into_view()
         }),
+        Col::new("enc", "Encrypted", |t: &bk::Target| {
+            if t.encrypted {
+                view! { <span class="chip ok" title="Encrypted on this node before upload; the storage provider cannot read it">"yes"</span> }.into_view()
+            } else {
+                view! { <span class="muted">"no"</span> }.into_view()
+            }
+        }),
         Col::new("limit", "Speed limit", |t: &bk::Target| {
             view! { <span class="muted">{if t.bandwidth_kib_s == 0 { "none".to_string() } else { format!("{} KiB/s", t.bandwidth_kib_s) }}</span> }.into_view()
         }),
@@ -162,6 +170,17 @@ pub fn Offsite() -> impl IntoView {
                 <div data-testid="offsite-protection"><b>"Does a target protect the copies from a hacked node? Not by itself."</b></div>
                 <div class="muted">"This node holds the target's access key, so anyone who controls this node can use it. Use a key that may write but not delete, or switch on object lock in the bucket. Horcrux never deletes anything at a target on its own."</div>
             </Banner>
+            {move || new_key.get().map(|(id, key)| view! {
+                <Banner kind="warn">
+                    <div data-testid="recovery-key-box">
+                        <b>{format!("Recovery key for target {id}: shown only this once")}</b>
+                        <pre data-testid="recovery-key" style="user-select:all;font-size:1.1em;margin:8px 0">{key}</pre>
+                        <div>"Write it down or print it and keep it away from this node. Without it nobody can read the encrypted copies: not you, not the storage provider. A new node that knows only this target and this key can restore everything."</div>
+                        <div class="muted">"Horcrux keeps a copy of the key on this node (encrypted) so scheduled copies run unattended. It cannot show you the key again."</div>
+                        <Btn sm=true testid="recovery-key-done" on_click=Callback::new(move |_| new_key.set(None))>"I have stored the key"</Btn>
+                    </div>
+                </Banner>
+            })}
             {move || test_out.get().map(|(id, r)| view! {
                 <Banner kind=if r.ok { "ok" } else { "crit" }>
                     <b data-testid="target-test-result">{if r.ok { format!("Target {id} works.") } else { format!("Target {id} failed the test.") }}</b>
@@ -201,7 +220,7 @@ pub fn Offsite() -> impl IntoView {
                 </tbody>
             </table>
 
-            <AddTarget open=adding editing=editing on_saved=Callback::new(move |_| reload())/>
+            <AddTarget open=adding editing=editing new_key=new_key on_saved=Callback::new(move |_| reload())/>
         </div>
     }
 }
@@ -210,6 +229,7 @@ pub fn Offsite() -> impl IntoView {
 fn AddTarget(
     open: RwSignal<bool>,
     editing: RwSignal<Option<bk::Target>>,
+    new_key: RwSignal<Option<(String, String)>>,
     on_saved: Callback<()>,
 ) -> impl IntoView {
     let ui = use_ui();
@@ -217,6 +237,8 @@ fn AddTarget(
     let (name, endpoint, bucket, prefix, access, secret, limit) =
         (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
     let virt = create_rw_signal(false);
+    let encrypt = create_rw_signal(false);
+    let recovery = create_rw_signal(String::new());
     let err = create_rw_signal(None::<String>);
     let busy = create_rw_signal(false);
     create_effect(move |_| {
@@ -225,6 +247,8 @@ fn AddTarget(
         }
         err.set(None);
         secret.set(String::new());
+        encrypt.set(false);
+        recovery.set(String::new());
         match editing.get_untracked() {
             None => {
                 for x in [name, endpoint, bucket, prefix, access, limit] {
@@ -274,6 +298,8 @@ fn AddTarget(
             access_key: access.get_untracked(),
             secret_key: secret.get_untracked(),
             bandwidth_kib_s,
+            encrypt: encrypt.get_untracked(),
+            recovery_key: Some(recovery.get_untracked()).filter(|k| !k.trim().is_empty()),
         };
         busy.set(true);
         let existing = editing.get_untracked();
@@ -285,6 +311,9 @@ fn AddTarget(
             busy.try_set(false);
             match r {
                 Ok(t) => {
+                    if let Some(k) = t.recovery_key.clone() {
+                        new_key.try_set(Some((t.id.clone(), k)));
+                    }
                     ui.ok(format!("Target {} saved. Press Test to check it.", t.id));
                     secret.try_set(String::new());
                     open.try_set(false);
@@ -319,6 +348,13 @@ fn AddTarget(
                     {input("t-access", "Access key", access, "", "text")}
                     {input("t-secret", "Secret key", secret, "stored encrypted, never shown again (empty when editing = keep)", "password")}
                     {input("t-limit", "Speed limit (KiB/s)", limit, "empty = no limit", "text")}
+                    {move || editing.get().is_none().then(|| view! {
+                        <label class="row" style="color:var(--text)">
+                            <input type="checkbox" class="cb" data-testid="t-encrypt" prop:checked=move || encrypt.get() on:change=move |e| encrypt.set(event_target_checked(&e))/>
+                            <span>"Encrypt everything on this node before it is uploaded (you get a recovery key once; without it the copies cannot be read by anybody)"</span>
+                        </label>
+                        {input("t-recovery", "Recovery key", recovery, "HXRK-… (only to use an already encrypted target on a node without its key)", "password")}
+                    })}
                     <label class="row" style="color:var(--text)">
                         <input type="checkbox" class="cb" prop:checked=move || virt.get() on:change=move |e| virt.set(event_target_checked(&e))/>
                         <span>"Virtual-hosted style URLs (bucket.host); leave off for MinIO"</span>

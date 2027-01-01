@@ -300,7 +300,9 @@ encrypted and never returned. Privileges: `Sys.Audit` / `Sys.Modify` on `/`; res
 GET    /api/backup-targets                    -> [Target]
 POST   /api/backup-targets                    {id?, name, endpoint?, region?, bucket, prefix?, path_style?,
                                                access_key, secret_key, bandwidth_kib_s?} -> 201 Target
-PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the stored one)
+PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the stored one; encryption never changes)
+                                               POST with encrypt:true -> 201 Target + recovery_key (ONCE; never returned again)
+                                               POST with recovery_key:"HXRK-.." adds an encrypted target on a node without the key
 POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}
 GET    /api/backup-targets/:id/backups        -> complete backups stored at the target
 POST   /api/backup-targets/:id/restore        {backup_id, target_id?, name?, force?, start?} -> RestoreResult

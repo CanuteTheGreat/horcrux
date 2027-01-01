@@ -533,3 +533,168 @@ async fn dedup_copy_sends_only_missing_chunks_and_new_node_restores_both() {
         "the backup that uses the damaged chunk must be refused"
     );
 }
+
+/// Client-side encryption: what lies at the provider is unreadable (no
+/// guest id, no file content, no usable chunk names), dedup still sends only
+/// the missing chunks, and a new node that knows only the target and the
+/// recovery key restores both an archive and a dedup backup. A wrong key
+/// and a missing key are refused.
+#[tokio::test]
+async fn encrypted_copies_are_unreadable_at_the_provider_and_restore_with_the_recovery_key() {
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "encbucket").create_bucket().await.unwrap();
+    let a = Env::new().await;
+    let mgr_a = a.manager().await;
+    let disk = a.vm_with_data("vm-enc").await;
+    // a recognisable plaintext run inside the guest disk
+    super::backup_tests::sh("qemu-io", &["-c", "write -P 0x5a 0 65536"], &[&disk]);
+    let sha1 = content_sha(&disk, &a.root);
+
+    let created = mgr_a
+        .add_target(TargetInput {
+            encrypt: true,
+            ..target(&srv, "encbucket")
+        })
+        .await
+        .unwrap();
+    assert!(created.target.encrypted);
+    let recovery = created.recovery_key.clone().expect("shown once");
+    assert!(recovery.starts_with("HXRK-"));
+    // the key is not in the stored target in readable form, and not listed again
+    let stored = serde_json::to_string(&mgr_a.get_target("minio").await.unwrap()).unwrap();
+    assert!(!stored.contains(&recovery));
+    assert!(mgr_a.list_targets().await.unwrap()[0].encrypted);
+    let tr = mgr_a.test_target("minio").await.unwrap();
+    assert!(tr.ok, "{tr:?}");
+
+    let b1 = mgr_a
+        .create_backup(backup_req("vm-enc", Compression::None))
+        .await
+        .unwrap();
+    let t1 = mgr_a.run_copy(&b1.id, "minio").await.unwrap();
+    assert_eq!(t1.state, "done", "{:?}", t1.error);
+    let d1 = mgr_a
+        .create_backup(backup_req("vm-enc", Compression::Dedup))
+        .await
+        .unwrap();
+    let td1 = mgr_a.run_copy(&d1.id, "minio").await.unwrap();
+    assert_eq!(td1.state, "done", "{:?}", td1.error);
+    assert!(td1.chunks_sent >= 1);
+    // dedup still works under encryption: same content, nothing new to send
+    let d2 = mgr_a
+        .create_backup(backup_req("vm-enc", Compression::Dedup))
+        .await
+        .unwrap();
+    let td2 = mgr_a.run_copy(&d2.id, "minio").await.unwrap();
+    assert_eq!(td2.state, "done", "{:?}", td2.error);
+    // (a small metadata chunk may differ between two backups)
+    assert!(
+        td2.chunks_sent <= 1 && td2.chunks_sent < td2.chunks_total,
+        "{td2:?}"
+    );
+
+    // what the provider (or a thief with the access key) can read
+    let c = client(&srv, "encbucket");
+    let objs = c.list("node-a/", None).await.unwrap().objects;
+    assert!(objs.len() >= 6, "{}", objs.len());
+    let run = vec![0x5au8; 64];
+    let mut seen_chunks = 0;
+    for o in &objs {
+        let body = c.get(&o.key, None).await.unwrap();
+        assert!(
+            !body.windows(64).any(|w| w == run.as_slice()),
+            "plaintext in {}",
+            o.key
+        );
+        assert!(
+            !body.windows(6).any(|w| w == b"vm-enc"),
+            "guest id in {}",
+            o.key
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&body).is_err(),
+            "{}",
+            o.key
+        );
+        if o.key.contains("/chunks/") {
+            seen_chunks += 1;
+            // the name is keyed: not the content hash a known file would have
+            let name = o.key.rsplit('/').next().unwrap();
+            assert_eq!(name.len(), 64);
+        }
+    }
+    assert!(seen_chunks >= 1);
+
+    // a node that has never seen any of it: target + recovery key only
+    drop(mgr_a);
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    // no key: refused, with an explanation
+    mgr_b.add_target(target(&srv, "encbucket")).await.unwrap();
+    let e = mgr_b
+        .list_remote_backups("minio")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("cannot be opened"), "{e}");
+    mgr_b.delete_target("minio").await.unwrap();
+    // wrong key: refused
+    let (other, _) = horcrux_api::backup::seal::Seal::generate();
+    let wrong = horcrux_api::backup::seal::recovery_key(&other);
+    mgr_b
+        .add_target(TargetInput {
+            recovery_key: Some(wrong),
+            ..target(&srv, "encbucket")
+        })
+        .await
+        .unwrap();
+    assert!(mgr_b.list_remote_backups("minio").await.is_err());
+    assert!(mgr_b
+        .restore_from_target(
+            "minio",
+            &b1.id,
+            RestoreRequest {
+                target_id: Some("vm-x".into()),
+                ..Default::default()
+            },
+            false
+        )
+        .await
+        .is_err());
+    mgr_b.delete_target("minio").await.unwrap();
+    // right key: both restore byte for byte
+    mgr_b
+        .add_target(TargetInput {
+            recovery_key: Some(recovery),
+            ..target(&srv, "encbucket")
+        })
+        .await
+        .unwrap();
+    assert_eq!(mgr_b.list_remote_backups("minio").await.unwrap().len(), 3);
+    for (bid, vm) in [(&b1.id, "vm-plain"), (&d1.id, "vm-dedup")] {
+        let r = mgr_b
+            .restore_from_target(
+                "minio",
+                bid,
+                RestoreRequest {
+                    target_id: Some(vm.into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.target_id, vm);
+        let v = nb.vms.get_vm(vm).await.unwrap();
+        assert_eq!(
+            content_sha(std::path::Path::new(&v.disks[0].path), &nb.root),
+            sha1
+        );
+    }
+    // an object moved to another name does not open
+    let mk = format!("node-a/backups/{}/meta.json", b1.id);
+    let mk2 = format!("node-a/backups/{}/meta.json", d1.id);
+    let body = c.get(&mk, None).await.unwrap();
+    c.put(&mk2, body, &Throttle::unlimited()).await.unwrap();
+    assert!(mgr_b.list_remote_backups("minio").await.unwrap().len() == 2);
+}

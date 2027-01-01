@@ -300,9 +300,42 @@ How it behaves:
   target does not hold yet (the first copy sends everything, the next one only what changed), then the small
   index, then `meta.json`: a crash in between leaves reusable chunks but nothing that looks like a backup.
   `backup target copies` shows how many chunks a copy had to send.
-- Not yet available: client-side encryption (the bucket holds the same archive a local backup
-  holds: anyone who can read the bucket can read your data), retention at the target,
-  verification of the copies, a second Horcrux node as a target.
+- Not yet available: retention at the target, verification of the copies, a second Horcrux
+  node as a target.
+
+**Encryption before upload (client-side).** Add the target with `--encrypt` (web: *Encrypt
+everything on this node before it is uploaded*). Horcrux makes a 256-bit key and shows the
+**recovery key** (`HXRK-…`) once: on the web page, in the CLI output and in the answer to
+`POST /api/backup-targets`. It is never shown again. Write it down and keep it away from this node.
+
+- Everything that goes up is sealed on this node with AES-256-GCM first: the archive (part by
+  part), the dedup chunks and index, and `meta.json`. The storage provider, or anyone with the
+  access key, sees random bytes and object sizes, not the guest, the file names or the content.
+  An object moved or changed at the target no longer opens.
+- Space-saving backups still send only missing chunks: a chunk is named by a keyed hash of its
+  content, so equal chunks still match, but the name says nothing that can be checked against a
+  known file.
+- **Without the key nobody can read the copies: not you, not the provider, not Horcrux support.**
+  Losing both this node and the recovery key means losing the offsite copies.
+- This node keeps a copy of the key, encrypted like the target's secret key, because scheduled
+  copies must run without you. So a hacked node can read the key; see the next paragraphs. The
+  recovery key you wrote down is the copy that survives the node.
+- A target's encryption is decided when it is created and never changes (plain and encrypted
+  copies are not mixed). To encrypt, add a new target.
+
+```bash
+export HORCRUX_TARGET_SECRET=...
+horcrux backup target add b2-eu --bucket my-backups --access-key <key id> --encrypt
+#   ... prints RECOVERY KEY: HXRK-xxxxxxxx-xxxxxxxx-...-cccc   (once)
+# On a new node, knowing only the target and the key:
+export HORCRUX_RECOVERY_KEY=HXRK-...
+horcrux backup target add b2-eu --bucket my-backups --access-key <key id>
+horcrux backup target backups b2-eu
+horcrux backup target restore b2-eu bk-20270101-1234 --target vm-100
+```
+
+A wrong recovery key is refused at once (a mistyped digit is caught by its checksum; a
+well-formed key that is not the right one is reported when the target is read).
 
 **Restore from a target, also on a new node.** A node that has never seen the backup needs only
 the target settings:

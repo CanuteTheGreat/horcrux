@@ -18,7 +18,9 @@ chrono = { workspace = true }
 flate2 = { workspace = true }
 futures = { workspace = true }
 hex = { workspace = true }
+aes-gcm = { workspace = true }
 hmac = { workspace = true }
+rand = { workspace = true }
 nix = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

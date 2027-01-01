@@ -210,6 +210,14 @@ pub enum TargetCommands {
         /// Upload limit in KiB/s (0 = unlimited)
         #[arg(long, default_value_t = 0)]
         bandwidth_kib_s: u64,
+        /// Encrypt everything on this node before it is uploaded. A new key is made; its
+        /// recovery key is printed ONCE: keep it away from this node, without it the copies cannot be read
+        #[arg(long)]
+        encrypt: bool,
+        /// Recovery key (HXRK-...) of an already encrypted target, to use it on a node that does
+        /// not have the key (default: HORCRUX_RECOVERY_KEY)
+        #[arg(long, env = "HORCRUX_RECOVERY_KEY", hide_env_values = true)]
+        recovery_key: Option<String>,
     },
     /// Change a target (only the options you give); a new secret key replaces the stored one
     Update {
@@ -648,6 +656,11 @@ struct Target {
     last_test_ok: Option<bool>,
     #[serde(default)]
     last_test_error: Option<String>,
+    #[serde(default)]
+    encrypted: bool,
+    /// only in the answer to create
+    #[serde(default)]
+    recovery_key: Option<String>,
 }
 
 #[derive(Tabled, Serialize)]
@@ -657,6 +670,7 @@ struct TargetRow {
     bucket: String,
     prefix: String,
     limit: String,
+    encrypted: String,
     tested: String,
 }
 
@@ -668,6 +682,7 @@ impl From<Target> for TargetRow {
             bucket: t.bucket,
             prefix: t.prefix,
             limit: if t.bandwidth_kib_s == 0 { "-".into() } else { format!("{} KiB/s", t.bandwidth_kib_s) },
+            encrypted: if t.encrypted { "yes".into() } else { "no".into() },
             tested: match (t.last_test_ok, t.last_test_error) {
                 (Some(true), _) => "ok".into(),
                 (Some(false), Some(e)) => format!("FAILED: {e}"),
@@ -698,6 +713,8 @@ async fn handle_target_command(
             secret_key,
             virtual_hosted,
             bandwidth_kib_s,
+            encrypt,
+            recovery_key,
         } => {
             let secret_key = secret_key.filter(|s| !s.is_empty()).ok_or_else(|| {
                 anyhow::anyhow!("no secret key: set HORCRUX_TARGET_SECRET (or pass --secret-key)")
@@ -710,10 +727,22 @@ async fn handle_target_command(
                         "region": region, "prefix": prefix, "access_key": access_key,
                         "secret_key": secret_key, "path_style": !virtual_hosted,
                         "bandwidth_kib_s": bandwidth_kib_s,
+                        "encrypt": encrypt,
+                        "recovery_key": recovery_key.filter(|k| !k.trim().is_empty()),
                     }),
                 )
                 .await?;
             output::print_created("Backup target", &t.bucket, &t.id);
+            if let Some(rk) = &t.recovery_key {
+                println!();
+                println!("RECOVERY KEY (shown only this once; it is not stored in readable form):");
+                println!();
+                println!("    {rk}");
+                println!();
+                println!("Write it down and keep it away from this node. Without it nobody can read the");
+                println!("encrypted copies: not you, not the storage provider. With it, a new node can");
+                println!("restore: horcrux backup target add {} ... --recovery-key <key>", t.id);
+            }
         }
         TargetCommands::Update {
             id,
