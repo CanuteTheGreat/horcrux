@@ -39,7 +39,9 @@ if ! command -v helm >/dev/null 2>&1 || ! helm version --short 2>/dev/null | gre
         aarch64) arch=arm64 ;;
         *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
     esac
-    curl -fsSL "https://get.helm.sh/helm-${HELM_VERSION}-linux-${arch}.tar.gz" | tar xz -C "$WORK"
+    [ "$HELM_VERSION" = v4.3.1 ] || { echo "Unpinned Helm $HELM_VERSION" >&2; exit 1; }
+    python3 "$HERE/../../ci/fetch-verified.py" "helm-$arch" "$WORK/helm.tgz" || exit 1
+    tar xzf "$WORK/helm.tgz" -C "$WORK"
     if [ -w "$HELM_INSTALL_DIR" ]; then
         install -m 0755 "$WORK/linux-${arch}/helm" "$HELM_INSTALL_DIR/helm"
     else

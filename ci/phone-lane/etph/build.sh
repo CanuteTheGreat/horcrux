@@ -14,12 +14,12 @@ IMG=catthehacker/ubuntu:act-26.04
 cat > "$OUT/apk.sh" <<'E'
 set -ex
 export ANDROID_HOME=/sdk ANDROID_SDK_ROOT=/sdk GRADLE_USER_HOME=/gradle PATH=/root/.cargo/bin:$PATH
-apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential openjdk-25-jdk-headless unzip curl ca-certificates >/dev/null
+apt-get update -qq; DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends build-essential openjdk-25-jdk-headless unzip python3 curl ca-certificates >/dev/null
 # Android SDK (shared, idempotent): the same components .forgejo/scripts/setup-android-sdk.sh + build-tun-pipe-android.sh install
 NDK=27.2.12479018
 if [ ! -x /sdk/cmdline-tools/latest/bin/sdkmanager ]; then
   mkdir -p /sdk/cmdline-tools
-  curl -fsSL --retry 3 -o /tmp/cl.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+  python3 /fetch-verified.py android /tmp/cl.zip || exit 1
   unzip -q /tmp/cl.zip -d /sdk/cmdline-tools && mv /sdk/cmdline-tools/cmdline-tools /sdk/cmdline-tools/latest
 fi
 SM=/sdk/cmdline-tools/latest/bin/sdkmanager
@@ -55,7 +55,7 @@ docker run --rm --name "hxpl-etph-apk-$S" --memory=8g --cpus=4 -v "$SRC:/w" -w /
   -e CARGO_HOME=/root/.cargo -e RUSTUP_HOME=/root/.rustup -e CARGO_TERM_COLOR=never -e CARGO_BUILD_JOBS=4 -e LANE_SHA="$S" \
   -e CARGO_PROFILE_RELEASE_DEBUG=0 \
   -v "$RW/cargo:/root/.cargo" -v "$RW/rustup:/root/.rustup" -v "$SH/sdk:/sdk" -v "$SH/gradle:/gradle" \
-  -v "$OUT:/out" -v "$OUT/apk.sh:/cmd.sh:ro" "$IMG" bash -c "$fin" > "$OUT/apk.log" 2>&1 && rc=0 || rc=$?
+  -v "$RW/fetch-verified.py:/fetch-verified.py:ro" -v "$OUT:/out" -v "$OUT/apk.sh:/cmd.sh:ro" "$IMG" bash -c "$fin" > "$OUT/apk.log" 2>&1 && rc=0 || rc=$?
 echo $rc > "$OUT/apk.rc"
 # the unpacked source (root-owned leftovers of gradle) goes away from a container
 docker run --rm -v "$RW/src:/t" busybox sh -c "rm -rf /t/$S" || true

@@ -6,7 +6,7 @@ CFG = app(
     "etphonehome", forgejo_repo="CanuteTheGreat/etphonehome", branch="main",
     pkgs=["solutions.errant.etph"],           # the legacy com.etphonehome (vc 7, data only) is never touched
     relevant=[r"^android/", r"^desktop/", r"^protocol/", r"^\.forgejo/scripts/build-linux-release\.sh$"],
-    ship=["etph/build.sh"],
+    ship=["etph/build.sh", "../fetch-verified.py"],
     driver="drv_etph", play_pkg="solutions.errant.etph", tracks=("internal", "production"),
     release_needs_bundle=False,
     # main: the CI debug APK with the billing test hooks (Pro forced by `am broadcast`, no purchase)

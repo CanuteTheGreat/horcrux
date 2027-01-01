@@ -19,12 +19,6 @@ getent passwd "$U" >/dev/null || useradd -M -d /nonexistent -s /sbin/nologin -c 
 usermod -aG "$GROUP" "$U"
 printf '%s:%s\n' "$U" "$PW" | chpasswd
 mkdir -p "$IMAGES"
-if [ ! -s "$IMAGES/tinycore.iso" ]; then
-  for v in 17.x 16.x 15.x; do
-    if curl -fsSL --retry 3 -o "$IMAGES/tinycore.iso.part" "http://tinycorelinux.net/$v/x86/release/TinyCore-current.iso"; then
-      mv "$IMAGES/tinycore.iso.part" "$IMAGES/tinycore.iso"; break
-    fi
-  done
-fi
+python3 "$(dirname "$0")/../fetch-verified.py" tinycore "$IMAGES/tinycore.iso"
 [ -s "$IMAGES/tinycore.iso" ] || { echo "could not download the Tiny Core ISO"; exit 1; }
 echo "qa node ready: user $U in $GROUP, ISO $IMAGES/tinycore.iso ($(stat -c %s "$IMAGES/tinycore.iso") bytes)"

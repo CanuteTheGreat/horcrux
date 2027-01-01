@@ -62,13 +62,7 @@ fi
 mkdir -p "$DATA/images"
 if [ "${HXC_AUDIO_ONLY:-0}" != 1 ]; then
   ISO="$CACHE/TinyCore-current.iso"
-  if [ ! -s "$ISO" ]; then
-    for v in 17.x 16.x 15.x; do
-      if curl -fsSL --retry 3 -o "$ISO.part" "http://tinycorelinux.net/$v/x86/release/TinyCore-current.iso"; then
-        mv "$ISO.part" "$ISO"; break
-      fi
-    done
-  fi
+  python3 "$HERE/../../ci/fetch-verified.py" tinycore "$ISO"
   [ -s "$ISO" ] || { echo "FAIL cannot download the Tiny Core ISO"; exit 1; }
   cp "$ISO" "$DATA/images/tinycore.iso"
 fi

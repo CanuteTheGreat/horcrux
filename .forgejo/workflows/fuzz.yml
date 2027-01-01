@@ -31,7 +31,7 @@ jobs:
         run: |
           # The catthehacker image ships no Rust toolchain.
           if ! command -v rustup >/dev/null; then
-            curl --retry 5 --retry-all-errors -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            bash ci/install-rust.sh
             . "$HOME/.cargo/env"
           fi
           rustup toolchain install nightly --profile minimal

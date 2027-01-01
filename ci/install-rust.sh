@@ -12,7 +12,11 @@ components=$(sed -n 's/^components *= *\[\(.*\)\].*/\1/p' "$f" | tr -d '" ')
 [ -n "$channel" ] || { echo "install-rust: no channel in $f" >&2; exit 1; }
 export PATH="$HOME/.cargo/bin:$PATH"
 if ! command -v rustup >/dev/null 2>&1; then
-  curl --proto "=https" --tlsv1.2 -sSf --retry 3 https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  python3 ci/fetch-verified.py "rustup-$(uname -m)" "$work/rustup-init"
+  chmod +x "$work/rustup-init"
+  "$work/rustup-init" -y --default-toolchain none --profile minimal
 fi
 args=(--profile minimal --no-self-update)
 for c in ${components//,/ }; do args+=(-c "$c"); done

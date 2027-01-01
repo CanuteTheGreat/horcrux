@@ -94,6 +94,7 @@ hx_sibling_apt_prep "$NAME"
 bash "$(dirname "$0")/../../ci/sysctl-guard.sh" harden "$NAME"
 docker cp "$BIN" "$NAME":/usr/local/bin/horcrux-api
 docker cp "$HERE/incus_e2e.py" "$NAME":/tmp/incus_e2e.py
+docker cp "$HERE/../../ci/fetch-verified.py" "$NAME":/tmp/fetch-verified.py
 if [ "$MODE" = serve ]; then
   docker cp "$UI_DIST" "$NAME":/srv/horcrux-ui
 elif [ -n "${3:-}" ]; then
@@ -117,7 +118,8 @@ pkgs="python3 python3-cryptography curl iproute2 libvirt0"
 if [ -n "${INCUS_REPO:-}" ]; then
   apt-get install -y -qq curl ca-certificates gnupg >/dev/null 2>&1
   mkdir -p /etc/apt/keyrings
-  curl -fsSL https://pkgs.zabbly.com/key.asc -o /etc/apt/keyrings/zabbly.asc
+  apt-get install -y -qq python3 >/dev/null
+  python3 /tmp/fetch-verified.py zabbly /etc/apt/keyrings/zabbly.asc
   cat > /etc/apt/sources.list.d/zabbly-incus.sources <<ZEOF
 Enabled: yes
 Types: deb

@@ -4,9 +4,8 @@ set -e
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq sway weston wl-clipboard xclip xvfb python3 curl ca-certificates build-essential libevent-dev libncurses-dev bison pkg-config >/dev/null
-curl -fsSL https://github.com/tmux/tmux/releases/download/3.6a/tmux-3.6a.tar.gz -o /tmp/t.tgz || true
-TV=3.6a
-if curl -fsSL -o /tmp/t8.tgz https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz; then TV=3.8; mv /tmp/t8.tgz /tmp/t.tgz; fi
+TV=3.8
+python3 /w/ci/fetch-verified.py tmux /tmp/t.tgz
 cd /tmp && tar xf t.tgz && cd tmux-$TV && ./configure -q && make -j4 >/dev/null && make install >/dev/null
 tmux -V
 useradd -m u; mkdir -p /run/u && chown u /run/u && chmod 700 /run/u
