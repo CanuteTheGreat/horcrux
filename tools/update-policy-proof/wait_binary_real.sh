@@ -21,6 +21,8 @@ DESCRIPTION="wait-binary proof"
 SLOT="0"
 KEYWORDS="amd64"
 S="${WORKDIR}"
+# a stub that COMPILES: horcrux-wait-binary holds only an update with a compile phase (2026-12-31: a file-only ebuild is not held, there is nothing to wait for)
+src_compile() { :; }
 src_install() { dodir /usr/share/hxwbtest; }
 EB
 done
