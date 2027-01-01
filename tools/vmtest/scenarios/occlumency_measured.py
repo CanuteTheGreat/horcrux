@@ -273,6 +273,12 @@ echo "disk $(sha256sum $p | cut -d' ' -f1)"
             m.phase("the NORMAL update (emerge @world) and a reboot")
             kern_before = n.succeed("uname -r").strip()
             efi_before = n.succeed("find /boot/efi -iname '*.efi' -exec sha256sum {} + 2>/dev/null | sort; true")
+            # An image of Dec 26 has the update tool of that day: its policy mask does not know the alias ebuilds of pruned builds (2027-01-01, run 73928) and a plain
+            # world update then plans the newest alias of the old series (horcrux-bin-0.1.0_p202612261737, a build that cannot be installed again) and fails on it.
+            # The documented way for a system installed before the fixes (the alias message says the same, migrate_old_install.py does it): the update tool and the
+            # configuration first, then the world update. The test syncs first like the product's update does.
+            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+            m.check("bridge-installs", brc == 0, blog[-600:])
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
             failed_pkgs = re.findall(r">>> Failed to emerge (\S+)", log)
             complete = rc == 0

@@ -19,7 +19,7 @@ RDEPEND="sys-apps/baselayout"
 S="${WORKDIR}"
 
 pkg_pretend() {
-	die "${CATEGORY}/${PN}-${PV} is a build that was published once and pruned from the overlay; it cannot be installed again. Update to a current build (horcrux updates check, emerge -uUND @world), or take another track."
+	die "${CATEGORY}/${PN}-${PV} is a build that was published once and pruned from the overlay; it cannot be installed again. Your update tool is older than this package list: first run 'emerge --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core', then 'emerge -uUND @world' again."
 }
 
 src_unpack() { :; }

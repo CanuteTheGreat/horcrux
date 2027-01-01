@@ -152,9 +152,17 @@ class GuardBehaviour(unittest.TestCase):
                          ("/usr/libexec/live-autoinstall-ssh", f"{d}/fake-ssh")):
                 funcs = funcs.replace(a, b)
             open(f"{d}/fake-ssh", "w").write("#!/bin/sh\necho live-autoinstall-ssh: fake sshd up\n"); os.chmod(f"{d}/fake-ssh", 0o755)
-            script = ("sync() { :; }\n" "cmdarg() { case \"$2\" in autoinstall.timeout) echo %s;; *) echo;; esac; }\n" % timeout) + funcs + (
-                "unattended_guard horcrux\n" + ("t=$(cat %s/timer.pid); c=$(pgrep -P $t); kill $t; [ -z \"$c\" ] || kill $c\n" % d if kill_timer else "") + "sleep 4\n")
-            subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=30)
+            # Wait for the STATE, never for a number of seconds (patronus main run 74365: a fixed 30 s subprocess limit and a fixed `sleep 4` ran out on a loaded host):
+            # the timer's `sleep` child exists before it is killed (else the survivor holds the pipes and the run never ends), and a timer that is meant to fire is awaited
+            # until its sysrq file is there. The outer limit only stops a run that is stuck for good.
+            if kill_timer:
+                tail = ("t=$(cat %s/timer.pid); i=0; while [ -z \"$(pgrep -P $t)\" ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n"
+                        "c=$(pgrep -P $t); kill $t; [ -z \"$c\" ] || kill $c\n"
+                        "i=0; while kill -0 $t 2>/dev/null && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done\n" % d)
+            else:
+                tail = "i=0; while [ ! -s %s/sysrq ] && [ $i -lt 1200 ]; do sleep 0.1; i=$((i+1)); done\n" % d
+            script = ("sync() { :; }\n" "cmdarg() { case \"$2\" in autoinstall.timeout) echo %s;; *) echo;; esac; }\n" % timeout) + funcs + "unattended_guard horcrux\n" + tail
+            subprocess.run(["sh", "-c", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=300)
             rd = lambda n: open(f"{d}/{n}").read() if os.path.exists(f"{d}/{n}") else ""
             return rd("autoinstall.log"), rd("sysrq"), rd("console")
         finally:
