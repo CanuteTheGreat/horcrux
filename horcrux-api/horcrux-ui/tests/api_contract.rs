@@ -4509,6 +4509,7 @@ async fn san_page_reads_real_api_responses() {
 /// `ok: false` and the failed step (so the page can say why).
 #[tokio::test]
 async fn backup_targets_contract() {
+    use api::backup as bk;
     let c = client();
     let token = login(&c).await;
     let id = "contract-target";
