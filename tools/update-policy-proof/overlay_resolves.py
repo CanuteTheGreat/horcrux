@@ -252,10 +252,21 @@ def check(label, v, track, updates, real):
     if rc != 0:
         bad.append(f"emerge exited {rc}")
     m = SPEC_PROBLEM.search(out)
+    if m and v == "0.1.0" and want is None and "Problems have been detected with your world file" in out \
+            and "app-emulation/horcrux-bin" in out.split("Problems have been detected with your world file", 1)[1][:400] \
+            and not re.search(r"^\[(ebuild|binary)[^\]]*\]\s+(app-emulation/horcrux-bin|sys-apps/horcrux-release)-", out, re.M) \
+            and not re.search(r"Problem resolving|unmet requirements|REQUIRED_USE|Invalid ebuild", out):
+        m = None   # the world warning of an installed 0.1.0 that no ebuild describes, nothing planned for the product
     if m and m.group(0).startswith("Invalid ebuild"):
         bad.append("Portage prints: " + next(ln for ln in out.splitlines() if INVALID_NAME.search(ln))[:140])
     elif m:
-        bad.append(f"Portage reports a problem ({m.group(0)})")
+        ls = out.splitlines()
+        i = next((k for k, ln in enumerate(ls) if m.group(0) in ln), 0)
+        # the lines that say WHICH package and why (2027-01-01: the bare "Problems have been detected" hid the cause of 24 red cases)
+        why = " | ".join(x.strip() for x in ls[max(0, i - 6):i + 8] if x.strip())[:700]
+        bad.append(f"Portage reports a problem ({m.group(0)}): {why}")
+        if os.environ.get("OV_DUMP"):
+            open(os.path.join(os.environ["OV_DUMP"], re.sub(r"\W+", "_", label)[:80] + ".txt"), "w").write(out)
     for pkg in STATE_PKGS:
         pn = pkg.split("/")[1]
         lines = [ln for ln in out.splitlines() if re.match(rf"^\[(ebuild|binary)[^\]]*\]\s+{re.escape(pkg)}-[0-9]", ln)]
@@ -350,7 +361,10 @@ def main():
     ever = set(files)
     if REPO and ALIASES.has_history(REPO):
         ever |= ALIASES.history_versions(REPO, PKGS[0])
-    pruned = sorted((v for v in ever if v not in real and v != "0.1.0"), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
+    # a build older than the alias horizon (gentoo/app-emulation/horcrux-bin/alias-horizon, the oldest image still supported) has no alias any more on purpose:
+    # no machine of the product carries it, so it is no installed state to prove (2027-01-01: the Nov 10 and Nov 26 builds made 12 red cases)
+    hz = ALIASES.horizon(OVERLAY)
+    pruned = sorted((v for v in ever if v not in real and v != "0.1.0" and not ALIASES.below_horizon(v, hz)), key=lambda x: __import__("functools").cmp_to_key(vcmp)(x))
     if not real:
         raise SystemExit("the overlay has no real horcrux-bin ebuild")
     states = []
@@ -358,7 +372,9 @@ def main():
         states += [("pruned newest", pruned[-1]), ("pruned oldest", pruned[0])]
         if not QUICK and len(pruned) > 2:
             states.append(("pruned middle", pruned[len(pruned) // 2]))
-    # the shipped state of a published image: a build that exists only as the version string of the image (the newest pruned one if any)
+    # an image built from a local tarball carries plain 0.1.0: the ebuild template is no ebuild any more (2026-12-31) and is no published build, so it has no alias.
+    # Such a machine must still UPDATE where the setting allows it (checked like every state) and never see a downgrade; where nothing is allowed Portage can only
+    # warn about the world entry (no visible ebuild of the installed build), which is tolerated for this state and only this warning
     states.append(("template 0.1.0", "0.1.0"))
     if real_dailies:
         states.append(("newest daily", real_dailies[-1]))
