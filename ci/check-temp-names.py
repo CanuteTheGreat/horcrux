@@ -89,22 +89,27 @@ def main(argv):
     root = "."
     if "--root" in argv:
         root = argv[argv.index("--root") + 1]
-    failed = 0
+    hits = []
     for path in product_files(root):
         with open(path, encoding="utf-8", errors="replace") as fh:
             for n, line in scan(fh.read()):
-                failed += 1
-                print(f"{os.path.relpath(path, root)}:{n}: {line}")
-    if failed:
-        print(
-            f"\n{failed} use(s) of process::id()/as_nanos()/subsec_nanos()/temp_dir() in product code.\n"
-            "Make temporary files and folders with horcrux_private_tmp (unique, private, ours), or, if the use is not a\n"
-            "name, add `// temp-name-ok: <reason, 12+ characters>` on the line or just above it. See ci/check-temp-names.py.",
-            file=sys.stderr,
-        )
+                hits.append(f"{os.path.relpath(path, root)}:{n}: {line}")
+    if hits:
+        print(format_failure(hits), file=sys.stderr)
         return 1
     print("check-temp-names: ok")
     return 0
+
+
+def format_failure(hits):
+    """Explanation first, then EVERY hit as file:line as the very last lines (a CI log shows the tail)."""
+    return (
+        "check-temp-names: FAILED\n"
+        "Make temporary files and folders with horcrux_private_tmp (unique, private, ours), or, if the use is not a\n"
+        "name, add `// temp-name-ok: <reason, 12+ characters>` on the line or just above it. See ci/check-temp-names.py.\n"
+        f"\n{len(hits)} use(s) of process::id()/as_nanos()/subsec_nanos()/timestamp_nanos()/temp_dir() in product code:\n"
+        + "\n".join(hits)
+    )
 
 
 def self_test():
@@ -120,6 +125,8 @@ def self_test():
     tm = "fn a() {}\n#[cfg(test)]\nmod tests {\n    fn t() { let p = std::process::id(); }\n}\n"
     assert not scan(tm), "test module is skipped"
     assert scan(tm + "fn b() { let p = std::process::id(); }\n"), "code after a test module is checked"
+    out = format_failure(["a/b.rs:3: x", "c/d.rs:9: y"])
+    assert out.splitlines()[-2:] == ["a/b.rs:3: x", "c/d.rs:9: y"], "hits must be the last lines"
     print("check-temp-names: self-test ok")
     return 0
 
