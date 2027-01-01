@@ -155,7 +155,8 @@ say phase usb
 stop_all; reset_state; cfg ""; start_sup
 wait_for 200 usbup; wait_for 120 audioup
 wait_for 90 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log
-wait_for 60 test "$(jq_ $RUN/usb-devices.json "len(d.get('pending',[]))")" -ge 3
+npending() { local n; n=$(jq_ $RUN/usb-devices.json "len(d.get('pending',[]))"); [ -n "$n" ] && [ "$n" -ge 3 ]; }   # evaluated on every try: the file does not exist until the host has heard the first report
+wait_for 60 npending
 sleep 3
 say usb-seen "$(jq_ $RUN/usb-devices.json "' '.join(x['key'].split(':')[2].split('@')[0]+':'+x['decision'] for x in d['devices'])")"
 say usb-before-answer "$(last_state)"
