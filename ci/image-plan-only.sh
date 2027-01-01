@@ -37,7 +37,9 @@ cat > "$out/plan.sh" <<'EOS'
 set -u
 # the image's sync hooks (horcrux-restore-dev: an hour of binary merges) are left out here: this job measures what the BINHOST lacks, not what the hooks repair
 for d in /etc/portage/postsync.d /etc/portage/repo.postsync.d; do [ -d "$d" ] && mv "$d" "$d.off"; done
-echo "== emaint sync -a"; emaint sync -a > /tmp/sync.log 2>&1; echo "sync rc=$?"; tail -5 /tmp/sync.log
+# the mirror sync is the one external step: run 22889 (2027-01-01) had the gentoo sync end rc=1 after 7 min and the half-synced tree left /etc/portage/make.profile
+# invalid, so the plan could not resolve. Retry the sync (the next one completes the tree); a persistent failure still shows in sync.log and the plan fails as before.
+echo "== emaint sync -a"; for try in 1 2 3; do emaint sync -a > /tmp/sync.log 2>&1; rc=$?; echo "sync try $try rc=$rc"; [ $rc -eq 0 ] && break; sleep 30; done; tail -5 /tmp/sync.log
 # horcrux-autoupdate does this before @world (CONFIG_FIRST, CONFIG_PKGS): the packages that carry the Portage configuration are updated alone first, so an OLD image's
 # make.conf / binrepos.conf are already the current ones when the world is resolved (x11-wm/mutter and sys-fs/zfs were planned as compiles only because the
 # published image still had its old --usepkg-exclude / getbinpkg-exclude entries). Same list, same options; the outcome is printed, never fatal (as in the updater).
