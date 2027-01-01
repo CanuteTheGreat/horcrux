@@ -53,7 +53,7 @@ http.server.ThreadingHTTPServer(("0.0.0.0", %d), H).serve_forever()
 DAMAGE = r"""#!/usr/bin/env python3
 import glob, json, os, sys
 guest, how = sys.argv[1], sys.argv[2]
-idx = sorted(glob.glob("/var/lib/horcrux/backups/*-%s-*" % guest))
+idx = sorted(glob.glob("/var/lib/horcrux/storage/local/dump/*-%s-*" % guest))
 idx = [p for p in idx if not p.endswith(".partial") and "/.hxchunks/" not in p]
 assert len(idx) == 1, idx
 p = idx[0]
@@ -61,7 +61,7 @@ if p.endswith(".hxidx"):
     d = json.load(open(p))
     f = max(d["files"], key=lambda f: f["size"])
     h = f["chunks"][0]
-    p = "/var/lib/horcrux/backups/.hxchunks/%s/%s/%s" % (h[0:2], h[2:4], h)
+    p = os.path.join(os.path.dirname(p), ".hxchunks", h[0:2], h[2:4], h)
 size = os.path.getsize(p)
 if how == "empty":
     open(p, "wb").close()
@@ -77,7 +77,7 @@ print(p, how, size)
 def define(args):
     base, key = args["base"], args["key"]
     node = NodeSpec(name="hx", mem=int(args.get("mem", 3072)), cpus=2, firmware="uefi", cpu="host", disks=[Disk(path=base)],
-                    nics=[Nic("user", forwards={"ssh": 22})], ssh_key=key, console="none", boot_timeout=900)
+                    nics=[Nic("user", forwards={"ssh": 22, "web": 443})], ssh_key=key, console="none", boot_timeout=900)
 
     def run(m):
         n = m.hx
@@ -166,9 +166,9 @@ def define(args):
         m.phase("3. the alert path: a webhook channel on the guest")
         n.succeed("(setsid python3 /root/sink.py </dev/null >/tmp/sink.out 2>&1 &); sleep 1")
         ip = n.succeed("ip -4 route get 10.0.2.2 | sed -n 's/.* src \\([0-9.]*\\).*/\\1/p' | head -1").strip()
-        ch = hx("POST", "/alerts/notifications", {"name": "sink", "description": None, "channel_type": "webhook", "enabled": True,
-                                                  "config": {"type": "webhook", "url": f"http://{ip}:{SINK_PORT}/alert", "method": "POST", "headers": {}, "auth": None}}, ok=False)
-        m.note("webhook-channel-added", ch["status"] < 300, json.dumps(ch)[:200])
+        ch = hx("POST", "/alerts/notifications", {"type": "webhook", "name": "sink", "enabled": True, "min_severity": "info",
+                                                  "config": {"url": f"http://{ip}:{SINK_PORT}/alert", "method": "POST", "headers": [], "auth_token": None}}, ok=False)
+        m.check("webhook-channel-added", ch["status"] < 300, json.dumps(ch)[:200])
 
         m.phase("4. damage: an emptied, a cut-off and a bit-flipped chunk; an emptied, a cut-off and a bit-flipped archive")
         for g, how in HOW.items():
@@ -204,12 +204,10 @@ def define(args):
         m.phase("7. status without the web page")
         rc, txt = cli("backup verify-status")
         m.check("cli-verify-status", rc == 0 and '"failed": 6' in txt, txt[-300:])
-        prom = n.succeed(f"curl -sk -H \"Authorization: Bearer $({env}python3 /root/hx_node.py token 2>/dev/null)\" https://127.0.0.1/metrics 2>/dev/null; true")
-        metrics_ok = "horcrux_backup_verify_failed" in prom
-        if not metrics_ok:
-            r = hx("GET", "/../metrics", ok=False)
-            metrics_ok = "horcrux_backup_verify_failed" in json.dumps(r)
-        m.note("metrics-have-the-gauges", metrics_ok, "/metrics needs a token or localhost; the integration tests read it")
+        prom = n.succeed("curl -sk -H \"Authorization: Bearer $(cat /tmp/hx-token-https___127.0.0.1_443)\" https://127.0.0.1/metrics; true")
+        gauge = lambda name: next((float(l.rsplit(" ", 1)[1]) for l in prom.splitlines() if l.startswith(name + " ")), None)  # noqa: E731
+        m.check("metrics-verify-failed-is-6", gauge("horcrux_backup_verify_failed") == 6.0, str(gauge("horcrux_backup_verify_failed")))
+        m.check("metrics-oldest-verified-age-is-there", gauge("horcrux_backup_oldest_verified_age_seconds") is not None, str(gauge("horcrux_backup_oldest_verified_age_seconds")))
         before = {b["id"]: b["verified_at"] for b in hx("GET", "/backups")["body"]}
 
         m.phase("8. restart of the service: nothing twice, nobody told again")
