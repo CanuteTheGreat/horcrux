@@ -41,11 +41,16 @@ pub fn socket_candidates(
     let unix = |s: String| s.strip_prefix("unix://").map(PathBuf::from);
     match e {
         Engine::Docker => {
-            v.extend(env("DOCKER_HOST").and_then(unix));
+            // the docker CLI used only DOCKER_HOST when it was set (a value that is not a unix socket: no local engine at all)
+            if let Some(h) = env("DOCKER_HOST").filter(|h| !h.is_empty()) {
+                return unix(h).into_iter().collect();
+            }
             v.push("/var/run/docker.sock".into());
         }
         Engine::Podman => {
-            v.extend(env("CONTAINER_HOST").and_then(unix));
+            if let Some(h) = env("CONTAINER_HOST").filter(|h| !h.is_empty()) {
+                return unix(h).into_iter().collect();
+            }
             if let Some(d) = env("XDG_RUNTIME_DIR").filter(|d| d.starts_with('/')) {
                 v.push(Path::new(&d).join("podman/podman.sock"));
             }
@@ -455,9 +460,16 @@ mod tests {
             "INCUS_SOCKET" => Some("relative".to_string()),
             _ => None,
         };
+        // DOCKER_HOST set: that socket only (no fallback to the host's own), as the docker CLI did; a tcp host: no local socket
         assert_eq!(
-            socket_candidates(Engine::Docker, &env, 1000)[0],
-            Path::new("/x/d.sock")
+            socket_candidates(Engine::Docker, &env, 1000),
+            [Path::new("/x/d.sock")]
+        );
+        let tcp = |k: &str| (k == "DOCKER_HOST").then(|| "tcp://10.0.0.1:2375".to_string());
+        assert!(socket_candidates(Engine::Docker, &tcp, 1000).is_empty());
+        assert_eq!(
+            socket_candidates(Engine::Docker, &|_| None, 1000),
+            [Path::new("/var/run/docker.sock")]
         );
         assert_eq!(
             socket_candidates(Engine::Podman, &env, 1000),
