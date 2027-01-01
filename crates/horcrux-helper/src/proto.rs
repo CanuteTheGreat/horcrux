@@ -1469,6 +1469,8 @@ pub mod root_types;
 pub use root_types::*;
 pub mod nas_types;
 pub use nas_types::*;
+pub mod nas_disk_types;
+pub use nas_disk_types::*;
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
@@ -2016,6 +2018,48 @@ pub enum Op {
     },
     ZfsQuery {
         query: ZfsQuery,
+    },
+    /// Create a NAS pool on whole disks. Every disk passes `own::disk_guard` first (listed in `pool_devices`, blank or helper-made,
+    /// not in use in any way); the pool name must hold a policy `zfs_roots` name. Never `-f`.
+    ZpoolCreate {
+        pool: PoolName,
+        layout: ZpoolLayout,
+        devices: Vec<AbsPath>,
+    },
+    /// Create a NAS share's file system below a policy ZFS root; the helper sets its mark.
+    ZfsFsCreate {
+        dataset: ZfsName,
+    },
+    /// Destroy a pool the helper made (every disk of it carries the helper's record). Never `-f`.
+    ZpoolDestroy {
+        pool: PoolName,
+    },
+    /// One property of a marked dataset from a fixed list, with a value checked against the property.
+    ZfsSetProp {
+        dataset: ZfsName,
+        prop: ZfsProp,
+        value: ZfsPropValue,
+    },
+    /// A quota, refquota, user or group quota on a marked dataset.
+    ZfsSetQuota {
+        dataset: ZfsName,
+        kind: QuotaKind,
+        limit: QuotaLimit,
+    },
+    /// Hold or release a snapshot of a marked dataset.
+    ZfsHold {
+        dataset: ZfsName,
+        snap: SnapLabel,
+        tag: HoldTag,
+        release: bool,
+    },
+    /// Read-only questions about NAS datasets and pools.
+    ZfsNasRead {
+        read: NasZfsRead,
+    },
+    /// Clear the signatures of a disk that passes the same guard (blank, or carrying only what the helper itself made).
+    DiskWipe {
+        device: AbsPath,
     },
     ZfsAdopt {
         step: ZfsAdoptStep,
@@ -2572,6 +2616,14 @@ impl Op {
             Op::ZfsReceiveFromFile { .. } => "zfs_receive_from_file",
             Op::ZpoolScrub { .. } => "zpool_scrub",
             Op::ZfsQuery { .. } => "zfs_query",
+            Op::ZpoolCreate { .. } => "zpool_create",
+            Op::DiskWipe { .. } => "disk_wipe",
+            Op::ZfsFsCreate { .. } => "zfs_fs_create",
+            Op::ZpoolDestroy { .. } => "zpool_destroy",
+            Op::ZfsSetProp { .. } => "zfs_set_prop",
+            Op::ZfsSetQuota { .. } => "zfs_set_quota",
+            Op::ZfsHold { .. } => "zfs_hold",
+            Op::ZfsNasRead { .. } => "zfs_nas_read",
             Op::ZfsAdopt { .. } => "zfs_adopt",
             Op::Mount { .. } => "mount",
             Op::Umount { .. } => "umount",
@@ -2703,6 +2755,13 @@ impl Op {
             | Op::LvmScrub { vg, .. }
             | Op::LvmVgCreateShared { vg, .. } => Some(format!("vg:{}", vg.as_str())),
             Op::SanConfWrite { .. } | Op::SanConfRemove { .. } => Some("sanconf".to_string()),
+            Op::ZpoolCreate { pool, .. } => Some(format!("zpool:{}", pool.as_str())),
+            Op::DiskWipe { device } => Some(format!("disk:{}", device.as_str())),
+            Op::ZpoolDestroy { pool } => Some(format!("zpool:{}", pool.as_str())),
+            Op::ZfsFsCreate { dataset }
+            | Op::ZfsSetProp { dataset, .. }
+            | Op::ZfsSetQuota { dataset, .. }
+            | Op::ZfsHold { dataset, .. } => Some(format!("zfs:{}", dataset.as_str())),
             Op::ZfsClone { target, .. }
             | Op::ZfsCopy { target, .. }
             | Op::ZfsReceiveFromFile { target, .. } => Some(format!("zfs:{}", target.as_str())),
@@ -2958,6 +3017,14 @@ impl Op {
             | Op::LvmLock { .. }
             | Op::LvmActivate { .. }
             | Op::LvmScrub { .. }
+            | Op::ZpoolCreate { .. }
+            | Op::DiskWipe { .. }
+            | Op::ZfsFsCreate { .. }
+            | Op::ZpoolDestroy { .. }
+            | Op::ZfsSetProp { .. }
+            | Op::ZfsSetQuota { .. }
+            | Op::ZfsHold { .. }
+            | Op::ZfsNasRead { .. }
             | Op::ImageSnapshot { .. }
             | Op::Mount { .. }
             | Op::Umount { .. } => None,

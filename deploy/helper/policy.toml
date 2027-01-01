@@ -58,6 +58,7 @@ api_user = "horcrux"
 # san_multipath      = false                              # may the helper tell multipathd about WWIDs and paths
 # san_vgs            = ["vg_san"]                         # shared LVM groups to lock, activate and scrub in
 # san_devices        = ["/dev/disk/by-id/wwn-*"]          # devices a shared VG may be created on (disk guard applies)
+# pool_devices       = ["/dev/disk/by-id/wwn-*"]          # whole disks a NAS pool may be created on (zpool_create) / a helper-made signature wiped from (disk_wipe); disk guard applies. The pool's name must hold a zfs_roots name.
 
 # Open vSwitch: bridges Horcrux may create and change (names, `*` within a name). Empty = every OVS change is refused. Bridges, ports and
 # flows are only deleted when the helper made them (external_ids:horcrux-managed=1).

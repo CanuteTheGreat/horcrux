@@ -17,7 +17,6 @@ pub mod snapshots;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tokio::process::Command;
 
 /// Storage backend type
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -400,12 +399,7 @@ impl Default for StorageManager {
 
 /// Check if a command exists
 pub async fn command_exists(cmd: &str) -> bool {
-    Command::new("which")
-        .arg(cmd)
-        .output()
-        .await
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    crate::nas::sysutil::command_exists_sync(cmd)
 }
 
 /// Parse size string to bytes (e.g., "100G" -> 107374182400)

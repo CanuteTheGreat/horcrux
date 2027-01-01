@@ -38,7 +38,7 @@ fn zfs_tool(ctx: &Ctx) -> Vec<String> {
 pub(super) fn zfs(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {
     run(&zfs_tool(ctx), args)
 }
-fn zpool(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {
+pub(super) fn zpool(ctx: &Ctx, args: &[&str]) -> Result<String, OpError> {
     run(&tool(&ctx.store.zpool, "HORCRUX_ZPOOL_BIN", "zpool"), args)
 }
 
@@ -47,7 +47,7 @@ fn below(root: &str, name: &str) -> bool {
     name.len() > root.len() && name.starts_with(root) && name.as_bytes()[root.len()] == b'/'
 }
 
-fn under_root(ctx: &Ctx, name: &ZfsName) -> Result<(), OpError> {
+pub(super) fn under_root(ctx: &Ctx, name: &ZfsName) -> Result<(), OpError> {
     if !ctx.enforce {
         return Ok(());
     }
@@ -68,7 +68,7 @@ fn under_root(ctx: &Ctx, name: &ZfsName) -> Result<(), OpError> {
 }
 
 /// Info about a dataset: it is a root, below one, or above one (a pool that holds a root). Reads only.
-fn readable(ctx: &Ctx, name: &str) -> Result<(), OpError> {
+pub(super) fn readable(ctx: &Ctx, name: &str) -> Result<(), OpError> {
     if !ctx.enforce {
         return Ok(());
     }
@@ -107,7 +107,7 @@ fn all_marked(text: &str) -> Result<(), String> {
 }
 
 /// The dataset (and, with `recursive`, everything below it) is Horcrux's own.
-fn require_managed(ctx: &Ctx, name: &str, recursive: bool) -> Result<(), OpError> {
+pub(super) fn require_managed(ctx: &Ctx, name: &str, recursive: bool) -> Result<(), OpError> {
     if !ctx.enforce {
         return Ok(());
     }
@@ -474,7 +474,7 @@ pub fn receive_from_file(ctx: &Ctx, path: &AbsPath, target: &ZfsName) -> OpResul
     Ok(serde_json::Value::Null)
 }
 
-fn pool_allowed(ctx: &Ctx, pool: &PoolName) -> Result<(), OpError> {
+pub(super) fn pool_allowed(ctx: &Ctx, pool: &PoolName) -> Result<(), OpError> {
     if !ctx.enforce {
         return Ok(());
     }

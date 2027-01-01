@@ -3,9 +3,69 @@
 //! Handles user and group quotas on NAS shares.
 
 #[cfg(feature = "nas-zfs")]
+use crate::nas::hx;
+#[cfg(feature = "nas-zfs")]
 use crate::nas::QuotaLimit;
 use horcrux_common::{Error, Result};
+#[cfg(feature = "nas-zfs")]
+use horcrux_helper::proto::{
+    NasZfsRead, Op, QuotaAccount, QuotaKind, QuotaLimit as ZfsLimit, SpaceBy, ZfsName,
+};
 use tokio::process::Command;
+
+#[cfg(feature = "nas-zfs")]
+fn zname(s: &str) -> Result<ZfsName> {
+    ZfsName::new(s).map_err(hx::bad)
+}
+
+#[cfg(feature = "nas-zfs")]
+fn account(s: &str) -> Result<QuotaAccount> {
+    QuotaAccount::new(s).map_err(hx::bad)
+}
+
+#[cfg(feature = "nas-zfs")]
+async fn set_zfs_quota(dataset: &str, kind: QuotaKind, limit: ZfsLimit) -> Result<()> {
+    hx::call(Op::ZfsSetQuota {
+        dataset: zname(dataset)?,
+        kind,
+        limit,
+    })
+    .await
+    .map(|_| ())
+}
+
+/// `(used, hard limit)` of one user or group: the helper answers both values, one per line.
+#[cfg(feature = "nas-zfs")]
+async fn get_zfs_account(dataset: &str, by: SpaceBy, name: &str) -> Result<QuotaUsage> {
+    let text = hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::AccountQuota {
+            dataset: zname(dataset)?,
+            by,
+            name: account(name)?,
+        },
+    })
+    .await;
+    let mut lines = text.as_deref().unwrap_or_default().lines();
+    let used_bytes = lines
+        .next()
+        .and_then(|l| super::parse_size(l.trim()))
+        .unwrap_or(0);
+    let hard_limit_bytes = lines
+        .next()
+        .map(str::trim)
+        .filter(|v| *v != "none" && *v != "-")
+        .and_then(super::parse_size);
+    Ok(QuotaUsage {
+        name: name.to_string(),
+        used_bytes,
+        soft_limit_bytes: None,
+        hard_limit_bytes,
+        used_inodes: 0,
+        inode_soft: None,
+        inode_hard: None,
+        in_grace: false,
+    })
+}
 
 /// Quota usage information
 #[derive(Debug, Clone)]
@@ -31,41 +91,27 @@ pub struct QuotaUsage {
 /// Set user quota on a ZFS dataset
 #[cfg(feature = "nas-zfs")]
 pub async fn set_zfs_user_quota(dataset: &str, user: &str, limit: &QuotaLimit) -> Result<()> {
-    let quota_str = format!("{}G", limit.hard_limit_gb);
-
-    let output = Command::new("zfs")
-        .args(["set", &format!("userquota@{}={}", user, quota_str), dataset])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to set quota: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("Failed to set quota: {}", stderr)));
-    }
-
-    Ok(())
+    set_zfs_quota(
+        dataset,
+        QuotaKind::Userquota {
+            user: account(user)?,
+        },
+        ZfsLimit::Bytes(limit.hard_limit_gb.saturating_mul(1 << 30)),
+    )
+    .await
 }
 
 /// Set group quota on a ZFS dataset
 #[cfg(feature = "nas-zfs")]
 pub async fn set_zfs_group_quota(dataset: &str, group: &str, limit: &QuotaLimit) -> Result<()> {
-    let quota_str = format!("{}G", limit.hard_limit_gb);
-
-    let output = Command::new("zfs")
-        .args([
-            "set",
-            &format!("groupquota@{}={}", group, quota_str),
-            dataset,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("Failed to set quota: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("Failed to set quota: {}", stderr)));
-    }
+    set_zfs_quota(
+        dataset,
+        QuotaKind::Groupquota {
+            group: account(group)?,
+        },
+        ZfsLimit::Bytes(limit.hard_limit_gb.saturating_mul(1 << 30)),
+    )
+    .await?;
 
     Ok(())
 }
@@ -73,134 +119,28 @@ pub async fn set_zfs_group_quota(dataset: &str, group: &str, limit: &QuotaLimit)
 /// Get user quota usage from ZFS
 #[cfg(feature = "nas-zfs")]
 pub async fn get_zfs_user_quota(dataset: &str, user: &str) -> Result<QuotaUsage> {
-    // Get used space
-    let used_output = Command::new("zfs")
-        .args([
-            "get",
-            "-H",
-            "-o",
-            "value",
-            &format!("userused@{}", user),
-            dataset,
-        ])
-        .output()
-        .await?;
-
-    let used_bytes = if used_output.status.success() {
-        let stdout = String::from_utf8_lossy(&used_output.stdout);
-        super::parse_size(stdout.trim()).unwrap_or(0)
-    } else {
-        0
-    };
-
-    // Get quota
-    let quota_output = Command::new("zfs")
-        .args([
-            "get",
-            "-H",
-            "-o",
-            "value",
-            &format!("userquota@{}", user),
-            dataset,
-        ])
-        .output()
-        .await?;
-
-    let hard_limit_bytes = if quota_output.status.success() {
-        let stdout = String::from_utf8_lossy(&quota_output.stdout);
-        let value = stdout.trim();
-        if value != "none" && value != "-" {
-            super::parse_size(value)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    Ok(QuotaUsage {
-        name: user.to_string(),
-        used_bytes,
-        soft_limit_bytes: None,
-        hard_limit_bytes,
-        used_inodes: 0,
-        inode_soft: None,
-        inode_hard: None,
-        in_grace: false,
-    })
+    get_zfs_account(dataset, SpaceBy::User, user).await
 }
 
 /// Get group quota usage from ZFS
 #[cfg(feature = "nas-zfs")]
 pub async fn get_zfs_group_quota(dataset: &str, group: &str) -> Result<QuotaUsage> {
-    let used_output = Command::new("zfs")
-        .args([
-            "get",
-            "-H",
-            "-o",
-            "value",
-            &format!("groupused@{}", group),
-            dataset,
-        ])
-        .output()
-        .await?;
-
-    let used_bytes = if used_output.status.success() {
-        let stdout = String::from_utf8_lossy(&used_output.stdout);
-        super::parse_size(stdout.trim()).unwrap_or(0)
-    } else {
-        0
-    };
-
-    let quota_output = Command::new("zfs")
-        .args([
-            "get",
-            "-H",
-            "-o",
-            "value",
-            &format!("groupquota@{}", group),
-            dataset,
-        ])
-        .output()
-        .await?;
-
-    let hard_limit_bytes = if quota_output.status.success() {
-        let stdout = String::from_utf8_lossy(&quota_output.stdout);
-        let value = stdout.trim();
-        if value != "none" && value != "-" {
-            super::parse_size(value)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    Ok(QuotaUsage {
-        name: group.to_string(),
-        used_bytes,
-        soft_limit_bytes: None,
-        hard_limit_bytes,
-        used_inodes: 0,
-        inode_soft: None,
-        inode_hard: None,
-        in_grace: false,
-    })
+    get_zfs_account(dataset, SpaceBy::Group, group).await
 }
 
 /// List all user quotas on a ZFS dataset
 #[cfg(feature = "nas-zfs")]
 pub async fn list_zfs_user_quotas(dataset: &str) -> Result<Vec<QuotaUsage>> {
-    let output = Command::new("zfs")
-        .args(["userspace", "-H", "-o", "name,used,quota", dataset])
-        .output()
-        .await?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::Space {
+            dataset: zname(dataset)?,
+            by: SpaceBy::User,
+        },
+    })
+    .await
+    else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut quotas = Vec::new();
 
     for line in stdout.lines() {
@@ -233,18 +173,14 @@ pub async fn list_zfs_user_quotas(dataset: &str) -> Result<Vec<QuotaUsage>> {
 /// Remove user quota
 #[cfg(feature = "nas-zfs")]
 pub async fn remove_zfs_user_quota(dataset: &str, user: &str) -> Result<()> {
-    let output = Command::new("zfs")
-        .args(["set", &format!("userquota@{}=none", user), dataset])
-        .output()
-        .await?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!(
-            "Failed to remove quota: {}",
-            stderr
-        )));
-    }
+    set_zfs_quota(
+        dataset,
+        QuotaKind::Userquota {
+            user: account(user)?,
+        },
+        ZfsLimit::None,
+    )
+    .await?;
 
     Ok(())
 }
@@ -573,19 +509,14 @@ impl QuotaManager {
     pub async fn remove_group_quota(&self, path: &str, group: &str) -> Result<()> {
         #[cfg(feature = "nas-zfs")]
         if self.use_zfs {
-            let output = Command::new("zfs")
-                .args(["set", &format!("groupquota@{}=none", group), path])
-                .output()
-                .await?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!(
-                    "Failed to remove quota: {}",
-                    stderr
-                )));
-            }
-            return Ok(());
+            return set_zfs_quota(
+                path,
+                QuotaKind::Groupquota {
+                    group: account(group)?,
+                },
+                ZfsLimit::None,
+            )
+            .await;
         }
 
         set_linux_group_quota(path, group, None, 0).await
@@ -664,16 +595,16 @@ impl QuotaManager {
     pub async fn list_group_quotas(&self, path: &str) -> Result<Vec<QuotaUsage>> {
         #[cfg(feature = "nas-zfs")]
         if self.use_zfs {
-            let output = Command::new("zfs")
-                .args(["groupspace", "-H", "-o", "name,used,quota", path])
-                .output()
-                .await?;
-
-            if !output.status.success() {
+            let Some(stdout) = hx::text(Op::ZfsNasRead {
+                read: NasZfsRead::Space {
+                    dataset: zname(path)?,
+                    by: SpaceBy::Group,
+                },
+            })
+            .await
+            else {
                 return Ok(Vec::new());
-            }
-
-            let stdout = String::from_utf8_lossy(&output.stdout);
+            };
             let mut quotas = Vec::new();
 
             for line in stdout.lines() {

@@ -239,6 +239,10 @@ pub struct PolicyFile {
     /// Devices (globs, as `devices`) a shared VG may be created on. Empty = none.
     #[serde(default)]
     pub san_devices: Vec<String>,
+    /// Whole disks a NAS pool may be created on (`zpool_create`) and a helper-made signature wiped from (`disk_wipe`): globs as
+    /// `devices`, matched against the path given and the path it resolves to. Empty = none. Every use passes `own::disk_guard`.
+    #[serde(default)]
+    pub pool_devices: Vec<String>,
     /// Directories the DHCP/DNS servers of Horcrux networks keep their configuration, pid and lease files in (root-owned, closed to
     /// the API). The helper renders the configuration itself and starts `dnsmasq` only from here.
     #[serde(default = "d_dhcp_roots")]
@@ -466,6 +470,7 @@ pub struct Policy {
     pub san_multipath: bool,
     pub san_vgs: Vec<String>,
     pub san_devices: Vec<String>,
+    pub pool_devices: Vec<String>,
     pub ovs_bridges: Vec<String>,
     pub vxlan_devices: Vec<String>,
     pub sdn_bridges: Vec<String>,
@@ -649,6 +654,7 @@ impl Policy {
             san_multipath: f.san_multipath,
             san_vgs: f.san_vgs,
             san_devices: f.san_devices,
+            pool_devices: f.pool_devices,
             scan_roots: f.scan_roots,
             interface_addresses: f.interface_addresses,
             services: f.services,

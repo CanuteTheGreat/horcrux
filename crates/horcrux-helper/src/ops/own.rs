@@ -636,3 +636,9 @@ pub fn forget_all_of(ctx: &Ctx, vm: &str) {
 pub fn vm_is_running(vm: &str) -> bool {
     horcrux_isolate::ledger(vm).is_some()
 }
+
+/// Why a whole disk must not be written, or the disk's real path. The guard of every operation that writes a whole disk
+/// (`zpool_create`, `disk_wipe`): see [`super::diskguard`].
+pub fn disk_guard(ctx: &Ctx, dev: &crate::proto::AbsPath) -> Result<PathBuf, OpError> {
+    super::diskguard::guard(ctx, dev)
+}

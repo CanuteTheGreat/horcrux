@@ -1108,8 +1108,8 @@ impl NasScheduler {
                 Error::Validation("Custom job requires 'script' parameter".to_string())
             })?;
 
-        let output = Command::new("sh")
-            .args(["-c", script])
+        let script = crate::nas::sysutil::script_path(script).map_err(Error::Validation)?;
+        let output = Command::new(&script)
             .env("HORCRUX_JOB_ID", &job.id)
             .env("HORCRUX_JOB_NAME", &job.name)
             .env("HORCRUX_JOB_TARGET", &job.target)

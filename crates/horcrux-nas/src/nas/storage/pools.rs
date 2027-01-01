@@ -3,15 +3,17 @@
 //! Handles creation, destruction, and management of storage pools
 //! (ZFS pools, Btrfs volumes, mdraid arrays).
 
+#[cfg(feature = "nas-zfs")]
+use crate::nas::hx;
 use crate::nas::storage::{command_exists, PoolHealth, StorageType};
 #[cfg(feature = "nas-zfs")]
 use crate::nas::storage::{NasPool, RaidLevel};
 #[cfg(feature = "nas-zfs")]
 use horcrux_common::{Error, Result};
 #[cfg(feature = "nas-zfs")]
-use std::collections::HashMap;
+use horcrux_helper::proto::{AbsPath, NasZfsRead, Op, PoolName, ZfsQuery, ZpoolLayout};
 #[cfg(feature = "nas-zfs")]
-use tokio::process::Command;
+use std::collections::HashMap;
 
 /// Detect which storage backends this host can actually use, in the
 /// order this codebase favors them: ZFS first (checksummed, self-healing,
@@ -37,20 +39,21 @@ pub async fn detect_preferred_storage_type() -> StorageType {
     StorageType::Directory
 }
 
+#[cfg(feature = "nas-zfs")]
+fn pool_name(s: &str) -> Result<PoolName> {
+    PoolName::new(s).map_err(hx::bad)
+}
+
 /// List all ZFS pools
 #[cfg(feature = "nas-zfs")]
 pub async fn list_zfs_pools() -> Result<Vec<NasPool>> {
-    let output = Command::new("zpool")
-        .args(["list", "-H", "-o", "name,size,alloc,free,health,altroot"])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zpool list failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsQuery {
+        query: ZfsQuery::Pools {},
+    })
+    .await
+    else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut pools = Vec::new();
 
     for line in stdout.lines() {
@@ -106,16 +109,15 @@ fn parse_zpool_health(health: &str) -> PoolHealth {
 /// Get ZFS pool vdevs and determine RAID level
 #[cfg(feature = "nas-zfs")]
 async fn get_zpool_vdevs(pool: &str) -> Result<(Vec<String>, RaidLevel)> {
-    let output = Command::new("zpool")
-        .args(["status", "-P", pool])
-        .output()
-        .await?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::PoolPaths {
+            pool: pool_name(pool)?,
+        },
+    })
+    .await
+    else {
         return Ok((Vec::new(), RaidLevel::Single));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut devices = Vec::new();
     let mut raid_level = RaidLevel::Single;
     let mut in_config = false;
@@ -158,15 +160,15 @@ async fn get_zpool_vdevs(pool: &str) -> Result<(Vec<String>, RaidLevel)> {
 /// Get ZFS pool properties
 #[cfg(feature = "nas-zfs")]
 async fn get_zpool_properties(pool: &str) -> Result<HashMap<String, String>> {
-    let output = Command::new("zpool")
-        .args(["get", "all", "-H", "-o", "property,value", pool])
-        .output()
-        .await?;
-
     let mut properties = HashMap::new();
 
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
+    if let Some(stdout) = hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::PoolProps {
+            pool: pool_name(pool)?,
+        },
+    })
+    .await
+    {
         for line in stdout.lines() {
             let parts: Vec<&str> = line.split('\t').collect();
             if parts.len() >= 2 {
@@ -195,63 +197,30 @@ pub async fn create_zfs_pool(
         ));
     }
 
-    // Build zpool create command
-    let mut args = vec!["create".to_string()];
-
-    // Add mount options
-    args.push("-o".to_string());
-    args.push("ashift=12".to_string()); // Optimal for modern drives
-
-    // Add default dataset properties
-    args.push("-O".to_string());
-    args.push("compression=lz4".to_string());
-    args.push("-O".to_string());
-    args.push("atime=off".to_string());
-    args.push("-O".to_string());
-    args.push("xattr=sa".to_string());
-
-    args.push(name.to_string());
-
-    // Add vdev type based on RAID level
-    match raid_level {
-        RaidLevel::RaidZ => {
-            args.push("raidz".to_string());
-        }
-        RaidLevel::RaidZ2 => {
-            args.push("raidz2".to_string());
-        }
-        RaidLevel::RaidZ3 => {
-            args.push("raidz3".to_string());
-        }
-        RaidLevel::Mirror => {
-            args.push("mirror".to_string());
-        }
-        RaidLevel::Single | RaidLevel::Raid0 => {
-            // No prefix for stripe/single
-        }
+    // The layout is a word; the helper builds the command line (ashift=12, lz4, atime=off, xattr=sa) and guards every disk.
+    let layout = match raid_level {
+        RaidLevel::RaidZ => ZpoolLayout::Raidz,
+        RaidLevel::RaidZ2 => ZpoolLayout::Raidz2,
+        RaidLevel::RaidZ3 => ZpoolLayout::Raidz3,
+        RaidLevel::Mirror => ZpoolLayout::Mirror,
+        RaidLevel::Single | RaidLevel::Raid0 => ZpoolLayout::Stripe,
         _ => {
             return Err(Error::Validation(format!(
                 "RAID level {:?} not supported for ZFS",
                 raid_level
             )));
         }
-    }
-
-    // Add devices
-    for device in devices {
-        args.push(device.clone());
-    }
-
-    let output = Command::new("zpool")
-        .args(&args)
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zpool create failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zpool create failed: {}", stderr)));
-    }
+    };
+    let devices = devices
+        .iter()
+        .map(|d| AbsPath::new(d).map_err(hx::bad))
+        .collect::<Result<Vec<_>>>()?;
+    hx::call(Op::ZpoolCreate {
+        pool: pool_name(name)?,
+        layout,
+        devices,
+    })
+    .await?;
 
     // Return the created pool
     let pools = list_zfs_pools().await?;
@@ -264,16 +233,10 @@ pub async fn create_zfs_pool(
 /// Destroy a ZFS pool
 #[cfg(feature = "nas-zfs")]
 pub async fn destroy_zfs_pool(name: &str) -> Result<()> {
-    let output = Command::new("zpool")
-        .args(["destroy", "-f", name])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zpool destroy failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zpool destroy failed: {}", stderr)));
-    }
+    hx::call(Op::ZpoolDestroy {
+        pool: pool_name(name)?,
+    })
+    .await?;
 
     Ok(())
 }
@@ -281,16 +244,11 @@ pub async fn destroy_zfs_pool(name: &str) -> Result<()> {
 /// Start a ZFS pool scrub
 #[cfg(feature = "nas-zfs")]
 pub async fn scrub_zfs_pool(name: &str) -> Result<()> {
-    let output = Command::new("zpool")
-        .args(["scrub", name])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zpool scrub failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zpool scrub failed: {}", stderr)));
-    }
+    hx::call(Op::ZpoolScrub {
+        pool: pool_name(name)?,
+        stop: false,
+    })
+    .await?;
 
     Ok(())
 }
@@ -298,19 +256,11 @@ pub async fn scrub_zfs_pool(name: &str) -> Result<()> {
 /// Cancel a ZFS pool scrub
 #[cfg(feature = "nas-zfs")]
 pub async fn cancel_scrub(name: &str) -> Result<()> {
-    let output = Command::new("zpool")
-        .args(["scrub", "-s", name])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zpool scrub cancel failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!(
-            "zpool scrub cancel failed: {}",
-            stderr
-        )));
-    }
+    hx::call(Op::ZpoolScrub {
+        pool: pool_name(name)?,
+        stop: true,
+    })
+    .await?;
 
     Ok(())
 }
@@ -318,16 +268,15 @@ pub async fn cancel_scrub(name: &str) -> Result<()> {
 /// Get ZFS pool scrub status
 #[cfg(feature = "nas-zfs")]
 pub async fn get_scrub_status(name: &str) -> Result<Option<ScrubStatus>> {
-    let output = Command::new("zpool")
-        .args(["status", name])
-        .output()
-        .await?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsQuery {
+        query: ZfsQuery::PoolStatus {
+            pool: pool_name(name)?,
+        },
+    })
+    .await
+    else {
         return Ok(None);
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
 
     // Parse scrub status from zpool status output
     for line in stdout.lines() {

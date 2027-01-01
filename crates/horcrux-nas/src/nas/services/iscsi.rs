@@ -517,24 +517,14 @@ impl IscsiTargetManager {
     /// Detect available backend
     pub async fn detect_backend() -> IscsiBackend {
         // Check for LIO (targetcli)
-        let lio = Command::new("which")
-            .arg("targetcli")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let lio = crate::nas::sysutil::command_exists_sync("targetcli");
 
         if lio {
             return IscsiBackend::Lio;
         }
 
         // Check for tgtd
-        let tgtd = Command::new("which")
-            .arg("tgtadm")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
+        let tgtd = crate::nas::sysutil::command_exists_sync("tgtadm");
 
         if tgtd {
             return IscsiBackend::Tgtd;

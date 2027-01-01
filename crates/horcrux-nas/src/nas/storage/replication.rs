@@ -2028,8 +2028,8 @@ fn parse_rsync_output(line: &str) -> Option<(u64, u64, u64)> {
 /// Run a pre/post script
 async fn run_script(script: &str, task: &ReplicationTask) -> Result<()> {
     // Set environment variables for script
-    let output = Command::new("sh")
-        .args(["-c", script])
+    let script = crate::nas::sysutil::script_path(script).map_err(Error::Validation)?;
+    let output = Command::new(&script)
         .env("HORCRUX_TASK_ID", &task.id)
         .env("HORCRUX_TASK_NAME", &task.name)
         .env("HORCRUX_SOURCE_DATASET", &task.source_dataset)

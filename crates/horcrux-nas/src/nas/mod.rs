@@ -26,12 +26,14 @@
 
 pub mod auth;
 pub mod auto;
+pub mod hx;
 pub mod monitoring;
 pub mod privops;
 pub mod scheduler;
 pub mod services;
 pub mod shares;
 pub mod storage;
+pub mod sysutil;
 
 use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};

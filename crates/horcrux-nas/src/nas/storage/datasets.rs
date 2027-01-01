@@ -3,13 +3,22 @@
 //! Handles ZFS datasets, Btrfs subvolumes, and LVM volumes.
 
 #[cfg(feature = "nas-zfs")]
+use crate::nas::hx;
+#[cfg(feature = "nas-zfs")]
 use crate::nas::storage::DatasetType;
 use crate::nas::storage::NasDataset;
 use horcrux_common::{Error, Result};
 #[cfg(feature = "nas-zfs")]
-use std::collections::HashMap;
+use horcrux_helper::proto::{
+    NasZfsRead, Op, QuotaKind, QuotaLimit, ZfsName, ZfsProp, ZfsPropValue,
+};
 #[cfg(feature = "nas-zfs")]
-use tokio::process::Command;
+use std::collections::HashMap;
+
+#[cfg(feature = "nas-zfs")]
+fn zname(s: &str) -> Result<ZfsName> {
+    ZfsName::new(s).map_err(hx::bad)
+}
 
 /// List datasets in a pool
 pub async fn list_datasets(pool: &str) -> Result<Vec<NasDataset>> {
@@ -28,26 +37,15 @@ pub async fn list_datasets(pool: &str) -> Result<Vec<NasDataset>> {
 /// List ZFS datasets
 #[cfg(feature = "nas-zfs")]
 async fn list_zfs_datasets(pool: &str) -> Result<Vec<NasDataset>> {
-    let output = Command::new("zfs")
-        .args([
-            "list",
-            "-H",
-            "-r",
-            "-t",
-            "filesystem,volume",
-            "-o",
-            "name,used,refer,avail,quota,refquota,compression,recordsize,atime,sync,mountpoint",
-            pool,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs list failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::Table {
+            dataset: zname(pool)?,
+        },
+    })
+    .await
+    else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut datasets = Vec::new();
 
     for line in stdout.lines() {
@@ -131,16 +129,10 @@ pub async fn create_dataset(pool: &str, name: &str) -> Result<NasDataset> {
 async fn create_zfs_dataset(pool: &str, name: &str) -> Result<NasDataset> {
     let full_name = format!("{}/{}", pool, name);
 
-    let output = Command::new("zfs")
-        .args(["create", &full_name])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs create failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zfs create failed: {}", stderr)));
-    }
+    hx::call(Op::ZfsFsCreate {
+        dataset: zname(&full_name)?,
+    })
+    .await?;
 
     // Get the created dataset
     let datasets = list_zfs_datasets(pool).await?;
@@ -154,16 +146,11 @@ async fn create_zfs_dataset(pool: &str, name: &str) -> Result<NasDataset> {
 pub async fn destroy_dataset(dataset: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["destroy", "-r", dataset])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs destroy failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs destroy failed: {}", stderr)));
-        }
+        hx::call(Op::ZfsDestroy {
+            dataset: zname(dataset)?,
+            recursive: true,
+        })
+        .await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -178,15 +165,39 @@ pub async fn destroy_dataset(dataset: &str) -> Result<()> {
 pub async fn set_property(dataset: &str, property: &str, value: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["set", &format!("{}={}", property, value), dataset])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs set failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs set failed: {}", stderr)));
+        let dataset = zname(dataset)?;
+        // quotas are numbers of bytes; every other property is one of a fixed list with a value checked against it
+        if property == "quota" || property == "refquota" {
+            let limit = if value == "none" {
+                QuotaLimit::None
+            } else {
+                QuotaLimit::Bytes(
+                    super::parse_size(value)
+                        .ok_or_else(|| Error::Validation(format!("'{value}' is not a size")))?,
+                )
+            };
+            let kind = if property == "quota" {
+                QuotaKind::Quota {}
+            } else {
+                QuotaKind::Refquota {}
+            };
+            hx::call(Op::ZfsSetQuota {
+                dataset,
+                kind,
+                limit,
+            })
+            .await?;
+        } else {
+            let prop: ZfsProp =
+                serde_json::from_value(serde_json::json!(property)).map_err(|_| {
+                    Error::Validation(format!("property '{property}' cannot be changed here"))
+                })?;
+            hx::call(Op::ZfsSetProp {
+                dataset,
+                prop,
+                value: ZfsPropValue::new(value).map_err(hx::bad)?,
+            })
+            .await?;
         }
     }
 

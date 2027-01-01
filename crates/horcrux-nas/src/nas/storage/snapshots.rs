@@ -3,14 +3,32 @@
 //! Handles ZFS snapshots, Btrfs snapshots, and LVM snapshots with
 //! automatic scheduling, retention policies, and lifecycle management.
 
+#[cfg(feature = "nas-zfs")]
+use crate::nas::hx;
 use crate::nas::storage::NasSnapshot;
 use chrono::Datelike;
 use horcrux_common::{Error, Result};
+#[cfg(feature = "nas-zfs")]
+use horcrux_helper::proto::{AbsPath, HoldTag, NasZfsRead, Op, SnapLabel, ZfsName, ZfsQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(any(feature = "nas-btrfs", feature = "nas-lvm"))]
 use std::path::Path;
 use tokio::process::Command;
+
+#[cfg(feature = "nas-zfs")]
+fn zname(s: &str) -> Result<ZfsName> {
+    ZfsName::new(s).map_err(hx::bad)
+}
+
+/// `pool/ds@snap` (or `@snap` with a dataset at hand) into the two typed names.
+#[cfg(feature = "nas-zfs")]
+fn split_snap(full: &str) -> Result<(ZfsName, SnapLabel)> {
+    let (d, s) = full
+        .split_once('@')
+        .ok_or_else(|| Error::Validation(format!("'{full}' is not a snapshot name")))?;
+    Ok((zname(d)?, SnapLabel::new(s).map_err(hx::bad)?))
+}
 
 /// Snapshot type based on backend
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -141,35 +159,17 @@ impl SnapshotManager {
         let mut caps = Vec::new();
 
         // Check ZFS
-        if Command::new("which")
-            .arg("zfs")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
+        if crate::nas::sysutil::command_exists_sync("zfs") {
             caps.push(SnapshotType::Zfs);
         }
 
         // Check Btrfs
-        if Command::new("which")
-            .arg("btrfs")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
+        if crate::nas::sysutil::command_exists_sync("btrfs") {
             caps.push(SnapshotType::Btrfs);
         }
 
         // Check LVM
-        if Command::new("which")
-            .arg("lvcreate")
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false)
-        {
+        if crate::nas::sysutil::command_exists_sync("lvcreate") {
             caps.push(SnapshotType::Lvm);
         }
 
@@ -180,12 +180,19 @@ impl SnapshotManager {
     /// Detect snapshot type for a given path/dataset
     pub async fn detect_type(&self, target: &str) -> Result<SnapshotType> {
         // Check if it's a ZFS dataset
-        let zfs_check = Command::new("zfs")
-            .args(["list", "-H", target])
-            .output()
-            .await;
+        #[cfg(feature = "nas-zfs")]
+        let zfs_exists = match ZfsName::new(target) {
+            Ok(d) => hx::text(Op::ZfsQuery {
+                query: ZfsQuery::Exists { dataset: d },
+            })
+            .await
+            .is_some(),
+            Err(_) => false,
+        };
+        #[cfg(not(feature = "nas-zfs"))]
+        let zfs_exists = false;
 
-        if zfs_check.map(|o| o.status.success()).unwrap_or(false) {
+        if zfs_exists {
             return Ok(SnapshotType::Zfs);
         }
 
@@ -270,29 +277,29 @@ pub async fn list_all_snapshots() -> Result<Vec<NasSnapshot>> {
 
     #[cfg(feature = "nas-zfs")]
     {
-        // List all ZFS snapshots
-        let output = Command::new("zfs")
-            .args([
-                "list",
-                "-H",
-                "-t",
-                "snapshot",
-                "-o",
-                "name,used,refer,creation",
-                "-s",
-                "creation",
-            ])
-            .output()
-            .await;
-
-        if let Ok(output) = output {
-            if output.status.success() {
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                for snapshot in parse_zfs_snapshot_list(&stdout) {
+        // Every file system the policy names, with the snapshots below it (each snapshot once)
+        let fs = hx::text(Op::ZfsQuery {
+            query: ZfsQuery::Filesystems {},
+        })
+        .await
+        .unwrap_or_default();
+        let mut seen = std::collections::HashSet::new();
+        for name in fs.lines().filter_map(|l| l.split('\t').next()) {
+            let Ok(dataset) = zname(name) else { continue };
+            let Some(stdout) = hx::text(Op::ZfsQuery {
+                query: ZfsQuery::Snapshots { dataset },
+            })
+            .await
+            else {
+                continue;
+            };
+            for snapshot in parse_zfs_snapshot_list(&stdout) {
+                if seen.insert(snapshot.full_name.clone()) {
                     all_snapshots.push(snapshot);
                 }
             }
         }
+        all_snapshots.sort_by_key(|s| s.created_at);
     }
 
     Ok(all_snapshots)
@@ -301,28 +308,15 @@ pub async fn list_all_snapshots() -> Result<Vec<NasSnapshot>> {
 /// List ZFS snapshots
 #[cfg(feature = "nas-zfs")]
 async fn list_zfs_snapshots(dataset: &str) -> Result<Vec<NasSnapshot>> {
-    let output = Command::new("zfs")
-        .args([
-            "list",
-            "-H",
-            "-t",
-            "snapshot",
-            "-r",
-            "-o",
-            "name,used,refer,creation",
-            "-s",
-            "creation",
-            dataset,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs list failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsQuery {
+        query: ZfsQuery::Snapshots {
+            dataset: zname(dataset)?,
+        },
+    })
+    .await
+    else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut snapshots = Vec::new();
 
     for line in stdout.lines() {
@@ -362,6 +356,7 @@ async fn list_zfs_snapshots(dataset: &str) -> Result<Vec<NasSnapshot>> {
         }
     }
 
+    snapshots.sort_by_key(|s| s.created_at);
     Ok(snapshots)
 }
 
@@ -382,17 +377,12 @@ fn parse_zfs_timestamp(ts: &str) -> Option<i64> {
 /// Check if a snapshot has a hold
 #[cfg(feature = "nas-zfs")]
 async fn check_snapshot_hold(snapshot: &str) -> Result<bool> {
-    let output = Command::new("zfs")
-        .args(["holds", "-H", snapshot])
-        .output()
-        .await?;
-
-    if output.status.success() {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(!stdout.trim().is_empty())
-    } else {
-        Ok(false)
-    }
+    let (dataset, snap) = split_snap(snapshot)?;
+    Ok(hx::text(Op::ZfsNasRead {
+        read: NasZfsRead::Holds { dataset, snap },
+    })
+    .await
+    .is_some_and(|t| !t.trim().is_empty()))
 }
 
 /// Create a snapshot
@@ -414,16 +404,11 @@ pub async fn create_snapshot(dataset: &str, name: &str) -> Result<NasSnapshot> {
 async fn create_zfs_snapshot(dataset: &str, name: &str) -> Result<NasSnapshot> {
     let full_name = format!("{}@{}", dataset, name);
 
-    let output = Command::new("zfs")
-        .args(["snapshot", &full_name])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs snapshot failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zfs snapshot failed: {}", stderr)));
-    }
+    hx::call(Op::ZfsSnapshot {
+        dataset: zname(dataset)?,
+        snap: SnapLabel::new(name).map_err(hx::bad)?,
+    })
+    .await?;
 
     // Get the created snapshot
     let snapshots = list_zfs_snapshots(dataset).await?;
@@ -437,16 +422,8 @@ async fn create_zfs_snapshot(dataset: &str, name: &str) -> Result<NasSnapshot> {
 pub async fn delete_snapshot(snapshot: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["destroy", snapshot])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs destroy failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs destroy failed: {}", stderr)));
-        }
+        let (dataset, snap) = split_snap(snapshot)?;
+        hx::call(Op::ZfsSnapshotDestroy { dataset, snap }).await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -461,16 +438,13 @@ pub async fn delete_snapshot(snapshot: &str) -> Result<()> {
 pub async fn rollback_snapshot(snapshot: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["rollback", "-r", snapshot])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs rollback failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs rollback failed: {}", stderr)));
-        }
+        let (dataset, snap) = split_snap(snapshot)?;
+        hx::call(Op::ZfsRollback {
+            dataset,
+            snap,
+            destroy_newer: true,
+        })
+        .await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -485,16 +459,13 @@ pub async fn rollback_snapshot(snapshot: &str) -> Result<()> {
 pub async fn clone_snapshot(snapshot: &str, target: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["clone", snapshot, target])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs clone failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs clone failed: {}", stderr)));
-        }
+        let (dataset, snap) = split_snap(snapshot)?;
+        hx::call(Op::ZfsClone {
+            dataset,
+            snap,
+            target: zname(target)?,
+        })
+        .await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -509,16 +480,14 @@ pub async fn clone_snapshot(snapshot: &str, target: &str) -> Result<()> {
 pub async fn hold_snapshot(snapshot: &str, tag: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["hold", tag, snapshot])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs hold failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs hold failed: {}", stderr)));
-        }
+        let (dataset, snap) = split_snap(snapshot)?;
+        hx::call(Op::ZfsHold {
+            dataset,
+            snap,
+            tag: HoldTag::new(tag).map_err(hx::bad)?,
+            release: false,
+        })
+        .await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -533,16 +502,14 @@ pub async fn hold_snapshot(snapshot: &str, tag: &str) -> Result<()> {
 pub async fn release_hold(snapshot: &str, tag: &str) -> Result<()> {
     #[cfg(feature = "nas-zfs")]
     {
-        let output = Command::new("zfs")
-            .args(["release", tag, snapshot])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs release failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("zfs release failed: {}", stderr)));
-        }
+        let (dataset, snap) = split_snap(snapshot)?;
+        hx::call(Op::ZfsHold {
+            dataset,
+            snap,
+            tag: HoldTag::new(tag).map_err(hx::bad)?,
+            release: true,
+        })
+        .await?;
     }
 
     #[cfg(not(feature = "nas-zfs"))]
@@ -1089,18 +1056,18 @@ pub async fn execute_schedule(schedule: &SnapshotSchedule) -> Result<SnapshotOpe
 }
 
 /// Get child datasets for recursive operations
+#[cfg(feature = "nas-zfs")]
 async fn get_child_datasets(parent: &str) -> Result<Vec<String>> {
-    let output = Command::new("zfs")
-        .args(["list", "-H", "-r", "-o", "name", parent])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs list failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = hx::text(Op::ZfsQuery {
+        query: ZfsQuery::DatasetNames {
+            dataset: zname(parent)?,
+        },
+    })
+    .await
+    else {
         return Ok(vec![parent.to_string()]);
-    }
+    };
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let datasets: Vec<String> = stdout
         .lines()
         .map(|s| s.trim().to_string())
@@ -1114,20 +1081,14 @@ async fn get_child_datasets(parent: &str) -> Result<Vec<String>> {
 pub async fn create_recursive_snapshot(dataset: &str, name: &str) -> Result<Vec<NasSnapshot>> {
     #[cfg(feature = "nas-zfs")]
     {
-        let full_name = format!("{}@{}", dataset, name);
-
-        let output = Command::new("zfs")
-            .args(["snapshot", "-r", &full_name])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs snapshot -r failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "zfs snapshot -r failed: {}",
-                stderr
-            )));
+        // one typed snapshot per file system below (the helper takes a snapshot of a dataset it marked; no `-r`)
+        let snap = SnapLabel::new(name).map_err(hx::bad)?;
+        for ds in get_child_datasets(dataset).await? {
+            hx::call(Op::ZfsSnapshot {
+                dataset: zname(&ds)?,
+                snap: snap.clone(),
+            })
+            .await?;
         }
 
         // Get all created snapshots
@@ -1204,18 +1165,20 @@ pub struct SnapshotUsageSummary {
 /// Compare two snapshots (diff)
 #[cfg(feature = "nas-zfs")]
 pub async fn diff_snapshots(snapshot1: &str, snapshot2: &str) -> Result<Vec<SnapshotDiff>> {
-    let output = Command::new("zfs")
-        .args(["diff", "-H", snapshot1, snapshot2])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs diff failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zfs diff failed: {}", stderr)));
+    let (dataset, from) = split_snap(snapshot1)?;
+    let (dataset2, to) = split_snap(snapshot2)?;
+    if dataset != dataset2 {
+        return Err(Error::Validation(
+            "both snapshots must be of the same dataset".to_string(),
+        ));
     }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = hx::call(Op::ZfsNasRead {
+        read: NasZfsRead::Diff { dataset, from, to },
+    })
+    .await?["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
     let mut diffs = Vec::new();
 
     for line in stdout.lines() {
@@ -1268,35 +1231,21 @@ pub async fn send_snapshot_to_file(
     compressed: bool,
     incremental_base: Option<&str>,
 ) -> Result<u64> {
-    let mut args = vec!["send"];
-
-    if compressed {
-        args.push("-c");
-    }
-
-    if let Some(base) = incremental_base {
-        args.push("-i");
-        args.push(base);
-    }
-
-    args.push(snapshot);
-
-    let command = if compressed {
-        format!("zfs {} | gzip > {}", args.join(" "), output_path)
-    } else {
-        format!("zfs {} > {}", args.join(" "), output_path)
+    // The stream goes to a new file the helper creates below its write roots. The helper writes the plain stream: a gzip layer
+    // (`compressed`) is no longer added, and no shell is involved.
+    let _ = compressed;
+    let (dataset, snap) = split_snap(snapshot)?;
+    let from = match incremental_base {
+        Some(b) => Some(SnapLabel::new(b.rsplit('@').next().unwrap_or(b)).map_err(hx::bad)?),
+        None => None,
     };
-
-    let output = Command::new("sh")
-        .args(["-c", &command])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs send failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zfs send failed: {}", stderr)));
-    }
+    hx::call(Op::ZfsSendToFile {
+        dataset,
+        snap,
+        from_snap: from,
+        path: AbsPath::new(output_path).map_err(hx::bad)?,
+    })
+    .await?;
 
     // Get file size
     let metadata = tokio::fs::metadata(output_path)
@@ -1313,30 +1262,19 @@ pub async fn receive_snapshot_from_file(
     target_dataset: &str,
     force: bool,
 ) -> Result<()> {
-    let mut args = vec!["receive"];
-
-    if force {
-        args.push("-F");
+    // `force` is decided by the helper (an existing target is rolled back only when it is Horcrux's own and idle); gzip input is
+    // not read any more (no `gunzip | zfs` shell line)
+    let _ = force;
+    if input_path.ends_with(".gz") {
+        return Err(Error::Validation(
+            "a gzip stream cannot be received here: decompress it first".to_string(),
+        ));
     }
-
-    args.push(target_dataset);
-
-    let command = if input_path.ends_with(".gz") {
-        format!("gunzip -c {} | zfs {}", input_path, args.join(" "))
-    } else {
-        format!("zfs {} < {}", args.join(" "), input_path)
-    };
-
-    let output = Command::new("sh")
-        .args(["-c", &command])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("zfs receive failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("zfs receive failed: {}", stderr)));
-    }
+    hx::call(Op::ZfsReceiveFromFile {
+        path: AbsPath::new(input_path).map_err(hx::bad)?,
+        target: zname(target_dataset)?,
+    })
+    .await?;
 
     Ok(())
 }

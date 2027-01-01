@@ -7,6 +7,7 @@ pub mod ceph;
 pub mod cephadm;
 pub mod crypt;
 pub mod directory;
+pub mod diskguard;
 pub mod dnsmasq;
 pub mod engine;
 pub mod falco;
@@ -21,6 +22,7 @@ pub mod mgmt;
 pub mod mounts;
 pub mod nas;
 pub mod nas_config;
+pub mod naszfs;
 pub mod net;
 pub mod ovs;
 pub mod own;
@@ -423,6 +425,31 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         Op::ZfsReceiveFromFile { path, target } => zfs::receive_from_file(ctx, path, target),
         Op::ZpoolScrub { pool, stop } => zfs::scrub(ctx, pool, *stop),
         Op::ZfsQuery { query } => zfs::query(ctx, query),
+        Op::ZpoolCreate {
+            pool,
+            layout,
+            devices,
+        } => diskguard::zpool_create(ctx, pool, *layout, devices),
+        Op::DiskWipe { device } => diskguard::disk_wipe(ctx, device),
+        Op::ZfsFsCreate { dataset } => naszfs::fs_create(ctx, dataset),
+        Op::ZpoolDestroy { pool } => naszfs::pool_destroy(ctx, pool),
+        Op::ZfsSetProp {
+            dataset,
+            prop,
+            value,
+        } => naszfs::set_prop(ctx, dataset, *prop, value),
+        Op::ZfsSetQuota {
+            dataset,
+            kind,
+            limit,
+        } => naszfs::set_quota(ctx, dataset, kind, *limit),
+        Op::ZfsHold {
+            dataset,
+            snap,
+            tag,
+            release,
+        } => naszfs::hold(ctx, dataset, snap, tag, *release),
+        Op::ZfsNasRead { read } => naszfs::read(ctx, read),
         Op::ZfsAdopt { step } => zfs::adopt_step(ctx, step),
         Op::Mount { spec, target } => mounts::mount(ctx, spec, target),
         Op::Umount { target } => mounts::umount(ctx, target),
