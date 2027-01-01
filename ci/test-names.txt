@@ -2520,10 +2520,6 @@ unit api::guest_state::hibernate::tests::not_ready_carries_the_guests_reason
 unit api::guest_state::hibernate::tests::not_ready_carries_the_guests_reason
 unit api::guest_state::hibernate::tests::request_answers_are_judged_by_exit_code_and_ok
 unit api::guest_state::hibernate::tests::request_answers_are_judged_by_exit_code_and_ok
-unit api::guest_state::location::tests::key_file_is_created_once_and_private
-unit api::guest_state::location::tests::key_file_is_created_once_and_private
-unit api::guest_state::location::tests::luks_is_luks2_aes_xts_with_a_key_file
-unit api::guest_state::location::tests::luks_is_luks2_aes_xts_with_a_key_file
 unit api::guest_state::location::tests::plan_text_names_the_target_and_the_unlock
 unit api::guest_state::location::tests::plan_text_names_the_target_and_the_unlock
 unit api::guest_state::location::tests::pool_and_dataset_names
@@ -2532,8 +2528,8 @@ unit api::guest_state::location::tests::record_round_trips
 unit api::guest_state::location::tests::record_round_trips
 unit api::guest_state::location::tests::size_is_twice_the_guest_memory_within_limits
 unit api::guest_state::location::tests::size_is_twice_the_guest_memory_within_limits
-unit api::guest_state::location::tests::zfs_dataset_is_natively_encrypted_with_the_key_file
-unit api::guest_state::location::tests::zfs_dataset_is_natively_encrypted_with_the_key_file
+unit api::guest_state::location::tests::the_mount_of_a_path_is_the_deepest_and_latest
+unit api::guest_state::location::tests::the_mount_of_a_path_is_the_deepest_and_latest
 unit api::guest_state::policy::tests::a_critical_guest_is_shut_down_cleanly_and_started_cold
 unit api::guest_state::policy::tests::a_critical_guest_is_shut_down_cleanly_and_started_cold
 unit api::guest_state::policy::tests::defaults_are_safe
@@ -2668,8 +2664,6 @@ unit api::libvirt_import::tests::libvirt_vhost_is_never_carried_and_is_warned_ab
 unit api::libvirt_import::tests::libvirt_vhost_is_never_carried_and_is_warned_about
 unit api::libvirt_import::tests::memory_units
 unit api::libvirt_import::tests::memory_units
-unit api::libvirt_import::tests::qemu_img_progress_is_parsed
-unit api::libvirt_import::tests::qemu_img_progress_is_parsed
 unit api::libvirt_import::tests::refusals
 unit api::libvirt_import::tests::refusals
 unit api::libvirt_import::tests::tpm_state_dir_is_found_by_uuid

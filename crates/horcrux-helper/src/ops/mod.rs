@@ -5,8 +5,10 @@ pub mod backup;
 pub mod btrfs;
 pub mod ceph;
 pub mod cephadm;
+pub mod crypt;
 pub mod directory;
 pub mod dnsmasq;
+pub mod falco;
 pub mod fence;
 pub mod ifcfg;
 pub mod image;
@@ -24,6 +26,8 @@ pub mod sdn;
 pub mod sec;
 pub mod services;
 pub mod tap;
+pub mod tar;
+pub mod tarwalk;
 pub mod vm;
 pub mod vxlan;
 pub mod zfs;
@@ -133,6 +137,18 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         } => fence::run(ctx, *agent, target, *verb, *dry_run),
         Op::DnsmasqRun { dir, net } => dnsmasq::run(ctx, dir, net),
         Op::DnsmasqStop { dir, id, purge } => dnsmasq::stop(ctx, dir, id, *purge),
+        Op::SensorStart { settings } => falco::start(ctx, settings),
+        Op::SensorStop {} => falco::stop(ctx),
+        Op::SensorStatus {} => falco::status(ctx),
+        Op::CryptVolumeQuery { volume } => crypt::query(ctx, volume),
+        Op::CryptVolumeCreate {
+            volume,
+            mountpoint,
+            size_bytes,
+        } => crypt::create(ctx, volume, mountpoint, *size_bytes),
+        Op::CryptVolumeOpen { volume, mountpoint } => crypt::open(ctx, volume, mountpoint),
+        Op::TarExtract { archive, stage } => tar::extract(ctx, archive, stage),
+        Op::TarCreate { stage, archive } => tar::create(ctx, stage, archive),
         Op::MgmtApply {
             record,
             live,

@@ -4,7 +4,7 @@
 //! source below a read root as well. Whose: a new image is recorded for its VM when the request names one (root-owned owner record);
 //! an image a running VM holds (the ledger) is never resized or deleted. Nothing is taken from the caller but typed values: sizes in
 //! bytes, a format enum, paths that passed the checks. `qemu-img` is started with a fixed argument layout and a cleared environment.
-use super::own::{self, run};
+use super::own::{self, run, run_idle};
 use super::{Ctx, OpError, OpResult};
 use crate::paths::{self, Kind, Want};
 use crate::proto::{
@@ -199,10 +199,13 @@ pub fn convert(
         &from_s,
         &to_s,
     );
-    run(
-        &qemu_img(ctx),
-        &args.iter().map(String::as_str).collect::<Vec<_>>(),
-    )?;
+    let argv = args.iter().map(String::as_str).collect::<Vec<_>>();
+    // a conversion for a VM is the user waiting for it; one without (an import) runs at idle priority
+    if vm.is_some() {
+        run(&qemu_img(ctx), &argv)?;
+    } else {
+        run_idle(&qemu_img(ctx), &argv)?;
+    }
     if let Err(e) = record(ctx, &to, vm) {
         let _ = std::fs::remove_file(&to);
         return Err(e);
@@ -455,7 +458,7 @@ pub fn compare(ctx: &Ctx, src: &AbsPath, dst: &AbsPath, format: SourceFormat) ->
     native_only(ctx, Some(format))?;
     let from = existing(ctx, src, Want::Ro)?;
     let to = existing(ctx, dst, Want::Ro)?;
-    run(
+    run_idle(
         &qemu_img(ctx),
         &[
             "compare",

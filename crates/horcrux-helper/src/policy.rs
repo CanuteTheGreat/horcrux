@@ -176,6 +176,33 @@ pub struct PolicyFile {
     pub mgmt_tool: PathBuf,
     #[serde(default = "d_netguard_tool")]
     pub netguard_tool: PathBuf,
+    /// Programs the runtime sensor may be started from (exact files; each must belong to root, not be writable by others, in a directory closed to the API).
+    #[serde(default = "d_falco_binaries")]
+    pub falco_binaries: Vec<PathBuf>,
+    /// Directories Falco's container plug-in (`libcontainer.so`) may be loaded from (closed to the API).
+    #[serde(default = "d_falco_plugin_dirs")]
+    pub falco_plugin_dirs: Vec<PathBuf>,
+    /// Directories extra Falco rule files may be read from (closed to the API).
+    #[serde(default = "d_falco_rules_dirs")]
+    pub falco_rules_dirs: Vec<PathBuf>,
+    /// The sensor's own directory: rendered configuration, curated rules, pid record and the output file (root-owned, closed to the API; the output file is readable by the API group).
+    #[serde(default = "d_falco_dir")]
+    pub falco_dir: PathBuf,
+    /// Directories container move bundles are staged in (`tar_extract`, `tar_create`; root-owned, closed to the API). The API's tar files live in its scratch directories directly below them.
+    #[serde(default = "d_move_roots")]
+    pub move_roots: Vec<PathBuf>,
+    /// Directories new LUKS volume files are created in (root-owned, closed to the API).
+    #[serde(default = "d_crypt_roots")]
+    pub crypt_roots: Vec<PathBuf>,
+    /// The exact directories an encrypted volume may be mounted at.
+    #[serde(default = "d_crypt_mountpoints")]
+    pub crypt_mountpoints: Vec<PathBuf>,
+    /// Encrypted ZFS datasets the helper may create and unlock (`*` matches within one name component).
+    #[serde(default = "d_crypt_datasets")]
+    pub crypt_datasets: Vec<String>,
+    /// Key files of encrypted volumes. The first existing one is used; a new key is made at the first. Root-owned 0400, made by the helper.
+    #[serde(default = "d_crypt_key_files")]
+    pub crypt_key_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -186,6 +213,39 @@ pub enum DiskOwnerMode {
     Require,
 }
 
+fn d_falco_binaries() -> Vec<PathBuf> {
+    ["/usr/bin/falco", "/usr/local/bin/falco", "/usr/sbin/falco"]
+        .iter()
+        .map(PathBuf::from)
+        .collect()
+}
+fn d_falco_plugin_dirs() -> Vec<PathBuf> {
+    vec!["/usr/share/falco/plugins".into()]
+}
+fn d_falco_rules_dirs() -> Vec<PathBuf> {
+    vec!["/etc/falco".into(), "/etc/horcrux/falco".into()]
+}
+fn d_falco_dir() -> PathBuf {
+    "/var/lib/horcrux/security/falco".into()
+}
+fn d_move_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/lxc/.horcrux-move".into()]
+}
+fn d_crypt_roots() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/saved-state/vault".into()]
+}
+fn d_crypt_mountpoints() -> Vec<PathBuf> {
+    vec!["/var/lib/horcrux/saved-state/data".into()]
+}
+fn d_crypt_datasets() -> Vec<String> {
+    vec!["*/horcrux/saved-state".into()]
+}
+fn d_crypt_key_files() -> Vec<PathBuf> {
+    vec![
+        "/etc/horcrux/helper/saved-state.key".into(),
+        "/etc/horcrux/saved-state.key".into(),
+    ]
+}
 fn d_dhcp_roots() -> Vec<PathBuf> {
     vec!["/var/lib/horcrux/dhcp".into()]
 }
@@ -338,6 +398,15 @@ pub struct Policy {
     pub dhcp_roots: Vec<PathBuf>,
     pub mgmt_tool: PathBuf,
     pub netguard_tool: PathBuf,
+    pub falco_binaries: Vec<PathBuf>,
+    pub falco_plugin_dirs: Vec<PathBuf>,
+    pub falco_rules_dirs: Vec<PathBuf>,
+    pub falco_dir: PathBuf,
+    pub move_roots: Vec<PathBuf>,
+    pub crypt_roots: Vec<PathBuf>,
+    pub crypt_mountpoints: Vec<PathBuf>,
+    pub crypt_datasets: Vec<String>,
+    pub crypt_key_files: Vec<PathBuf>,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -439,6 +508,14 @@ impl Policy {
             .chain(&p.iscsi_target_roots)
             .chain(&p.backup_roots)
             .chain(&p.dhcp_roots)
+            .chain(&p.falco_binaries)
+            .chain(&p.falco_plugin_dirs)
+            .chain(&p.falco_rules_dirs)
+            .chain(&p.move_roots)
+            .chain(&p.crypt_roots)
+            .chain(&p.crypt_mountpoints)
+            .chain(&p.crypt_key_files)
+            .chain(std::iter::once(&p.falco_dir))
             .chain([&p.mgmt_tool, &p.netguard_tool])
             .chain(std::iter::once(&p.integrity_dir))
         {
@@ -509,6 +586,15 @@ impl Policy {
             dhcp_roots: f.dhcp_roots,
             mgmt_tool: f.mgmt_tool,
             netguard_tool: f.netguard_tool,
+            falco_binaries: f.falco_binaries,
+            falco_plugin_dirs: f.falco_plugin_dirs,
+            falco_rules_dirs: f.falco_rules_dirs,
+            falco_dir: f.falco_dir,
+            move_roots: f.move_roots,
+            crypt_roots: f.crypt_roots,
+            crypt_mountpoints: f.crypt_mountpoints,
+            crypt_datasets: f.crypt_datasets,
+            crypt_key_files: f.crypt_key_files,
             callers: vec![0],
             api: None,
             untrusted: vec![],

@@ -42,8 +42,10 @@ const MIN_SIZE: u64 = 8 * GIB;
 /// Marker: this node's save location was already provisioned (or the
 /// administrator removed it on purpose) - the manager never redoes it.
 const AUTO_MARKER: &str = ".save-location-auto";
-const PURPOSE_PROP: &str = "com.horcrux:purpose";
-const LUKS_NAME: &str = "horcrux-saved-state";
+/// Where the helper keeps the LUKS volume file of a node (its policy `crypt_roots`).
+const VAULT_DIR: &str = "/var/lib/horcrux/saved-state/vault";
+/// The longest a volume create or open may take.
+const VOLUME_SECS: u64 = 900;
 
 /// What was created (persisted next to the state, outside the mount).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,56 +113,6 @@ pub fn suggest_size(total_guest_mem_mb: u64, avail_bytes: u64) -> Option<u64> {
     (size >= 2 * GIB).then_some(size)
 }
 
-/// `zfs create` arguments of the encrypted dataset.
-pub fn zfs_create_args(dataset: &str, mountpoint: &str, key_file: &str, quota: u64) -> Vec<String> {
-    let mut a: Vec<String> = [
-        "create",
-        "-o",
-        "encryption=aes-256-gcm",
-        "-o",
-        "keyformat=raw",
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect();
-    for (k, v) in [
-        ("keylocation", format!("file://{key_file}")),
-        ("mountpoint", mountpoint.to_string()),
-        ("atime", "off".to_string()),
-        ("quota", quota.to_string()),
-        (PURPOSE_PROP, "saved-state".to_string()),
-    ] {
-        a.push("-o".into());
-        a.push(format!("{k}={v}"));
-    }
-    a.push(dataset.to_string());
-    a
-}
-
-/// `cryptsetup luksFormat` arguments of the file-backed volume.
-pub fn luks_format_args(image: &str, key_file: &str) -> Vec<String> {
-    [
-        "luksFormat",
-        "--batch-mode",
-        "--type",
-        "luks2",
-        "--cipher",
-        "aes-xts-plain64",
-        "--key-size",
-        "512",
-        "--pbkdf",
-        "pbkdf2",
-        "--pbkdf-force-iterations",
-        "1000",
-        "--key-file",
-        key_file,
-        image,
-    ]
-    .iter()
-    .map(|s| s.to_string())
-    .collect()
-}
-
 /// One sentence describing what create does.
 pub fn describe_plan(method: &str, target: &str, mountpoint: &str, size: u64) -> String {
     let gib = size as f64 / GIB as f64;
@@ -177,12 +129,6 @@ pub fn describe_plan(method: &str, target: &str, mountpoint: &str, size: u64) ->
 }
 
 // ---------------------------------------------------------------- helpers
-
-fn key_file() -> PathBuf {
-    std::env::var_os("HORCRUX_SAVE_KEY_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(KEY_FILE))
-}
 
 fn record_path(state: &AppState) -> PathBuf {
     state
@@ -219,31 +165,84 @@ fn write_record(state: &AppState, r: &Record) -> Result<()> {
     Ok(())
 }
 
-/// Run a host tool, returning stdout, or its stderr as the error.
-async fn tool(bin: &str, args: &[String], secs: u64) -> std::result::Result<String, String> {
-    let fut = tokio::process::Command::new(bin)
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .output();
-    let o = tokio::time::timeout(Duration::from_secs(secs), fut)
-        .await
-        .map_err(|_| format!("{bin} did not finish within {secs} s"))?
-        .map_err(|e| format!("cannot run {bin}: {e}"))?;
-    if o.status.success() {
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-    } else {
-        let e = String::from_utf8_lossy(&o.stderr);
-        Err(format!(
-            "{bin} {}: {}",
-            args.first().map(String::as_str).unwrap_or(""),
-            e.trim()
-        ))
-    }
+/// One typed volume operation of the helper (the tools run there, never here).
+async fn volume(op: horcrux_helper::proto::Op) -> std::result::Result<serde_json::Value, String> {
+    tokio::task::spawn_blocking(move || {
+        horcrux_helper::client::backend().call_within(op, Duration::from_secs(VOLUME_SECS))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.message)
 }
 
-async fn tool_ok(bin: &str, args: &[&str]) -> Option<String> {
-    let a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    tool(bin, &a, 20).await.ok()
+fn zfs_volume(dataset: &str) -> std::result::Result<horcrux_helper::proto::CryptVolume, String> {
+    Ok(horcrux_helper::proto::CryptVolume::Zfs {
+        dataset: horcrux_helper::proto::ZfsName::new(dataset).map_err(|e| e.to_string())?,
+    })
+}
+
+fn luks_volume(image: &str) -> std::result::Result<horcrux_helper::proto::CryptVolume, String> {
+    Ok(horcrux_helper::proto::CryptVolume::Luks {
+        image: horcrux_helper::proto::AbsPath::new(image).map_err(|e| e.to_string())?,
+    })
+}
+
+fn abs(p: &str) -> std::result::Result<horcrux_helper::proto::AbsPath, String> {
+    horcrux_helper::proto::AbsPath::new(p).map_err(|e| e.to_string())
+}
+
+/// `(mount point, file system type, source)` of the mount a path is on, from
+/// the text of /proc/self/mountinfo (the last of equally deep mounts wins).
+pub fn mount_of(info: &str, path: &Path) -> Option<(String, String, String)> {
+    fn unescape(s: &str) -> String {
+        let mut out = String::new();
+        let b = s.as_bytes();
+        let mut i = 0;
+        let mut raw = Vec::new();
+        while i < b.len() {
+            if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
+                if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 4], 8) {
+                    raw.push(v);
+                    i += 4;
+                    continue;
+                }
+            }
+            raw.push(b[i]);
+            i += 1;
+        }
+        out.push_str(&String::from_utf8_lossy(&raw));
+        out
+    }
+    let mut best: Option<(usize, (String, String, String))> = None;
+    for l in info.lines() {
+        let Some((left, right)) = l.split_once(" - ") else {
+            continue;
+        };
+        let lf: Vec<&str> = left.split(' ').collect();
+        let rf: Vec<&str> = right.split(' ').collect();
+        if lf.len() < 5 || rf.len() < 2 {
+            continue;
+        }
+        let mp = unescape(lf[4]);
+        if path.starts_with(&mp) {
+            let depth = Path::new(&mp).components().count();
+            if best.as_ref().is_none_or(|(d, _)| depth >= *d) {
+                best = Some((depth, (mp, rf[0].to_string(), unescape(rf[1]))));
+            }
+        }
+    }
+    best.map(|(_, m)| m)
+}
+
+fn mountinfo() -> String {
+    std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default()
+}
+
+fn is_mountpoint(dir: &Path) -> bool {
+    dir.canonicalize()
+        .ok()
+        .and_then(|d| mount_of(&mountinfo(), &d).map(|m| Path::new(&m.0) == d))
+        .unwrap_or(false)
 }
 
 fn which(bin: &str) -> bool {
@@ -290,12 +289,7 @@ async fn where_is(dir: &Path) -> Option<Where> {
     while !p.exists() {
         p = p.parent()?;
     }
-    let out = tool_ok(
-        "findmnt",
-        &["-n", "-o", "SOURCE,FSTYPE", "-T", &p.to_string_lossy()],
-    )
-    .await?;
-    let (src, fs) = crypt::parse_findmnt(&out)?;
+    let (_, fs, src) = mount_of(&mountinfo(), &p.canonicalize().ok()?)?;
     Some(Where {
         fs: if fs == "zfs" {
             "zfs".into()
@@ -379,7 +373,6 @@ struct Plan {
     image: Option<String>,
     mountpoint: String,
     size: u64,
-    parent_missing: bool,
 }
 
 async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String> {
@@ -390,7 +383,7 @@ async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String>
         .read_dir()
         .map(|mut d| d.next().is_some())
         .unwrap_or(false);
-    if non_empty && tool_ok("findmnt", &["-n", "-M", &mount_s]).await.is_none() {
+    if non_empty && !is_mountpoint(&mountpoint) {
         return Err(format!(
             "{mount_s} is not empty (a save there was left behind?); move its contents away"
         ));
@@ -405,27 +398,25 @@ async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String>
         }
         let pool = pool_of(&w.src).to_string();
         let ds = dataset_for(&pool);
-        if tool_ok("zfs", &["list", "-H", "-o", "name", &ds])
-            .await
-            .is_some()
-        {
+        let q = volume(horcrux_helper::proto::Op::CryptVolumeQuery {
+            volume: zfs_volume(&ds)?,
+        })
+        .await
+        .map_err(|e| format!("cannot query {ds}: {e}"))?;
+        if q["exists"].as_bool() == Some(true) {
             return Err(format!(
                 "the dataset {ds} exists but is not the node's save target (it is not encrypted, \
                  or not mounted at {mount_s})"
             ));
         }
-        let parent = format!("{pool}/horcrux");
-        let parent_exists = tool_ok("zfs", &["list", "-H", "-o", "name", &parent])
-            .await
-            .is_some();
+        let parent_exists = q["parent_exists"].as_bool() == Some(true);
         let avail_of = if parent_exists {
-            parent.as_str()
+            format!("{pool}/horcrux")
         } else {
-            pool.as_str()
+            pool.clone()
         };
-        let avail: u64 = tool_ok("zfs", &["get", "-Hp", "-o", "value", "available", avail_of])
-            .await
-            .and_then(|o| o.trim().parse().ok())
+        let avail: u64 = q["available_bytes"]
+            .as_u64()
             .ok_or_else(|| format!("cannot read the free space of {avail_of}"))?;
         let size = suggest_size(mem_mb, avail).ok_or_else(|| {
             format!(
@@ -440,7 +431,6 @@ async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String>
             image: None,
             mountpoint: mount_s,
             size,
-            parent_missing: !parent_exists,
         });
     }
     // not ZFS: LUKS in a file under the data directory
@@ -450,17 +440,12 @@ async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String>
     if !Path::new("/dev/mapper/control").exists() && !Path::new("/dev/mapper").exists() {
         return Err("the device-mapper (dm-crypt) is not available on this host".into());
     }
-    let image = state
-        .config
-        .paths
-        .data_dir
-        .join("saved-state")
-        .join("store.img");
+    let image = Path::new(VAULT_DIR).join("store.img");
     let avail = free_bytes(image.parent().unwrap_or(Path::new("/")));
     let size = suggest_size(mem_mb, avail).ok_or_else(|| {
         format!(
             "{} has too little free space ({} GiB) for the saved memory of the guests",
-            state.config.paths.data_dir.display(),
+            VAULT_DIR,
             avail / GIB
         )
     })?;
@@ -471,7 +456,6 @@ async fn plan_create(state: &Arc<AppState>) -> std::result::Result<Plan, String>
         image: Some(image.to_string_lossy().into_owned()),
         mountpoint: mount_s,
         size,
-        parent_missing: false,
     })
 }
 
@@ -491,27 +475,6 @@ fn free_bytes(dir: &Path) -> u64 {
 }
 
 // ----------------------------------------------------------------- create
-
-fn ensure_key_file() -> Result<PathBuf> {
-    let p = key_file();
-    if p.exists() {
-        return Ok(p);
-    }
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d)?;
-    }
-    let mut bytes = [0u8; 32];
-    rand::RngCore::fill_bytes(&mut rand::thread_rng(), &mut bytes);
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o400)
-        .open(&p)?;
-    f.write_all(&bytes)?;
-    Ok(p)
-}
 
 fn private_dir(dir: &str) {
     use std::os::unix::fs::PermissionsExt;
@@ -537,33 +500,14 @@ pub async fn create(state: &Arc<AppState>) -> Result<LocationStatus> {
         )));
     }
     let plan = plan_create(state).await.map_err(Error::Conflict)?;
-    let key = ensure_key_file()?;
-    let key_s = key.to_string_lossy().into_owned();
     let rec = match plan.method.as_str() {
         "zfs" => {
             let ds = plan.dataset.clone().unwrap_or_default();
-            if plan.parent_missing {
-                let pool = pool_of(&ds).to_string();
-                tool(
-                    "zfs",
-                    &[
-                        "create".into(),
-                        "-o".into(),
-                        "canmount=off".into(),
-                        "-o".into(),
-                        "mountpoint=none".into(),
-                        format!("{pool}/horcrux"),
-                    ],
-                    60,
-                )
-                .await
-                .map_err(Error::System)?;
-            }
-            tool(
-                "zfs",
-                &zfs_create_args(&ds, &plan.mountpoint, &key_s, plan.size),
-                120,
-            )
+            let done = volume(horcrux_helper::proto::Op::CryptVolumeCreate {
+                volume: zfs_volume(&ds).map_err(Error::System)?,
+                mountpoint: abs(&plan.mountpoint).map_err(Error::System)?,
+                size_bytes: plan.size,
+            })
             .await
             .map_err(Error::System)?;
             Record {
@@ -571,7 +515,7 @@ pub async fn create(state: &Arc<AppState>) -> Result<LocationStatus> {
                 dataset: Some(ds),
                 image: None,
                 mountpoint: plan.mountpoint.clone(),
-                key_file: key_s,
+                key_file: done["key_file"].as_str().unwrap_or(KEY_FILE).to_string(),
                 key_protection: "keyfile".into(),
                 size_bytes: plan.size,
                 created_at: chrono::Utc::now().to_rfc3339(),
@@ -579,13 +523,19 @@ pub async fn create(state: &Arc<AppState>) -> Result<LocationStatus> {
         }
         _ => {
             let image = plan.image.clone().unwrap_or_default();
-            create_luks(&image, &key_s, plan.size, &plan.mountpoint).await?;
+            let done = volume(horcrux_helper::proto::Op::CryptVolumeCreate {
+                volume: luks_volume(&image).map_err(Error::System)?,
+                mountpoint: abs(&plan.mountpoint).map_err(Error::System)?,
+                size_bytes: plan.size,
+            })
+            .await
+            .map_err(Error::System)?;
             Record {
                 method: "luks".into(),
                 dataset: None,
                 image: Some(image),
                 mountpoint: plan.mountpoint.clone(),
-                key_file: key_s,
+                key_file: done["key_file"].as_str().unwrap_or(KEY_FILE).to_string(),
                 key_protection: "keyfile".into(),
                 size_bytes: plan.size,
                 created_at: chrono::Utc::now().to_rfc3339(),
@@ -623,58 +573,6 @@ pub async fn create(state: &Arc<AppState>) -> Result<LocationStatus> {
     Ok(after)
 }
 
-async fn create_luks(image: &str, key: &str, size: u64, mountpoint: &str) -> Result<()> {
-    // fallocate (not sparse): the space must exist when the guests are saved
-    tool(
-        "fallocate",
-        &["-l".into(), size.to_string(), image.to_string()],
-        120,
-    )
-    .await
-    .map_err(Error::System)?;
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(image, std::fs::Permissions::from_mode(0o600));
-    }
-    let fail = |e: String| {
-        let _ = std::fs::remove_file(image);
-        Error::System(e)
-    };
-    tool("cryptsetup", &luks_format_args(image, key), 120)
-        .await
-        .map_err(fail)?;
-    tool(
-        "cryptsetup",
-        &[
-            "open".into(),
-            "--key-file".into(),
-            key.to_string(),
-            image.to_string(),
-            LUKS_NAME.into(),
-        ],
-        60,
-    )
-    .await
-    .map_err(fail)?;
-    let dev = format!("/dev/mapper/{LUKS_NAME}");
-    if let Err(e) = tool(
-        "mkfs.ext4",
-        &["-q".into(), "-m".into(), "0".into(), dev.clone()],
-        120,
-    )
-    .await
-    {
-        let _ = tool("cryptsetup", &["close".into(), LUKS_NAME.into()], 30).await;
-        return Err(fail(e));
-    }
-    std::fs::create_dir_all(mountpoint)?;
-    if let Err(e) = tool("mount", &[dev, mountpoint.to_string()], 30).await {
-        let _ = tool("cryptsetup", &["close".into(), LUKS_NAME.into()], 30).await;
-        return Err(fail(e));
-    }
-    Ok(())
-}
-
 // ----------------------------------------------------------------- unlock
 
 /// Make sure the save location this node created is unlocked and mounted
@@ -683,62 +581,18 @@ pub async fn ensure_unlocked(state: &Arc<AppState>) -> Result<()> {
     let Some(r) = load_record(state) else {
         return Ok(());
     };
-    match r.method.as_str() {
-        "zfs" => {
-            let ds = r.dataset.clone().unwrap_or_default();
-            let keystatus = tool_ok("zfs", &["get", "-H", "-o", "value", "keystatus", &ds])
-                .await
-                .map(|s| s.trim().to_string());
-            let Some(keystatus) = keystatus else {
-                return Err(Error::System(format!(
-                    "the saved-state dataset {ds} does not exist (pool not imported?)"
-                )));
-            };
-            if keystatus != "available" {
-                tool("zfs", &["load-key".into(), ds.clone()], 60)
-                    .await
-                    .map_err(Error::System)?;
-            }
-            let mounted = tool_ok("zfs", &["get", "-H", "-o", "value", "mounted", &ds])
-                .await
-                .is_some_and(|s| s.trim() == "yes");
-            if !mounted {
-                tool("zfs", &["mount".into(), ds.clone()], 60)
-                    .await
-                    .map_err(Error::System)?;
-            }
-            private_dir(&r.mountpoint);
-        }
-        _ => {
-            let image = r.image.clone().unwrap_or_default();
-            let dev = format!("/dev/mapper/{LUKS_NAME}");
-            if !Path::new(&dev).exists() {
-                tool(
-                    "cryptsetup",
-                    &[
-                        "open".into(),
-                        "--key-file".into(),
-                        r.key_file.clone(),
-                        image,
-                        LUKS_NAME.into(),
-                    ],
-                    60,
-                )
-                .await
-                .map_err(Error::System)?;
-            }
-            let mounted = tool_ok("findmnt", &["-n", "-o", "SOURCE", "-M", &r.mountpoint])
-                .await
-                .is_some_and(|s| !s.trim().is_empty());
-            if !mounted {
-                std::fs::create_dir_all(&r.mountpoint)?;
-                tool("mount", &[dev, r.mountpoint.clone()], 30)
-                    .await
-                    .map_err(Error::System)?;
-            }
-            private_dir(&r.mountpoint);
-        }
+    let volume_of = match r.method.as_str() {
+        "zfs" => zfs_volume(&r.dataset.clone().unwrap_or_default()),
+        _ => luks_volume(&r.image.clone().unwrap_or_default()),
     }
+    .map_err(Error::System)?;
+    volume(horcrux_helper::proto::Op::CryptVolumeOpen {
+        volume: volume_of,
+        mountpoint: abs(&r.mountpoint).map_err(Error::System)?,
+    })
+    .await
+    .map_err(Error::System)?;
+    private_dir(&r.mountpoint);
     Ok(())
 }
 
@@ -807,34 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn zfs_dataset_is_natively_encrypted_with_the_key_file() {
-        let a = zfs_create_args(
-            "rpool/horcrux/saved-state",
-            "/v/ss/data",
-            "/etc/horcrux/k",
-            32 * GIB,
-        );
-        let s = a.join(" ");
-        assert!(s.starts_with("create -o encryption=aes-256-gcm -o keyformat=raw"));
-        assert!(s.contains("keylocation=file:///etc/horcrux/k"));
-        assert!(s.contains("mountpoint=/v/ss/data"));
-        assert!(s.contains(&format!("quota={}", 32 * GIB)));
-        assert!(s.contains("com.horcrux:purpose=saved-state"));
-        assert_eq!(a.last().unwrap(), "rpool/horcrux/saved-state");
-    }
-
-    #[test]
-    fn luks_is_luks2_aes_xts_with_a_key_file() {
-        let a = luks_format_args("/v/store.img", "/etc/horcrux/k");
-        let s = a.join(" ");
-        assert!(s.contains("--type luks2") && s.contains("aes-xts-plain64"));
-        assert!(s.contains("--key-file /etc/horcrux/k"));
-        assert_eq!(a.last().unwrap(), "/v/store.img");
-        // the key is 256 random bits, so a cheap KDF is as strong as a slow one
-        assert!(s.contains("--pbkdf pbkdf2"));
-    }
-
-    #[test]
     fn plan_text_names_the_target_and_the_unlock() {
         let z = describe_plan("zfs", "rpool/horcrux/saved-state", "/d", 32 * GIB);
         assert!(z.contains("rpool/horcrux/saved-state") && z.contains("unlocks it at boot"));
@@ -843,22 +669,20 @@ mod tests {
     }
 
     #[test]
-    fn key_file_is_created_once_and_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let d = tempfile::tempdir().unwrap();
-        let p = d.path().join("k");
-        std::env::set_var("HORCRUX_SAVE_KEY_FILE", &p);
-        let a = ensure_key_file().unwrap();
-        let first = std::fs::read(&a).unwrap();
-        assert_eq!(first.len(), 32);
+    fn the_mount_of_a_path_is_the_deepest_and_latest() {
+        let info = "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n\
+                    30 22 0:27 / /var/lib/h\\040x rw - zfs rpool/data rw\n\
+                    31 22 0:28 / /var/lib rw - tmpfs tmpfs rw\n";
+        let m = mount_of(info, Path::new("/var/lib/h x/a/b")).unwrap();
         assert_eq!(
-            std::fs::metadata(&a).unwrap().permissions().mode() & 0o777,
-            0o400
+            (m.0.as_str(), m.1.as_str(), m.2.as_str()),
+            ("/var/lib/h x", "zfs", "rpool/data")
         );
-        // never regenerated: the data it unlocks would be lost
-        ensure_key_file().unwrap();
-        assert_eq!(std::fs::read(&a).unwrap(), first);
-        std::env::remove_var("HORCRUX_SAVE_KEY_FILE");
+        assert_eq!(
+            mount_of(info, Path::new("/var/lib/other")).unwrap().1,
+            "tmpfs"
+        );
+        assert_eq!(mount_of(info, Path::new("/etc")).unwrap().0, "/");
     }
 
     #[test]

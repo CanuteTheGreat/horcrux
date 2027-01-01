@@ -194,6 +194,114 @@ pub fn check_new(p: &Policy, path: &Path, kind: Kind) -> Result<PathBuf, String>
     Ok(cur.join(name))
 }
 
+/// A regular file the helper is going to run or read as root (a program, a plug-in, a rule file): `path` lies strictly below `root`
+/// (an entry of the policy), no component is a symbolic link, every directory from `root` down is closed to the API, and the file
+/// itself is not the API account's and not writable by group or others.
+pub fn check_file_below(p: &Policy, root: &Path, path: &Path) -> Result<PathBuf, String> {
+    plain(path)?;
+    plain(root)?;
+    if !path.starts_with(root) || path == root {
+        return Err(format!(
+            "{} is not below {}",
+            path.display(),
+            root.display()
+        ));
+    }
+    let rm = std::fs::symlink_metadata(root).map_err(|e| format!("{}: {e}", root.display()))?;
+    if rm.file_type().is_symlink() || !rm.is_dir() || p.open_to_api(&rm) {
+        return Err(format!(
+            "{} is not a directory closed to the API",
+            root.display()
+        ));
+    }
+    let comps: Vec<_> = path
+        .strip_prefix(root)
+        .map_err(|e| e.to_string())?
+        .components()
+        .collect();
+    let mut cur = root.to_path_buf();
+    for (i, c) in comps.iter().enumerate() {
+        cur.push(c);
+        let m = std::fs::symlink_metadata(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+        if m.file_type().is_symlink() {
+            return Err(format!("{} is a symbolic link", cur.display()));
+        }
+        if i + 1 < comps.len() {
+            if !m.is_dir() || p.open_to_api(&m) {
+                return Err(format!(
+                    "{} is not a directory closed to the API",
+                    cur.display()
+                ));
+            }
+        } else if !m.is_file() || p.untrusted.contains(&m.uid()) || m.mode() & 0o022 != 0 {
+            return Err(format!(
+                "{} is not a plain file closed to the API (owned by it, or writable by group or others)",
+                cur.display()
+            ));
+        }
+    }
+    Ok(cur)
+}
+
+/// [`check_file_below`] for a policy list of exact files: `path` must be one of them (its own directory is the root of the walk).
+pub fn check_listed_file(p: &Policy, list: &[PathBuf], path: &Path) -> Result<PathBuf, String> {
+    plain(path)?;
+    if !list.iter().any(|l| l == path) {
+        return Err(format!(
+            "{} is not a program the policy lists",
+            path.display()
+        ));
+    }
+    check_file_below(p, path.parent().unwrap_or(Path::new("/")), path)
+}
+
+/// A directory at or below one of `roots`, every directory from the root down closed to the API (not owned by it, not writable by
+/// group or others), no link on the way. With `create`, missing directories (root-owned, 0755) are made, the root first.
+pub fn closed_dir(
+    p: &Policy,
+    roots: &[PathBuf],
+    dir: &Path,
+    create: bool,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    plain(dir)?;
+    let Some(root) = roots.iter().find(|r| dir.starts_with(r)) else {
+        return Err(format!(
+            "{} is not below a directory the policy allows",
+            dir.display()
+        ));
+    };
+    let make = |q: &Path| -> Result<(), String> {
+        if create && std::fs::symlink_metadata(q).is_err() {
+            std::fs::create_dir(q).map_err(|e| format!("{}: {e}", q.display()))?;
+            let _ = std::fs::set_permissions(q, std::fs::Permissions::from_mode(0o755));
+        }
+        Ok(())
+    };
+    let check = |q: &Path| -> Result<(), String> {
+        let m = std::fs::symlink_metadata(q).map_err(|e| format!("{}: {e}", q.display()))?;
+        if m.file_type().is_symlink() || !m.is_dir() || p.open_to_api(&m) {
+            return Err(format!(
+                "{} is not a directory closed to the API",
+                q.display()
+            ));
+        }
+        Ok(())
+    };
+    if create && std::fs::symlink_metadata(root).is_err() {
+        std::fs::create_dir_all(root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let _ = std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o755));
+    }
+    check(root)?;
+    let mut cur = root.clone();
+    for c in dir.strip_prefix(root).unwrap_or(Path::new("")).components() {
+        cur.push(c);
+        make(&cur)?;
+        check(&cur)?;
+    }
+    Ok(cur)
+}
+
 /// Is this device node on the policy's list (the name only: nothing is looked at on disk)?
 pub fn device_listed(p: &Policy, path: &Path) -> bool {
     let s = path.to_string_lossy();

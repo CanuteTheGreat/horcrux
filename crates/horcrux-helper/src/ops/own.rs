@@ -242,14 +242,150 @@ fn run_capture_limit(
 
 /// As [`run`], with extra environment variables (a secret goes here, never into the argument list).
 pub fn run_env(tool: &[String], args: &[&str], env: &[(&str, &str)]) -> Result<String, OpError> {
-    let out = Command::new(&tool[0])
-        .args(&tool[1..])
+    run_cmd(tool, args, env, false)
+}
+
+/// As [`run`], at idle CPU and IO priority: the work of an import, which must not slow the host's guests.
+pub fn run_idle(tool: &[String], args: &[&str]) -> Result<String, OpError> {
+    run_cmd(tool, args, &[], true)
+}
+
+/// CPU niceness 19 and the idle IO class, set by the process itself between fork and exec (no `nice`, no `ionice`).
+pub fn idle_priority(c: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: only async-signal-safe system calls in the hook
+    unsafe {
+        c.pre_exec(|| {
+            nix::libc::setpriority(nix::libc::PRIO_PROCESS, 0, 19);
+            // IOPRIO_WHO_PROCESS, this process, class IDLE (3) in the top bits
+            nix::libc::syscall(nix::libc::SYS_ioprio_set, 1, 0, 3 << 13);
+            Ok(())
+        });
+    }
+}
+
+/// Open `path` with no symbolic link anywhere on the way (`openat2`, `RESOLVE_NO_SYMLINKS`): for directories the API account can
+/// change, where a component could be swapped for a link between a check and the open.
+pub fn open_nosym(path: &Path, flags: i32, mode: u32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+    #[repr(C)]
+    struct OpenHow {
+        flags: u64,
+        mode: u64,
+        resolve: u64,
+    }
+    const SYS_OPENAT2: nix::libc::c_long = 437;
+    const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
+    const RESOLVE_NO_SYMLINKS: u64 = 0x04;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::other("path with NUL"))?;
+    let how = OpenHow {
+        flags: (flags | nix::libc::O_CLOEXEC | nix::libc::O_NOFOLLOW) as u64,
+        mode: mode as u64,
+        resolve: RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS,
+    };
+    // SAFETY: a plain system call with a NUL-terminated path and a struct that lives through the call
+    let fd = unsafe {
+        nix::libc::syscall(
+            SYS_OPENAT2,
+            nix::libc::AT_FDCWD,
+            c.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        )
+    };
+    if fd < 0 {
+        let e = std::io::Error::last_os_error();
+        // a kernel or a system call filter without openat2: the same guarantee, one component at a time
+        if matches!(
+            e.raw_os_error(),
+            Some(nix::libc::ENOSYS) | Some(nix::libc::EPERM)
+        ) {
+            return open_nosym_walk(path, flags, mode);
+        }
+        return Err(e);
+    }
+    // SAFETY: `fd` is a new descriptor that nothing else owns
+    Ok(unsafe { std::fs::File::from_raw_fd(fd as i32) })
+}
+
+/// The fallback of [`open_nosym`]: every component is opened relative to the one before with `O_NOFOLLOW`, so a link anywhere fails.
+fn open_nosym_walk(path: &Path, flags: i32, mode: u32) -> std::io::Result<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::io::FromRawFd;
+    let names: Vec<&std::ffi::OsStr> = path
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(n) => Some(n),
+            _ => None,
+        })
+        .collect();
+    if !path.is_absolute() || names.is_empty() {
+        return Err(std::io::Error::other("not an absolute path"));
+    }
+    let open = |dir: i32, name: &std::ffi::OsStr, fl: i32| -> std::io::Result<i32> {
+        let c = std::ffi::CString::new(name.as_bytes())
+            .map_err(|_| std::io::Error::other("path with NUL"))?;
+        // SAFETY: a plain openat with a NUL-terminated name
+        let fd = unsafe {
+            nix::libc::openat(
+                dir,
+                c.as_ptr(),
+                fl | nix::libc::O_CLOEXEC | nix::libc::O_NOFOLLOW,
+                mode,
+            )
+        };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(fd)
+        }
+    };
+    // SAFETY: opening the root directory by name
+    let mut cur = unsafe {
+        nix::libc::open(
+            c"/".as_ptr(),
+            nix::libc::O_RDONLY | nix::libc::O_DIRECTORY | nix::libc::O_CLOEXEC,
+        )
+    };
+    if cur < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for (i, n) in names.iter().enumerate() {
+        let last = i + 1 == names.len();
+        let fl = if last {
+            flags
+        } else {
+            nix::libc::O_RDONLY | nix::libc::O_DIRECTORY
+        };
+        let r = open(cur, n, fl);
+        // SAFETY: `cur` is a descriptor this function owns
+        unsafe { nix::libc::close(cur) };
+        cur = r?;
+    }
+    // SAFETY: `cur` is a new descriptor that nothing else owns
+    Ok(unsafe { std::fs::File::from_raw_fd(cur) })
+}
+
+fn run_cmd(
+    tool: &[String],
+    args: &[&str],
+    env: &[(&str, &str)],
+    idle: bool,
+) -> Result<String, OpError> {
+    let mut c = Command::new(&tool[0]);
+    c.args(&tool[1..])
         .args(args)
         .env_clear()
         .env("PATH", tool_path())
         .env("LC_ALL", "C")
         .envs(env.iter().copied())
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    if idle {
+        idle_priority(&mut c);
+    }
+    let out = c
         .output()
         .map_err(|e| OpError::failed(format!("{}: {e}", tool[0])))?;
     if out.status.success() {

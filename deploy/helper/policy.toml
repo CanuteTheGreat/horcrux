@@ -92,3 +92,19 @@ api_user = "horcrux"
 # libvirt_cleanup = true       # libvirt_undefine: remove the definition of a shut-off libvirt domain (import cleanup)
 # allow_role_migrate = false   # role_migrate start/back: converts the whole host, so off until the owner turns it on
 # integrity_dir = "/var/lib/horcrux/security/aide"  # AIDE baseline directory (root-owned, closed to the API); integrity_run refuses any other
+
+# Runtime sensor (Falco), started and supervised by the helper; the API only tails the JSON lines file in falco_dir (readable by the API
+# group, written by root). Program, plug-in directory and extra rule files must be root-owned and closed to the API.
+# falco_binaries    = ["/usr/bin/falco", "/usr/local/bin/falco", "/usr/sbin/falco"]
+# falco_plugin_dirs = ["/usr/share/falco/plugins"]
+# falco_rules_dirs  = ["/etc/falco", "/etc/horcrux/falco"]
+# falco_dir         = "/var/lib/horcrux/security/falco"
+# Container move bundles (tar_extract, tar_create): a stage is a directory directly below one of these (root-owned, closed to the API);
+# the tar FILE lies in a scratch directory of the API next to it.
+# move_roots = ["/var/lib/lxc/.horcrux-move"]
+# Encrypted save location (crypt_volume_*): the directory of the LUKS volume file, the only mount points, the datasets (`*/horcrux/saved-state`
+# means any pool) and the key files (the first existing one is used, the first is created). A volume is a file or a ZFS dataset, never a device.
+# crypt_roots       = ["/var/lib/horcrux/saved-state/vault"]
+# crypt_mountpoints = ["/var/lib/horcrux/saved-state/data"]
+# crypt_datasets    = ["*/horcrux/saved-state"]
+# crypt_key_files   = ["/etc/horcrux/helper/saved-state.key", "/etc/horcrux/saved-state.key"]
