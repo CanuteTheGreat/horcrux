@@ -65,7 +65,7 @@ hx_busybox_config() { # hx_busybox_config SRCDIR APPLET...: the default configur
 	  	case $a in sh|ash) u=ASH;; *) u=$(echo "$a" | tr a-z A-Z | tr - _);; esac
 	  	sed -i "s/^# CONFIG_$u is not set/CONFIG_$u=y/" .config
 	  done
-	  yes "" | make oldconfig >/dev/null 2>&1
+	  make oldconfig < <(yes "") >/dev/null 2>&1   # not `yes | make`: under pipefail the SIGPIPE of yes (141) fails the build
 	  for a in "$@"; do
 	  	case $a in sh|ash) u=ASH;; *) u=$(echo "$a" | tr a-z A-Z | tr - _);; esac
 	  	grep -q "^CONFIG_$u=y" .config || { echo "busybox: applet $a is not in the configuration (CONFIG_$u)" >&2; return 1; }
@@ -84,7 +84,7 @@ hx_busybox_only() { # hx_busybox_only APPLET...: a busybox with ONLY these apple
 	( cd "$d"; make -j"$(nproc)" busybox >/dev/null )
 	want=$(printf '%s\n' "$@" $(case " $* " in *" sh "*) echo ash;; esac) | sort -u | tr '\n' ' '); got=$("$d/busybox" --list | sort -u | tr '\n' ' ')
 	[ "$want" = "$got" ] || { echo "busybox --list is not the wanted applets: wanted [$want] got [$got]" >&2; exit 1; }
-	file -L "$d/busybox" | grep -q 'statically linked' || { echo "busybox is not static" >&2; exit 1; }
+	[[ $(file -L "$d/busybox") == *"statically linked"* ]] || { echo "busybox is not static" >&2; exit 1; }
 	cp "$d/busybox" "$R/bin/busybox"; echo "$cpv" >> "$T/pkgs-extra"
 	for a in "$@"; do ln -sf busybox "$R/bin/$a"; done
 }
