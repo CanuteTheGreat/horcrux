@@ -103,7 +103,7 @@
    [
     "Device drivers",
     "Isolated in service VMs (sys-net, sys-usb) behind the IOMMU.",
-    "Opt-in headless host role (Occlumency): NICs, USB controllers and audio devices are claimed by vfio-pci at boot, before any host driver loads (nested KVM, emulated IOMMU). Network: a net VM with no disk and no login, started from a package built from Patronus' published packages. The host checks its signed manifest against a pinned key and refuses an older, a changed, a wrong-key and an unsigned image with the real reason; moving the host's network card to it comes back by itself when something fails (8 cases, OpenRC and systemd). USB VM and audio VM: each comes as a signed package (its own kernel in the signed manifest, built from published packages, refused with the real reason when older, changed, of the wrong key or unsigned, checked at every start; USB stays locked and sound off when the check fails), and nothing binds in the USB VM before the owner answers, a disk goes to one chosen domain only, and a domain's sound reaches an emulated sound chip only while it is unmuted. Not shown: real hardware; real DMA isolation (an emulated IOMMU isolates nothing real); a USB device actually reaching a domain (the gate is built, the data path is not); the net VM booting a kernel that comes with the package (the lab boots its own small guest kernel); the supervisor package installed from the binhost by an emerge; the lab on a systemd host.",
+    "Opt-in headless host role (Occlumency): NICs, USB controllers and audio devices are claimed by vfio-pci at boot, before any host driver loads (nested KVM, emulated IOMMU). Network: a net VM with no disk and no login, started from a package built from Patronus' published packages. The host checks its signed manifest against a pinned key and refuses an older, a changed, a wrong-key and an unsigned image with the real reason; moving the host's network card to it comes back by itself when something fails (8 cases, OpenRC and systemd). USB VM and audio VM: each comes as a signed package (its own kernel in the signed manifest, built from published packages, refused with the real reason when older, changed, of the wrong key or unsigned, checked at every start; USB stays locked and sound off when the check fails), and nothing binds in the USB VM before the owner answers, a disk goes to one chosen domain only, and a domain's sound reaches an emulated sound chip only while it is unmuted. Not shown: real hardware; real DMA isolation (an emulated IOMMU isolates nothing real); a USB device actually reaching a domain (the gate is built, the data path is not); the net VM booting a kernel that comes with the package (the lab boots its own small guest kernel); the supervisor package installed from the binhost by an emerge on an OpenRC host (shown on systemd; the public OpenRC lane does not carry it yet).",
     [
      {
       "what": "host claims the devices",
@@ -124,7 +124,7 @@
      {
       "what": "USB VM and audio VM",
       "path": "docs/OCCLUMENCY-USB-AUDIO.md",
-      "run": 73826,
+      "run": 74655,
       "workflow": "occlumency-svcvm.yml"
      }
     ]
