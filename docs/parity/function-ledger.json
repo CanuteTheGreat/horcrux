@@ -4164,7 +4164,7 @@
    ],
    "status": "partial",
    "weight": 3,
-   "gap": "queues 2-16 on bridged virtio NICs of stopped VMs only, at most the vCPU count (multi_queue tap, QEMU queues=N,mq=on,vectors=2N+2, cold start); the guest must enable them with ethtool -L; no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field"
+   "gap": "queues 2-16 on bridged virtio NICs of stopped VMs only, at most the vCPU count (multi_queue tap, QEMU queues=N,mq=on,vectors=2N+2, cold start); the guest driver picks how many to use (ethtool -L); no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field"
   },
   {
    "id": "vm-net-mtu",

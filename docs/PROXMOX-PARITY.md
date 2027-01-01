@@ -1537,7 +1537,7 @@ Sorted by weight within each area.
 | NIC MAC address set/regenerate | PVE | works | 4 |  |
 | NIC disconnect (link_down) | PVE | missing | 3 | no link_down field in VmNic (importer drops it) |
 | NIC MTU (virtio) | PVE | partial | 3 | explicit MTU 68-1500 on bridged virtio NICs only (QEMU host_mtu, applied at cold start, never above the bridge MTU, host links never changed): no jumbo frames, no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field |
-| NIC multiqueue | PVE | partial | 3 | queues 2-16 on bridged virtio NICs of stopped VMs only, at most the vCPU count (multi_queue tap, QEMU queues=N,mq=on,vectors=2N+2, cold start); the guest must enable them with ethtool -L; no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field |
+| NIC multiqueue | PVE | partial | 3 | queues 2-16 on bridged virtio NICs of stopped VMs only, at most the vCPU count (multi_queue tap, QEMU queues=N,mq=on,vectors=2N+2, cold start); the guest driver picks how many to use (ethtool -L); no macvtap or other models, not carried by the Proxmox importer, no UI/CLI field |
 | NIC rate limit (MB/s) | PVE | works | 3 | unit Mbit/s |
 
 ### vm-options

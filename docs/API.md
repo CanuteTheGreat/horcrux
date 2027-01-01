@@ -521,11 +521,12 @@ Authorization: Bearer <token>
   too). Stopped VMs only: `PUT /config` on a running VM is refused with 409 as for
   any network-card change, and the pending-changes editor refuses to add a card
   with `queues` or to change a card's count while the VM runs (stop it, then
-  change). The VM keeps the value across restarts. Guest activation: the guest
-  starts with one active queue pair. On Linux read the capacity and switch the
-  extra queues on with `ethtool -l eth0` (Pre-set maximums: Combined N) and
-  `ethtool -L eth0 combined N`; the setting is not kept over a reboot, so run it again at boot
-  from the guest's own network configuration (a boot script or a `post-up` line). Only Linux guests were
+  change). The VM keeps the value across restarts. Guest activation: a Linux guest's virtio-net driver normally switches on
+  `min(vCPUs, queues)` queue pairs by itself when it loads; check with `ethtool -l
+  eth0` (Pre-set maximums: Combined N, Current hardware settings: Combined M) and
+  change with `ethtool -L eth0 combined N`. An `ethtool -L` setting is not kept over
+  a reboot, so run it again at boot from the guest's own network configuration if
+  you want a value other than the default. Only Linux guests were
   tested. Limitations: the Proxmox importer does
   not carry `queues=`, there is no UI box or CLI option for it, and the VM's vCPU
   count is not raised for you.

@@ -396,7 +396,8 @@ pub struct VmNic {
     /// this many queues, QEMU `mq=on` and `vectors=2*N+2`. Unset = one queue
     /// pair, exactly as before. Bridged virtio cards only, of a stopped VM,
     /// `NIC_QUEUES_MIN`-`NIC_QUEUES_MAX` and never above the VM's vCPUs. The
-    /// guest still has to switch the extra queues on (`ethtool -L`).
+    /// guest driver decides how many it uses (Linux: up to the vCPU count by
+    /// itself; `ethtool -L` changes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub queues: Option<u8>,
     /// macvtap only: how the device's multicast filter is kept (follow the
