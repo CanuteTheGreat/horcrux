@@ -65,7 +65,7 @@ class UpdateFirst(unittest.TestCase):
     def test_the_series_policy_is_opened_before_the_manager_update(self):
         self.assertLess(SC.index("horcrux updates set --track daily --updates all"), SC.index('bg("world", UPDATE_CMD'))
         g = open(os.path.join(ROOT, "docs/OCCLUMENCY-QUICKSTART.md")).read()
-        self.assertLess(g.index("horcrux updates set --track daily --updates all"), g.index("--oneshot --update app-emulation/horcrux-bin"))
+        self.assertLess(g.index("horcrux updates set --track daily --updates all"), g.index("--oneshot --update $(qlist -IC"))
 
 
 if __name__ == "__main__":
