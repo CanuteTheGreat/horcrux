@@ -10,12 +10,14 @@
 pub mod acl;
 #[cfg(feature = "ad")]
 pub mod active_directory;
+#[cfg(any(feature = "ad", feature = "kerberos", feature = "ldap"))]
+mod helper;
 #[cfg(feature = "kerberos")]
 pub mod kerberos;
 #[cfg(feature = "ldap")]
 pub mod ldap;
-#[cfg(feature = "ldap-server")]
-pub mod ldap_server;
+#[cfg(any(feature = "ad", feature = "kerberos", feature = "ldap"))]
+mod probe;
 
 use crate::nas::QuotaLimit;
 use horcrux_common::{Error, Result};

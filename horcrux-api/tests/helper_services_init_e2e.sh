@@ -130,6 +130,57 @@ case "$1 $2" in
 esac
 NET
 chmod 755 /usr/local/bin/net
+cat > /usr/local/bin/ktutil <<'KTUTIL'
+#!/bin/sh
+echo "run $*" >> /run/ktutil.log
+E=""
+while IFS= read -r l; do
+  case "$l" in
+    "read_kt "*) f=${l#read_kt }; exec 3< "$f" || exit 1
+      while IFS= read -r e <&3; do [ -n "$e" ] && E="$E$e
+"; done; exec 3<&- ;;
+    "add_entry "*) IFS= read -r pw; echo "$pw" >> /run/ktutil.pw; set -- $l; E="$E$6 $4 $8
+" ;;
+    "delete_entry "*) n=${l#delete_entry }; i=0; NE=""
+      while IFS= read -r e; do [ -n "$e" ] || continue; i=$((i+1)); [ "$i" = "$n" ] || NE="$NE$e
+"; done <<EOT
+$E
+EOT
+      E=$NE ;;
+    list) echo "slot KVNO Principal"; i=0
+      while IFS= read -r e; do [ -n "$e" ] || continue; i=$((i+1)); set -- $e; echo "  $i  $1 $2"; done <<EOT
+$E
+EOT
+      ;;
+    "write_kt "*) printf '%s' "$E" > "${l#write_kt }" ;;
+    quit) exit 0 ;;
+  esac
+done
+KTUTIL
+chmod 755 /usr/local/bin/ktutil
+kt_lab() { # a keytab step as the API account (switch on) or as root (switch off)
+    if [[ ${kt_remote:-0} = 1 ]]; then runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/directory_lab kt "$@"
+    else HORCRUX_HELPER=off /usr/bin/directory_lab kt "$@"; fi
+}
+kt_checks() { # the keytab is root's 0600 file in a root-only directory; the password reached ktutil's stdin only
+    local f=/etc/horcrux/keytabs/lab.keytab
+    test "$(stat -c '%a %U' "$f")" = "600 root"
+    test "$(( 0$(stat -c '%a' /etc/horcrux/keytabs) & 077 ))" = 0
+    test "$(ls -A /etc/horcrux/keytabs)" = lab.keytab
+    grep -q 'Kt-Secret-9' /run/ktutil.pw
+    ! grep -q 'Kt-Secret' /run/ktutil.log
+    ! runuser -u horcrux -- cat "$f" 2>/dev/null
+}
+kt_round() {
+    : > /run/ktutil.log; : > /run/ktutil.pw; rm -rf /etc/horcrux/keytabs
+    kt_lab install
+    kt_checks
+    kt_lab list 1
+    kt_lab remove
+    kt_lab list 0
+    test ! -e /etc/horcrux/keytabs/lab.keytab
+    grep -q '^run' /run/ktutil.log
+}
 remote_dir() {
     runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/directory_lab "$@"
 }
@@ -150,6 +201,9 @@ for install in new upgrade; do
         remote deny
         remote_dir deny
         test ! -s /run/net.log
+        : > /run/ktutil.log
+        kt_remote=1 kt_lab deny
+        test ! -s /run/ktutil.log
         helper stop
         rm -f /run/horcrux-helper/helper.sock
         test ! -s /run/starts
@@ -160,6 +214,7 @@ for install in new upgrade; do
     test "$(wc -l < /run/fence-log)" = 3
     HORCRUX_HELPER=off /usr/bin/directory_lab
     dir_checks 3
+    kt_remote=0 kt_round
     echo 'services = ["corosync"]' >> "$conf/policy.toml"
     echo 'interface_addresses = ["hxbr0 192.0.2.1/24"]' >> "$conf/policy.toml"
     echo 'directory_domains = ["corp.example.com"]' >> "$conf/policy.toml"
@@ -181,6 +236,11 @@ for install in new upgrade; do
     # the directory join through the running daemon (it was asked after the daemon had been stopped: refused as "failed", not as run)
     remote_dir
     dir_checks 6
+    # keytabs through the daemon: a realm the policy does not list is refused before ktutil runs, then the real round
+    : > /run/ktutil.log
+    kt_remote=1 kt_lab foreign
+    test ! -s /run/ktutil.log
+    kt_remote=1 kt_round
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab

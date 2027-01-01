@@ -13,6 +13,7 @@ pub mod fence;
 pub mod ifcfg;
 pub mod image;
 pub mod iscsi;
+pub mod keytab;
 pub mod libvirt;
 pub mod lvm;
 pub mod mgmt;
@@ -128,8 +129,27 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             domain,
             admin_user,
             password,
-        } => directory::join(ctx, domain, admin_user, password),
+            computer_ou,
+            no_dns_updates,
+        } => directory::join(
+            ctx,
+            domain,
+            admin_user,
+            password,
+            computer_ou.as_ref(),
+            *no_dns_updates,
+        ),
         Op::DirectoryLeave {} => directory::leave(ctx),
+        Op::DirectoryMachine { verb } => keytab::machine(ctx, verb),
+        Op::KeytabInstall {
+            name,
+            principal,
+            password,
+            kvno,
+            enctypes,
+        } => keytab::install(ctx, name, principal, password, *kvno, enctypes),
+        Op::KeytabRemove { name, principal } => keytab::remove(ctx, name, principal),
+        Op::KeytabList { name } => keytab::list(ctx, name),
         Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
         Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
         Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),

@@ -1,18 +1,18 @@
-//! Active Directory join and leave (`net ads join`, `net ads leave`).
+//! Active Directory join and leave (`net ads join`, `net ads leave`); the machine-account verbs and the keytabs are in `keytab.rs`.
 //!
 //! Who: the domain must be listed in the policy (`directory_domains`, empty = refused); leave only while the host is joined.
 //! What: one fixed command line, `net ads join -U USER DOMAIN`, all three typed (a DNS name, an account name and a password that
 //! cannot be an option or a `key=value` argument). The password reaches `net` on standard input; it is never in the argument list or
 //! the environment, nothing is written to disk, and it is cut out of whatever `net` says back. Runtime and output are bounded.
 use super::{own, Ctx, OpError, OpResult};
-use crate::proto::{DirectoryDomain, DirectoryPassword, DirectoryUser};
+use crate::proto::{DirectoryDomain, DirectoryOu, DirectoryPassword, DirectoryUser};
 use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 
 const JOIN_SECS: u64 = 120;
 const MAX_READ: u64 = 1 << 20;
 
-fn listed(ctx: &Ctx, domain: &str) -> bool {
+pub(super) fn listed(ctx: &Ctx, domain: &str) -> bool {
     ctx.policy
         .directory_domains
         .iter()
@@ -24,8 +24,18 @@ pub fn join(
     domain: &DirectoryDomain,
     user: &DirectoryUser,
     password: &DirectoryPassword,
+    computer_ou: Option<&DirectoryOu>,
+    no_dns_updates: bool,
 ) -> OpResult {
-    join_within(ctx, domain, user, password, JOIN_SECS)
+    join_with(
+        ctx,
+        domain,
+        user,
+        password,
+        computer_ou,
+        no_dns_updates,
+        JOIN_SECS,
+    )
 }
 
 /// [`join`] with its own bound (tests shorten it).
@@ -36,15 +46,35 @@ pub fn join_within(
     password: &DirectoryPassword,
     secs: u64,
 ) -> OpResult {
+    join_with(ctx, domain, user, password, None, false, secs)
+}
+
+fn join_with(
+    ctx: &Ctx,
+    domain: &DirectoryDomain,
+    user: &DirectoryUser,
+    password: &DirectoryPassword,
+    computer_ou: Option<&DirectoryOu>,
+    no_dns_updates: bool,
+    secs: u64,
+) -> OpResult {
     if ctx.enforce && !listed(ctx, domain.as_str()) {
         return Err(OpError::refused(
             "domain absent from directory_domains policy",
         ));
     }
     let tool = own::san_tool(ctx, "net");
+    let mut args = vec!["ads", "join", "-U", user.as_str(), domain.as_str()];
+    let ou = computer_ou.map(|o| format!("createcomputer={}", o.as_str()));
+    if let Some(ou) = &ou {
+        args.push(ou);
+    }
+    if no_dns_updates {
+        args.push("--no-dns-updates");
+    }
     let raw = run_with_stdin(
         &tool,
-        &["ads", "join", "-U", user.as_str(), domain.as_str()],
+        &args,
         format!("{}\n", password.expose()).as_bytes(),
         password.expose(),
         secs,
@@ -65,7 +95,7 @@ pub fn leave(ctx: &Ctx) -> OpResult {
 
 /// Run `tool args` with `input` on standard input under a deadline, a fixed environment and bounded output. `secret` is removed
 /// from the text handed back.
-fn run_with_stdin(
+pub(super) fn run_with_stdin(
     tool: &[String],
     args: &[&str],
     input: &[u8],
@@ -126,7 +156,10 @@ fn run_with_stdin(
     let _ = w.join();
     let (out, err) = (t1.join().unwrap_or_default(), t2.join().unwrap_or_default());
     let clean = |b: &[u8]| {
-        let mut s = String::from_utf8_lossy(b).replace(secret, "***");
+        let mut s = String::from_utf8_lossy(b).to_string();
+        if !secret.is_empty() {
+            s = s.replace(secret, "***");
+        }
         if s.len() > own::MAX_OUT {
             let mut c = own::MAX_OUT;
             while !s.is_char_boundary(c) {

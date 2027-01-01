@@ -1152,6 +1152,10 @@ it nas::auth::kerberos::injection_guard_tests::add_keytab_entry_rejects_maliciou
 it nas::auth::kerberos::injection_guard_tests::create_keytab_rejects_malicious_password
 it nas::auth::kerberos::injection_guard_tests::rejects_carriage_return_and_nul
 it nas::auth::kerberos::injection_guard_tests::rejects_newline_in_password
+it nas::auth::probe::tests::every_program_is_named_here_and_nowhere_else
+it nas::auth::probe::tests::secrets_go_in_on_standard_input_and_are_cut_from_the_answer
+it nas::auth::probe::tests::values_that_could_be_options_or_break_a_line_are_refused_and_no_tool_runs
+it nas::auth::probe::tests::which_finds_programs_without_starting_one
 it nas::auth::tests::test_new_group
 it nas::auth::tests::test_new_user
 it nas::auth::tests::test_shadow_hash_verification_rejects_wrong_password
