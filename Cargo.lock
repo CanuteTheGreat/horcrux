@@ -3699,6 +3699,7 @@ version = "0.2.0-dev"
 dependencies = [
  "chrono",
  "horcrux-common",
+ "horcrux-helper",
  "hostname",
  "nix 0.29.0",
  "pwhash",
