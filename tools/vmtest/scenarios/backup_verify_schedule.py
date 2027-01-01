@@ -204,6 +204,7 @@ def define(args):
         m.phase("7. status without the web page")
         rc, txt = cli("backup verify-status")
         m.check("cli-verify-status", rc == 0 and '"failed": 6' in txt, txt[-300:])
+        # download-allow: reads the test machine's own metrics page over loopback, nothing is stored or run
         prom = n.succeed("curl -sk -H \"Authorization: Bearer $(cat /tmp/hx-token-https___127.0.0.1_443)\" https://127.0.0.1/metrics; true")
         gauge = lambda name: next((float(l.rsplit(" ", 1)[1]) for l in prom.splitlines() if l.startswith(name + " ")), None)  # noqa: E731
         m.check("metrics-verify-failed-is-6", gauge("horcrux_backup_verify_failed") == 6.0, str(gauge("horcrux_backup_verify_failed")))
