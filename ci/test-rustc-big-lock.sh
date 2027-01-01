@@ -9,8 +9,12 @@ export TMPDIR="$t" GITHUB_WORKSPACE="$(dirname "$here")" GITHUB_ENV="$t/env"
 cat > "$t/inner" <<'IN'
 #!/usr/bin/env bash
 echo "inner $*" >> "$TMPDIR/inner.log"
-shift  # the fake "rustc" argument
-exec sleep "$SLEEP"
+echo S >> "$TMPDIR/events"
+# MEET=1: stay until the other one has started too (up to 60 s, then the order shows that it never came); else stay long enough to be met
+n=0
+while [ "${MEET:-0}" = 1 ] && [ "$(grep -c S "$TMPDIR/events")" -lt 2 ] && [ $n -lt 600 ]; do sleep 0.1; n=$((n+1)); done
+[ "${MEET:-0}" = 1 ] || sleep 1
+echo E >> "$TMPDIR/events"
 IN
 chmod +x "$t/inner"
 RUSTC_WRAPPER="$t/inner" bash "$here/rustc-big-lock.sh" --install > /dev/null
@@ -23,19 +27,21 @@ RUSTC_WRAPPER="$here/rustc-big-lock.sh" bash "$here/rustc-big-lock.sh" --install
 : > "$GITHUB_ENV"; echo "RUSTC_WRAPPER=$t/inner2" >> "$GITHUB_ENV"
 RUSTC_WRAPPER="$here/rustc-big-lock.sh" bash "$here/rustc-big-lock.sh" --install > /dev/null
 grep -qx "RW_INNER_WRAPPER=$t/inner2" "$GITHUB_ENV" || { echo "FAIL: wrapper written to GITHUB_ENV not kept as inner"; exit 1; }
-export RW_INNER_WRAPPER="$t/inner" SLEEP=1
-start=$(date +%s.%N)
-bash "$here/rustc-big-lock.sh" rustc --crate-name horcrux_api &
-bash "$here/rustc-big-lock.sh" rustc --crate-name horcrux_ui &
-wait
-two=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.2f", a-b}')
-start=$(date +%s.%N)
-bash "$here/rustc-big-lock.sh" rustc --crate-name serde &
-bash "$here/rustc-big-lock.sh" rustc --crate-name tokio &
-wait
-other=$(awk -v a="$(date +%s.%N)" -v b="$start" 'BEGIN{printf "%.2f", a-b}')
-echo "big pair ${two}s (must be >= 2), other pair ${other}s (must be < 2)"
-awk -v a="$two" -v b="$other" 'BEGIN{exit !(a >= 1.9 && b < 1.9)}' || { echo "FAIL: serialisation"; exit 1; }
+export RW_INNER_WRAPPER="$t/inner"
+# The ORDER of starts and ends is checked, never seconds: on a runner whose clock was set right in the middle two serialised
+# seconds measured 1.67 (main run 74472, a Mac VM).
+pair() { # crate crate: both at once; prints the events in order, e.g. "S E S E" (one after the other) or "S S E E" (overlap)
+    : > "$t/events"
+    bash "$here/rustc-big-lock.sh" rustc --crate-name "$1" &
+    bash "$here/rustc-big-lock.sh" rustc --crate-name "$2" &
+    wait
+    tr '\n' ' ' < "$t/events" | sed 's/ $//'
+}
+two="$(MEET=0 pair horcrux_api horcrux_ui | tail -n1)"
+other="$(MEET=1 pair serde tokio | tail -n1)"
+echo "big pair: $two (must be S E S E), other pair: $other (must start with S S)"
+[ "$two" = "S E S E" ] || { echo "FAIL: serialisation: two big crates at the same time"; exit 1; }
+case "$other" in "S S "*) ;; *) echo "FAIL: serialisation: the other crates do not run in parallel"; exit 1;; esac
 [ "$(wc -l < "$t/inner.log")" = 4 ] || { echo "FAIL: inner wrapper not run for every compile"; exit 1; }
 # peak check (ci/rustc-peak.py): a "rustc" that holds 300 MB; limit 700 MB -> within 0.5 GiB -> warning; limit 4 GiB -> a line, no warning
 cat > "$t/fat" <<'FAT'
