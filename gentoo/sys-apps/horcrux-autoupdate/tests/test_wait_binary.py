@@ -57,6 +57,77 @@ class T(unittest.TestCase):
         c = self.m.plan_candidates("\n".join([FFMPEG] + OTHER))
         self.assertEqual(c, [("media-video/ffmpeg-8.1.4", "8.1.3-r1")])
 
+    def ebuild(self, repo, cp, ver, body):
+        cat, pn = cp.split("/")
+        d = f"{self.t.name}/var/db/repos/{repo}/{cat}/{pn}"
+        os.makedirs(d, exist_ok=True)
+        with open(f"{d}/{pn}-{ver}.ebuild", "w") as f:
+            f.write(body)
+
+    def test_only_what_really_compiles_is_held(self):
+        """run 72984 / PM 2026-12-31: a package that only unpacks, downloads or copies something finished is never held, and neither is anything of our overlay"""
+        self.m.ROOT = self.t.name
+        self.ebuild("gentoo", "media-video/ffmpeg", "8.1.4", "EAPI=8\ninherit multilib-minimal\nsrc_configure() { :; }\n")
+        self.ebuild("gentoo", "net-misc/vendor", "2.0", "EAPI=8\nQA_PREBUILT=\"opt/vendor/*\"\nsrc_install() { insinto /opt; doins -r . ; }\n")
+        self.ebuild("gentoo", "app-misc/files-only", "2.0", "EAPI=8\ninherit systemd\nsrc_install() { dobin foo; }\n")
+        self.ebuild("gentoo", "dev-libs/built", "2.0", "EAPI=8\ninherit cmake\n")
+        plan = "\n".join([FFMPEG,
+                          "[ebuild     U  ] net-misc/vendor-2.0::gentoo [1.0::gentoo]",
+                          "[ebuild     U  ] app-misc/files-only-2.0::gentoo [1.0::gentoo]",
+                          "[ebuild     U  ] dev-libs/built-2.0::gentoo [1.0::gentoo]",
+                          "[ebuild     U  ] acct-user/foo-1-r1::gentoo [1::gentoo]",
+                          "[ebuild     U  ] virtual/bar-2::gentoo [1::gentoo]",
+                          "[ebuild     U  ] app-emulation/horcrux-bin-0.2.0_pre202612311219::horcrux [0.1.0_p202612260008::horcrux]",
+                          "[ebuild     U  ] sys-apps/horcrux-core-1-r26::horcrux [1-r25::horcrux]"])
+        self.assertEqual([c for c, _ in self.m.plan_candidates(plan)], ["media-video/ffmpeg-8.1.4", "dev-libs/built-2.0"])
+
+    def test_a_hold_file_of_the_old_version_is_released_with_the_next_apply(self):
+        """the old rule held horcrux-bin (PM 2026-12-31); the next apply rewrites the mask from the plan, and the plan has no compile of ours"""
+        os.makedirs(os.path.dirname(self.m.MASK))
+        with open(self.m.MASK, "w") as f:
+            f.write("=app-emulation/horcrux-bin-0.2.0_pre202612311219\n=sys-apps/horcrux-core-1-r26\n")
+        plan = "[ebuild     U  ] app-emulation/horcrux-bin-0.2.0_pre202612311219::horcrux [0.1.0_p202612260008::horcrux]"
+        st = self.run_apply(plan)
+        self.assertEqual(st["waiting"], [])
+        self.assertFalse(os.path.exists(self.m.MASK))
+
+    def test_prune_releases_an_old_hold_of_our_overlay_without_a_plan(self):
+        self.m.ROOT = self.t.name
+        self.ebuild("horcrux", "app-emulation/horcrux-bin", "0.2.0_pre202612311219", "EAPI=8\n")
+        self.ebuild("gentoo", "media-video/ffmpeg", "8.1.4", "EAPI=8\nsrc_configure() { :; }\n")
+        os.makedirs(os.path.dirname(self.m.MASK))
+        with open(self.m.MASK, "w") as f:
+            f.write("# owned\n=app-emulation/horcrux-bin-0.2.0_pre202612311219\n=media-video/ffmpeg-8.1.4\n")
+        self.assertEqual(self.m.prune_mask(), ["app-emulation/horcrux-bin-0.2.0_pre202612311219"])
+        self.assertEqual([ln for ln in open(self.m.MASK) if ln.startswith("=")], ["=media-video/ffmpeg-8.1.4\n"])
+        os.remove(self.m.MASK)
+        with open(self.m.MASK, "w") as f:
+            f.write("# owned\n=app-emulation/horcrux-bin-0.2.0_pre202612311219\n")
+        self.m.prune_mask()
+        self.assertFalse(os.path.exists(self.m.MASK))
+
+    def test_the_sync_hook_says_one_plain_line_with_name_reason_and_date_only_when_something_is_held_newly(self):
+        import io
+        import contextlib
+        self.m.ROOT = self.t.name
+        self.plans = [FFMPEG]
+        def main(*a):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.m.apply_plan = self.plan
+                self.m.main(list(a))
+            return out.getvalue()
+        orig = self.m.apply
+        self.m.apply = lambda manual=False, plan=None: orig(manual=manual, plan=self.plan)
+        first = main("apply", "--quiet")
+        self.assertEqual(len(first.strip().splitlines()), 1, first)
+        self.assertIn("media-video/ffmpeg", first)
+        self.assertIn("would be compiled here", first)
+        self.assertRegex(first, r"since \d{4}-\d\d-\d\d")
+        self.assertEqual(main("apply", "--quiet"), "")          # nothing new: nothing printed
+        self.plans = []
+        self.assertEqual(main("apply", "--quiet"), "")
+
     def test_a_compile_waits_and_the_installed_version_stays(self):
         st = self.run_apply("\n".join([FFMPEG] + OTHER))
         self.assertEqual([w["new_cpv"] for w in st["waiting"]], ["media-video/ffmpeg-8.1.4"])

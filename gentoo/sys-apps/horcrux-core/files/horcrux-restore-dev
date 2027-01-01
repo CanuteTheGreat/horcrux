@@ -28,19 +28,115 @@ what those packages need are restored as well.
 A package re-merged this way keeps its headers from then on, so a second run finds nothing to do. Nothing else is touched, nothing is
 rebooted, and the tool never fails the caller (exit 0) unless --strict.
 
-  horcrux-restore-dev [--dry-run] [--all] [--strict] [--quiet] [--repair] [--root DIR]
+  horcrux-restore-dev [--dry-run] [--all] [--strict] [--quiet] [--repair] [--hook] [--force] [--root DIR]
      --repair   only put back what installed packages miss (a shared library), then stop
      --dry-run  print what would be restored          --all  every candidate, not only those the update needs
+     --hook     the call of the Portage post-sync hook: everything the tool says and every emerge output goes to /var/log/horcrux-restore-dev.log
+                (with a time stamp, the log is cut to its last 20000 lines); the terminal gets NOTHING on a normal sync, one plain line when
+                something was put back, one sentence when the owner has to act. A sync that changed nothing (same repositories, same world, same
+                installed packages, same binhost index as at the last clean run) is skipped at once. --force: do not skip.
+
+What "a package misses a shared library" means (missing_libs): only a program the host itself runs counts. NOT broken are the programs of a vendor tree
+(/opt/...), of another ABI (the Android/ARM tools inside android-studio), with their own library path (RPATH/RUNPATH found on disk) or declared
+QA_PREBUILT, and the SONAMEs of Android (libandroid.so, liblog.so ...). A NEEDED entry with a path (`/usr/lib64/lua/5.1/lpeg.so`) is looked up as that path.
+Every emerge of this tool runs in a clean environment (clean_env): Portage hands its hooks the whole computed configuration (USE_EXPAND values,
+PORTAGE_REPOSITORIES, USE, PORTAGE_DEBUG=0 ...) and a value in the environment wins over the files, so a plan made inside the hook was not the plan of a shell
+and /usr/bin/getuto switched its shell trace on (it takes any non-empty PORTAGE_DEBUG).
 """
 import argparse
+import bz2
+import fnmatch
+import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
 import time
 
+LOG = "/var/log/horcrux-restore-dev.log"
+LOG_KEEP = 20000
+STAMP = "var/lib/horcrux/restore-dev.json"
+TOOL_REV = "2026-12-31-quiet"           # a new tool version looks again once
+CTX = {"capture": False, "log": None}
+
+# What a shell has and Portage's hook environment adds to (settings.environ(): about 100 computed variables). Everything else is dropped.
+ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE")
+
+
+def clean_env(src=None):
+    """the environment a login shell gives `emerge`: no PORTAGE_DEBUG, no PORTAGE_REPOSITORIES/USE/USE_EXPAND of a running Portage, no LC_ALL"""
+    src = os.environ if src is None else src
+    env = {k: v for k, v in src.items() if k in ENV_KEEP or k.startswith("HX_")}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/root")
+    env["LC_MESSAGES"] = "C"            # the plan parsers and first_reason() read English
+    return env
+
+
+def log_line(*text):
+    """one line into the log (hook mode only)"""
+    if CTX["log"] is None:
+        return
+    try:
+        with open(CTX["log"], "a") as f:
+            f.write(time.strftime("%F %T ") + " ".join(str(t) for t in text) + "\n")
+    except OSError:
+        pass
+
+
+def log_block(text, limit=6000):
+    if CTX["log"] is None or not text:
+        return
+    try:
+        with open(CTX["log"], "a") as f:
+            f.write(text if len(text) <= limit else text[:limit // 2] + "\n[...]\n" + text[-limit // 2:])
+            if not text.endswith("\n"):
+                f.write("\n")
+    except OSError:
+        pass
+
+
+def trim_log(path, keep=LOG_KEEP):
+    try:
+        if os.path.getsize(path) < keep * 60:
+            return
+        with open(path, errors="replace") as f:
+            lines = f.readlines()
+        if len(lines) > keep:
+            with open(path, "w") as f:
+                f.writelines(lines[-keep:])
+    except OSError:
+        pass
+
+
+def run(argv, **kw):
+    """subprocess.run in a clean environment; in hook mode the output of the command goes to the log, never to the terminal"""
+    kw.setdefault("env", clean_env())
+    if CTX["capture"] and not kw.get("capture_output"):
+        kw["capture_output"] = True
+        kw["text"] = True
+    p = subprocess.run(argv, **kw)
+    if CTX["capture"]:
+        log_line("$", " ".join(argv)[:300], "-> rc", p.returncode)
+        log_block((p.stdout or "") + (p.stderr or "") if isinstance(p.stdout, str) or isinstance(p.stderr, str) else "")
+    return p
+
+
+def first_reason(text):
+    """the first USEFUL line of an emerge failure (the cause stands first: `!!! ... masked`, `The following ...`, `Multiple package instances`), not the last three
+    lines (those are `(dependency required by "@world" [argument])`)"""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for pat in (r"^!!! ", r"^\* Error", r"REQUIRED_USE", r"^The following", r"^Multiple package instances", r"masked by", r"conflict", r"^\[blocks", r"^emerge: "):
+        for ln in lines:
+            if re.search(pat, ln):
+                return ln[:240]
+    return (lines[0] if lines else "emerge gave no output")[:240]
+
 PLAN_TRIES = 3
 PLAN_WAIT = 20
+HOOK_PLAN_WAIT = 5      # inside the sync hook a plan that fails is tried again soon, and given up (the next sync tries again)
 PRUNED_LIST = "usr/share/horcrux/pruned-dev.list"
 # images built before the list existed: the C library loses its static pieces too (libc_nonshared.a, libpthread.a: every 32-bit multilib source build links them)
 ALWAYS = ("sys-libs/glibc", "llvm-core/llvm", "llvm-core/clang")      # + the LLVM/Clang headers (/usr/lib/llvm/N/include) that mesa_clc, mesa, rust-bin consumers compile against
@@ -208,16 +304,96 @@ def needed(cands, builds, deps_of):
     return want
 
 
+# the Android (bionic) libraries: they exist on a phone, never on the host (android-studio ships tools for four phone ABIs)
+BIONIC_SONAMES = frozenset(("libandroid.so", "liblog.so", "libc.so", "libm.so", "libdl.so", "libnativewindow.so", "libjnigraphics.so", "libmediandk.so",
+                            "libcamera2ndk.so", "libOpenSLES.so", "libaaudio.so"))
+NATIVE = {"x86_64": ("x86_64", "x86_32"), "amd64": ("x86_64", "x86_32"), "i686": ("x86_32",), "aarch64": ("arm_64", "arm_32"), "arm64": ("arm_64", "arm_32"),
+          "armv7l": ("arm_32",), "riscv64": ("riscv_64",), "ppc64le": ("ppc_64",)}
+
+
+def native_abis():
+    """the multilib categories (NEEDED.ELF.2 field 6) this machine runs; None = unknown machine, no judgement by ABI"""
+    return NATIVE.get(os.uname().machine)
+
+
+def qa_prebuilt(pkgdir):
+    """the QA_PREBUILT globs the ebuild declared (read from the package's saved build environment, which only the few packages with a
+    suspicious entry need)"""
+    out = []
+    for name, opener in (("environment.bz2", bz2.open), ("environment", open)):
+        f = os.path.join(pkgdir, name)
+        if not os.path.isfile(f):
+            continue
+        try:
+            with opener(f, "rt", errors="replace") as fh:
+                for ln in fh:
+                    m = re.match(r"(?:declare -[-a-zA-Z]+ )?QA_PREBUILT=(.*)$", ln)
+                    if m:
+                        val = m.group(1)
+                        quoted = re.findall(r"""["']([^"']+)["']""", val)
+                        out += quoted or val.replace("(", " ").replace(")", " ").split()
+        except (OSError, EOFError):
+            pass
+        break
+    return out
+
+
+def foreign(path, rpath, cat, so, abis, qa):
+    """True when a NEEDED entry is no judge of this package's health on THIS host: a vendor tree (/opt), a program of another ABI, a QA_PREBUILT file, an Android SONAME"""
+    if path.startswith("/opt/") or path.startswith("/usr/local/") or so in BIONIC_SONAMES:
+        return True
+    if cat and abis and cat not in abis:
+        return True
+    rel = path.lstrip("/")
+    return any(fnmatch.fnmatch(rel, g.lstrip("/")) for g in qa)
+
+
+def entry_resolves(root, path, rpath, so):
+    """a NEEDED name that is a PATH exists as that path; a bare SONAME is searched in the entry's own RPATH/RUNPATH ($ORIGIN = the directory of the file)"""
+    if "/" in so:
+        return os.path.lexists(os.path.join(root, so.lstrip("/")))
+    for d in (rpath or "").split(":"):
+        if not d:
+            continue
+        d = d.replace("${ORIGIN}", os.path.dirname(path)).replace("$ORIGIN", os.path.dirname(path)).replace("$LIB", "lib64").replace("${LIB}", "lib64")
+        if os.path.lexists(os.path.normpath(os.path.join(root, d.lstrip("/"), so))):
+            return True
+    return False
+
+
+def system_lib_dirs(root):
+    out = ["lib64", "usr/lib64", "lib", "usr/lib"]
+    try:
+        conf = os.path.join(root, "etc/ld.so.conf")
+        files = [conf] + sorted(os.path.join(root, "etc/ld.so.conf.d", n) for n in os.listdir(os.path.join(root, "etc/ld.so.conf.d")))
+    except OSError:
+        files = [os.path.join(root, "etc/ld.so.conf")]
+    for f in files:
+        try:
+            for ln in open(f):
+                ln = ln.split("#")[0].strip()
+                if ln.startswith("/"):
+                    out.append(ln.lstrip("/"))
+        except OSError:
+            pass
+    return out
+
+
 def missing_libs(root):
-    """{soname: {cat/pkg-ver}}: shared libraries that installed packages need (NEEDED.ELF.2) and no installed package provides on disk.
-    Used by broken_consumers. Originally: {cat/pkg: cat/pkg-ver} of installed packages whose binaries need a shared library (NEEDED.ELF.2 of the package database) that no installed
+    """{soname: {cat/pkg-ver}}: shared libraries that programs of installed packages need (NEEDED.ELF.2) and nothing provides on this host.
+    Not a gap: a library some installed package owns (CONTENTS) or that stands in a system library directory (ld.so.conf); an entry of a vendor tree,
+    another ABI, a QA_PREBUILT file or an Android SONAME (foreign); a SONAME found through the entry's own RPATH; a NEEDED path (`/usr/lib64/lua/5.1/lpeg.so`)
+    that exists as that path. Used by broken_consumers. Originally: {cat/pkg: cat/pkg-ver} of installed packages whose binaries need a shared library that no installed
     package provides on disk any more. Restoring the headers of a library from the binhost installs the binhost's NEWER version, and the old soname goes
     with it: nightly 13186 lost libnghttp3.so.9 that way and net-misc/curl (so git-remote-https, so every later `emaint sync`) stopped working until
-    the real update, which never got to run"""
+    the real update, which never got to run. The measured false alarms of 2026-12-31 (an owner desktop: android-studio, davinci-resolve, neovim) were all foreign
+    or path entries: every sync reinstalled android-studio."""
     base = os.path.join(root, "var/db/pkg")
-    need = {}
     if not os.path.isdir(base):
         return {}
+    abis = native_abis()
+    entries = []        # (so, cat/pkg-ver, path, rpath, abi category)
+    names = set()
     for cat in os.listdir(base):
         for pv in os.listdir(os.path.join(base, cat)):
             nf = os.path.join(base, cat, pv, "NEEDED.ELF.2")
@@ -228,12 +404,15 @@ def missing_libs(root):
                     for ln in f:
                         parts = ln.rstrip("\n").split(";")
                         if len(parts) >= 5:
+                            path, rpath, cat_abi = parts[1], parts[3], (parts[5].strip() if len(parts) > 5 else "")
                             for so in parts[4].split(","):
                                 if so:
-                                    need.setdefault(so, set()).add(f"{cat}/{pv}")
+                                    entries.append((so, f"{cat}/{pv}", path, rpath, cat_abi))
+                                    if "/" not in so:
+                                        names.add(so)
             except OSError:
                 pass
-    if not need:
+    if not entries:
         return {}
     provided = set()
     for cat in os.listdir(base):
@@ -244,9 +423,28 @@ def missing_libs(root):
             with open(cf, errors="surrogateescape") as f:
                 for ln in f:
                     p = entry_path(ln)
-                    if p and os.path.basename(p) in need and os.path.basename(p) not in provided and os.path.lexists(os.path.join(root, p.lstrip("/"))):
+                    if p and os.path.basename(p) in names and os.path.basename(p) not in provided and os.path.lexists(os.path.join(root, p.lstrip("/"))):
                         provided.add(os.path.basename(p))
-    return {so: pvs for so, pvs in need.items() if so not in provided}
+    sysdirs = None
+    qa_cache = {}
+    out = {}
+    for so, pv, path, rpath, cat_abi in entries:
+        if "/" not in so:
+            if so in provided:
+                continue
+            if sysdirs is None:
+                sysdirs = system_lib_dirs(root)
+            if any(os.path.lexists(os.path.join(root, d, so)) for d in sysdirs):
+                provided.add(so)
+                continue
+        if entry_resolves(root, path, rpath, so):
+            continue
+        if pv not in qa_cache:       # read lazily: only a package with a suspicious entry
+            qa_cache[pv] = qa_prebuilt(os.path.join(base, pv))
+        if foreign(path, rpath, cat_abi, so, abis, qa_cache[pv]):
+            continue
+        out.setdefault(so, set()).add(pv)
+    return out
 
 
 MARKER = "/run/horcrux-package-update"
@@ -360,14 +558,14 @@ def would_break(cpvs, index, provided):
 
 def plan_of(args, root="/", runner=None):
     """(ok, cat/pkg-ver of every binary a pretend merge of args would install, in merge order)"""
-    p = (runner or subprocess.run)(args + ["--pretend", "--quiet"], capture_output=True, text=True)
+    p = (runner or run)(args + ["--pretend", "--quiet"], capture_output=True, text=True)
     return p.returncode == 0, plan_binary_cpvs(p.stdout or ""), (p.stdout or "") + (p.stderr or "")
 
 
 def safe_binary_merge(atoms, say, root="/", runner=None, index=None, provided=None):
     """Merge binaries of `atoms` (from the binhost, with their declared dependencies: a library comes before its users) after proving that
     every binary the merge would install finds its shared libraries. Atoms whose plan is not safe are left out and named. Returns (merged, skipped)."""
-    runner = runner or subprocess.run       # looked up at call time (tests patch it)
+    runner = runner or run       # looked up at call time (tests patch subprocess.run)
     base = ["emerge", "--oneshot", "--usepkgonly", "--getbinpkg", "--color=n", "--nospinner", "--quiet-build=y"]
     index = index if index is not None else binhost_index(root)
     provided = provided if provided is not None else provided_sonames(root)
@@ -481,15 +679,15 @@ def repair_consumers(fix, say, root, a_root):
     prov = binhost_providers(root, miss)
     if prov:
         say("missing " + ", ".join(sorted(miss)) + ": installing " + " ".join(sorted(set(prov.values()))))
-        subprocess.run(base + ["--nodeps", "--usepkgonly"] + sorted(set(prov.values())))
+        run(base + ["--nodeps", "--usepkgonly"] + sorted(set(prov.values())))
     if left():
         # binaries only: a consumer with no binary would be COMPILED here without a single dependency (vte: no cairo, thermald: no libevdev) and fail
-        subprocess.run(base + ["--nodeps", "--usepkgonly"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
+        run(base + ["--nodeps", "--usepkgonly"] + [a2 for cp in fix for a2 in slot_atoms(a_root, cp)])
     if left():
         say("still broken after the provider and consumer reinstall, trying the consumers with their dependencies: " + " ".join(sorted(left())))
         # one consumer at a time: a binary that is masked (USE mismatch) must not hold back the others
         for cp in sorted(left()):
-            subprocess.run(base + ["--usepkgonly"] + slot_atoms(a_root, cp))
+            run(base + ["--usepkgonly"] + slot_atoms(a_root, cp))
     return not left()
 
 
@@ -526,37 +724,162 @@ def portage_deps():
     return deps_of
 
 
+def broken_before_pvs(root):
+    """cat/pkg-ver of every installed package that has a real library gap"""
+    return sorted({pv for pvs in missing_libs(root).values() for pv in pvs})
+
+
+def owner_repair(a, pkgs):
+    """the one sentence for the owner: what is wrong and what to do"""
+    names = " ".join(pkgs)
+    CTX["notice"](f"{names} need(s) a shared library that is missing and no matching package of the binhost could put it back: "
+                  f"run `emerge --oneshot {names}` (details: {a.log if CTX['log'] else LOG})")
+
+
+def fingerprint(root):
+    """what the plan and the candidates depend on: repositories (git HEAD / timestamp.chk), the world file, the installed packages (mtime of every category
+    directory of the package database), the binhost indexes and this tool's revision. Same fingerprint as at the last clean run = nothing to look at."""
+    h = hashlib.sha256()
+    h.update(TOOL_REV.encode())
+    rp = os.path.join(root, "var/db/repos")
+    try:
+        names = sorted(os.listdir(rp))
+    except OSError:
+        names = []
+    for n in names:
+        d = os.path.join(rp, n)
+        item = n
+        try:
+            head = open(os.path.join(d, ".git/HEAD")).read().strip()
+            if head.startswith("ref: "):
+                ref = head[5:]
+                try:
+                    head = open(os.path.join(d, ".git", ref)).read().strip()
+                except OSError:
+                    head = next((ln.split()[0] for ln in open(os.path.join(d, ".git/packed-refs")) if ln.rstrip().endswith(" " + ref)), head)
+            item += " git " + head
+        except OSError:
+            try:
+                item += " ts " + open(os.path.join(d, "metadata/timestamp.chk")).read().strip()
+            except OSError:
+                item += " mtime %d" % os.stat(d).st_mtime
+        h.update(item.encode() + b"\n")
+    for f in ("var/lib/portage/world", "var/lib/portage/world_sets"):
+        try:
+            h.update(open(os.path.join(root, f), "rb").read())
+        except OSError:
+            pass
+    base = os.path.join(root, "var/db/pkg")
+    try:
+        for cat in sorted(os.listdir(base)):
+            h.update(f"{cat} {os.stat(os.path.join(base, cat)).st_mtime_ns}\n".encode())
+    except OSError:
+        pass
+    for dp, _dirs, files in sorted(os.walk(os.path.join(root, "var/cache/edb/binhost"))):
+        if "Packages" in files:
+            st = os.stat(os.path.join(dp, "Packages"))
+            h.update(f"{dp} {st.st_mtime_ns} {st.st_size}\n".encode())
+    return h.hexdigest()
+
+
+def load_stamp(root):
+    try:
+        return json.load(open(os.path.join(root, STAMP)))
+    except (OSError, ValueError):
+        return {}
+
+
+def save_stamp(root, data):
+    path = os.path.join(root, STAMP)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path + ".new", "w") as f:
+            json.dump(data, f)
+        os.replace(path + ".new", path)
+    except OSError:
+        pass
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--all", action="store_true")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--quiet", action="store_true")
+    ap.add_argument("--hook", action="store_true", help="the Portage post-sync hook: log everything, print only what the owner needs, skip when nothing changed")
+    ap.add_argument("--force", action="store_true", help="with --hook: do not skip an unchanged state")
+    ap.add_argument("--log", default=LOG, help=argparse.SUPPRESS)
     ap.add_argument("--repair", action="store_true", help="only put back what installed packages miss (a shared library), then stop")
     ap.add_argument("--root", default="/")
     ap.add_argument("--build", action="append", default=[], metavar="CAT/PF",
                     help="restore what THIS source build needs (called by the Portage hook right before the build, so a build that was not in the plan "
                          "- the binhost lagged, the index changed between plan and run, no sync came first - still finds the headers it compiles against)")
     a = ap.parse_args(argv)
-    say = (lambda *x: None) if a.quiet else (lambda *x: print("horcrux-restore-dev:", *x, flush=True))
     if os.geteuid() != 0 and not a.dry_run and a.root == "/":
         print("horcrux-restore-dev: must run as root", file=sys.stderr)
         return 2
-    rc = 0
-    with Marker("horcrux-restore-dev is putting packages back (development files, libraries)", a.root if not a.dry_run else "/nonexistent"):
-        return _main(a, say)
+    CTX["capture"], CTX["log"] = False, None
+    if a.hook:
+        # in-process Portage (portage_deps) reads os.environ too: the whole computed configuration of the sync that called us would win over /etc/portage
+        old = dict(os.environ)
+        os.environ.clear()
+        os.environ.update(clean_env(old))
+        CTX["capture"], CTX["log"] = True, a.log
+        trim_log(a.log)
+        say = lambda *x: log_line(*x)
+
+        def notice(*x):
+            log_line("NOTICE", *x)
+            print("horcrux-restore-dev:", *x, flush=True)
+    else:
+        say = (lambda *x: None) if a.quiet else (lambda *x: print("horcrux-restore-dev:", *x, flush=True))
+        notice = say
+    CTX["notice"] = notice
+    CTX["stamp"] = None
+    try:
+        if a.hook and not a.force and not a.dry_run and not a.build and not a.repair:
+            fp = fingerprint(a.root)
+            if load_stamp(a.root).get("clean") == fp:
+                say("nothing changed since the last clean run (repositories, world, installed packages, binhost index): skipped")
+                return 0
+        with Marker("horcrux-restore-dev is putting packages back (development files, libraries)", a.root if not a.dry_run else "/nonexistent"):
+            return _main(a, say)
+    finally:
+        CTX["capture"], CTX["log"] = False, None
 
 
 def _main(a, say):
+    CTX["did"], CTX["clean"], CTX["restored"] = False, True, 0
+    rc = _work(a, say)
+    if CTX["restored"]:
+        CTX["notice"](f"put back the development files of {CTX['restored']} package(s) for the coming update (details: {a.log if CTX['log'] else LOG})")
+    if a.hook and not a.dry_run and not a.build and not a.repair and rc == 0 and CTX["clean"] and not broken_consumers(a.root) and not load_stamp(a.root).get("repair_failed"):
+        save_stamp(a.root, {"clean": fingerprint(a.root), "at": int(time.time())})
+    return rc if a.strict else 0
+
+
+def _work(a, say):
     rc = 0
     try:
         broken_before = set(broken_consumers(a.root)) if not a.dry_run else set()
         if broken_before:
             # an earlier run that was interrupted (ssh dropped, the sync killed, power loss) left packages without a library they need: nightly 15251 lost
             # libnghttp3.so.9 that way and git-remote-https, so every later `emaint sync`, stayed broken until someone repaired it by hand. Repair first.
-            say("installed packages already miss a shared library (an interrupted restore?), repairing from the binhost: " + " ".join(sorted(broken_before)))
-            if not repair_consumers(sorted(broken_before), say, a.root, a.root):
-                say("repair incomplete: " + " ".join(sorted(broken_consumers(a.root))))
+            # (only REAL gaps get here: missing_libs ignores vendor trees, other ABIs, own library paths, QA_PREBUILT and Android SONAMEs)
+            pvs = sorted(set(broken_before_pvs(a.root)))
+            if CTX["log"] and load_stamp(a.root).get("repair_failed") == pvs:
+                say("the repair of " + " ".join(pvs) + " failed before and nothing changed since: not tried again")
+                owner_repair(a, sorted(broken_before))
+            else:
+                say("installed packages miss a shared library (an interrupted restore?), repairing from the binhost: " + " ".join(sorted(broken_before)))
+                if repair_consumers(sorted(broken_before), say, a.root, a.root):
+                    CTX["notice"]("repaired the missing shared library of " + " ".join(sorted(broken_before)) + " from the binhost")
+                    CTX["did"] = True
+                else:
+                    say("repair incomplete: " + " ".join(sorted(broken_consumers(a.root))))
+                    if CTX["log"]:
+                        save_stamp(a.root, {"repair_failed": sorted(set(broken_before_pvs(a.root)))})
+                    owner_repair(a, sorted(broken_consumers(a.root)))
             broken_before = set(broken_consumers(a.root))
         if a.repair:
             return 0 if not broken_before else 1
@@ -581,15 +904,16 @@ def _main(a, say):
             # the plan can fail transiently while the hook runs right after a sync (nightly 15042: the hook returned in seconds, restored nothing, and the
             # update's criu build lacked protobuf-c.h): try again a few times, and always say why a plan was given up
             for attempt in range(PLAN_TRIES):
-                p = subprocess.run(["emerge", "--pretend", "--quiet", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"],
+                p = run(["emerge", "--pretend", "--quiet", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"],
                                    capture_output=True, text=True)
                 if p.returncode == 0:
                     break
-                say(f"plan try {attempt + 1}/{PLAN_TRIES} failed (rc {p.returncode}): " + " | ".join((p.stdout + p.stderr).strip().splitlines()[-3:])[:400])
+                say(f"plan try {attempt + 1}/{PLAN_TRIES} failed (rc {p.returncode}): " + first_reason((p.stdout or "") + (p.stderr or "")))
                 if attempt + 1 < PLAN_TRIES:
-                    time.sleep(PLAN_WAIT)
+                    time.sleep(HOOK_PLAN_WAIT if CTX["log"] else PLAN_WAIT)
             if p.returncode != 0:
-                say("the update does not resolve yet (nothing to base the restore on): skipped")
+                say("the update does not resolve here (" + first_reason((p.stdout or "") + (p.stderr or "")) + "); nothing to base the restore on: skipped")
+                CTX["clean"] = False       # looked at again with the next sync
                 return 0
             builds = plan_source_builds(p.stdout)
             # EVERY package the plan takes as a binary can turn into a compile before it is merged: the binhost lags the tree, its index changes between this
@@ -605,7 +929,7 @@ def _main(a, say):
         # only what the binhost has a binary for: a missing binary would be a source build of its own, without its dependencies' headers
         base = ["emerge", "--oneshot", "--nodeps", "--usepkg", "--getbinpkg", "--color=n", "--nospinner"]
         every = sorted(a for cp in want for a in slot_atoms(a_root, cp))
-        pp = subprocess.run(base + ["--pretend", "--quiet"] + every, capture_output=True, text=True)
+        pp = run(base + ["--pretend", "--quiet"] + every, capture_output=True, text=True)
         have = set(binary_atoms(pp.stdout))
         atoms = [a for a in every if a.split(":")[0] in have]
         if len(atoms) < len(want):
@@ -626,9 +950,11 @@ def _main(a, say):
         if atoms:
             # dependencies and order come from the binaries themselves, and nothing is merged that would leave a program without a library
             merged, skipped = safe_binary_merge(atoms, say, a.root)
+            CTX["restored"] += len(merged)
             if skipped:
                 say(f"{len(skipped)} left slimmed because their binary would break a program: " + " ".join(skipped))
                 rc = rc or 1
+                CTX["clean"] = False
             late = sorted(set(broken_consumers(a.root)) - broken_before)
             if late:     # not expected any more; a gap is closed right here, before any long source build below
                 say("a library is missing after the merge, repairing at once: " + " ".join(late))
@@ -637,10 +963,12 @@ def _main(a, say):
         full = ["emerge", "--oneshot", "--usepkg", "--getbinpkg", "--with-bdeps=y", "--keep-going", "--color=n", "--nospinner", "--quiet-build=y"]
         for cp in src:
             say(f"no binary for {cp}: building it now with its dependencies (its headers are needed by a package built earlier)")
-            p = subprocess.run(full + slot_atoms(a_root, cp))
+            p = run(full + slot_atoms(a_root, cp))
             if p.returncode != 0:
                 say(f"{cp}: emerge returned {p.returncode}")
                 rc = p.returncode
+            else:
+                CTX["restored"] += 1
         for cp in want.intersection(REQUIRED_HEADERS):
             for header in REQUIRED_HEADERS[cp]:
                 if not os.path.isfile(os.path.join(a.root, "usr/include", header)):
@@ -658,8 +986,9 @@ def _main(a, say):
                 break
     except Exception as e:  # never break the update flow
         say(f"error: {e}")
+        CTX["clean"] = False
         rc = 1
-    return rc if a.strict else 0
+    return rc
 
 
 if __name__ == "__main__":

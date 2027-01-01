@@ -1530,6 +1530,10 @@ def _do_run(conf, reason="manual", runner=None):
                 st["steps"]["etc-update"] = rc
                 if rc != 0:
                     fail("etc-update", "etc-update failed: " + " | ".join(tail[-3:]))
+            if failed_step is None and os.path.exists("/usr/libexec/horcrux-keyring-pam"):
+                # ETC_UPDATE=all replaces edited files: a pambase update then brings back the keyring lines of system-local-login that the GNOME edition removed on
+                # purpose (two keyring daemons at a GDM login, the first before /run/user/UID exists). Idempotent, prints one line only when it repaired something.
+                runner(prio(["/usr/libexec/horcrux-keyring-pam", "fix"]), log)
             if failed_step is None:
                 st["config_updates_pending"] = count_config_updates()
             # the update replaced the manager's program: run the new one (guests keep running; waits while somebody uses it)

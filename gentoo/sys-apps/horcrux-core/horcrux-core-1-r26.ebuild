@@ -81,6 +81,14 @@ KEYWORDS="amd64 arm64"
 #   virtual GPUs, none, vfio-pci passthrough), written as a Portage profile layer so the administrator's make.conf still wins, with the exceptions
 #   (hwloc, mutter) and the pins that keep libdrm/libclc on the flag set the binary host builds. Every install, headless included: a headless GPU node
 #   needs `hashcat`/CUDA tools built the right way too. `horcrux doctor` shows the result.
+# horcrux-restore-dev + postsync-restore-dev (-r26, an owner desktop, 2026-12-31: "eix-sync has warnings"): the post-sync hook is right and quiet. (1) missing_libs no longer calls a
+#   vendor tree (/opt), another ABI (android-studio's phone tools), a QA_PREBUILT file, an Android SONAME (libandroid.so, liblog.so) or a file with its own
+#   RPATH/RUNPATH a broken package, and a NEEDED entry with a path (neovim: /usr/lib64/lua/5.1/lpeg.so) is looked up as that path: the false "installed packages
+#   already miss a shared library, repairing" and the reinstall of android-studio at every sync are gone; real damage is still found and repaired. (2) Every emerge
+#   of the tool runs in a clean environment (Portage hands its hooks PORTAGE_DEBUG=0, which turned /usr/bin/getuto's shell trace on: 700 lines) and its output goes
+#   to /var/log/horcrux-restore-dev.log; the terminal gets nothing on a normal sync, one line when something was put back, one sentence when the owner has to act.
+#   (3) a plan that fails logs its first useful line, not the last three. (4) a sync that changed nothing (repositories, world, installed packages, binhost index)
+#   is skipped at once; a repair that failed is not tried again at every sync.
 # horcrux-restore-dev (-r19): a library that goes missing during the restore (libnghttp3.so.9: git-remote-https and so every `emaint sync` broke after an
 #   interrupted run, nightly 15251) is repaired from the binhost WITH its dependencies, also at the start of the next run, not only the consumer alone.
 # horcrux-restore-dev (-r20, upgrade-path nightly 60222): a source build the tool itself has to make (no binary anywhere) runs with its dependencies and build

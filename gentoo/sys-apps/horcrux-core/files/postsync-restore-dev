@@ -1,6 +1,8 @@
 #!/bin/sh
 # sys-apps/horcrux-core: after every tree sync (emaint sync / emerge --sync, so also the manual `emerge --sync; emerge -avuUND @world`), put back the
 # development files the slimmed image lacks, for the source builds the coming update will do. See /usr/sbin/horcrux-restore-dev. Never fails the sync.
-# the tool never fails the sync, but it must not be silent either: a hook that skipped left no trace (nightly 15042), so its output is kept
-[ -x /usr/sbin/horcrux-restore-dev ] && /usr/sbin/horcrux-restore-dev 2>&1 | tee -a /var/log/horcrux-restore-dev.log
+# --hook: the tool keeps its own log (/var/log/horcrux-restore-dev.log: what it did, every emerge output, why a plan was given up), prints NOTHING on a
+# normal sync, one plain line when it put something back, one sentence when the owner has to act, and skips a sync that changed nothing.
+# It runs its emerge calls in a clean environment (Portage's hook environment carries PORTAGE_DEBUG=0, which switched /usr/bin/getuto's shell trace on).
+[ -x /usr/sbin/horcrux-restore-dev ] && /usr/sbin/horcrux-restore-dev --hook
 exit 0

@@ -9,6 +9,10 @@ DESCRIPTION="Automatic Portage updates for every Horcrux install: daily sync + @
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r21 (an owner desktop, 2026-12-31, quiet post-sync hooks): 65-horcrux-wait-binary runs `horcrux-wait-binary apply --quiet` (one line with name, reason and date only when something is
+#   held that was not held before; only what really COMPILES here is held: never a -bin, QA_PREBUILT, a file-only package or anything of our overlay; pkg_postinst releases an old hold; horcrux-autoupdate repairs the GNOME keyring PAM stack after etc-update), the plan runs in a clean environment (Portage's hook environment made it fail where a shell's did not) and a plan that does not resolve names its
+#   first useful line. 50-horcrux-md5-cache marks a repository with a generated md5-cache `volatile = true` (/etc/portage/repos.conf/zz-horcrux-volatile.conf):
+#   Portage's git sync ran `git clean -x` on every non-volatile repository and deleted the cache at each sync ("Removing metadata/md5-cache/" x4).
 LICENSE="MIT"
 SLOT="0"
 KEYWORDS="amd64 arm64"
@@ -96,5 +100,7 @@ pkg_postinst() {
 	else
 		elog "Scheduled through /etc/cron.d/horcrux-autoupdate: make sure cronie runs (rc-update add cronie default)."
 	fi
+	# a hold of the old rule (it held app-emulation/horcrux-bin, whose binary the binhost never carries) is released at once, without a plan
+	"${EROOT}"/usr/sbin/horcrux-wait-binary prune || true
 	elog "Status: horcrux-autoupdate status | check. Settings: /etc/horcrux/autoupdate.conf. It never reboots: see /var/lib/horcrux-autoupdate/reboot-required."
 }

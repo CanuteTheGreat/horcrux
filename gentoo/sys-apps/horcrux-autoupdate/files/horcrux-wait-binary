@@ -20,6 +20,7 @@ The next run starts from scratch: a binary that arrived is no longer planned as 
 
   horcrux-wait-binary apply [--manual]   plan, write the mask and the state, print what waits
   horcrux-wait-binary status [--json]    what waits now (from the state of the last apply)
+  horcrux-wait-binary prune              drop the holds the rule of today does not allow (no plan; run by the package's pkg_postinst)
   horcrux-wait-binary release            remove every hold
 """
 import glob
@@ -50,9 +51,35 @@ def now():
     return int(time.time())
 
 
+ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "LANG", "TZ", "http_proxy", "https_proxy", "ftp_proxy", "all_proxy", "no_proxy",
+            "HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE", "REQUESTS_CA_BUNDLE")
+
+
+def clean_env(src=None):
+    """the environment of a shell. Portage hands its sync hooks the whole computed configuration (USE, USE_EXPAND values, PORTAGE_REPOSITORIES, PORTAGE_DEBUG=0 ...);
+    a value in the environment wins over /etc/portage, so a plan made in the hook differed from the plan of the same command in a shell, and /usr/bin/getuto
+    turned its shell trace on (any non-empty PORTAGE_DEBUG). Only a shell's variables are kept."""
+    src = os.environ if src is None else src
+    env = {k: v for k, v in src.items() if k in ENV_KEEP or k.startswith("HX_")}
+    env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+    env.setdefault("HOME", "/root")
+    env["LC_MESSAGES"] = "C"
+    return env
+
+
+def first_reason(text):
+    """the first USEFUL line of a failed plan (the cause stands first), not the last lines (`(dependency required by "@world" [argument])`)"""
+    lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
+    for pat in (r"^!!! ", r"^\* Error", r"REQUIRED_USE", r"^The following", r"^Multiple package instances", r"masked by", r"conflict", r"^\[blocks", r"^emerge: "):
+        for ln in lines:
+            if re.search(pat, ln):
+                return ln[:240]
+    return (lines[0] if lines else "emerge gave no output")[:240]
+
+
 def sh(argv, timeout=1800):
     try:
-        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=clean_env())
         return p.returncode, p.stdout + p.stderr
     except (OSError, subprocess.TimeoutExpired) as e:
         return 127, str(e)
@@ -85,6 +112,32 @@ def vercmp(a, b):
         return (ka > kb) - (ka < kb)
 
 
+NO_COMPILE_CATEGORIES = ("acct-user", "acct-group", "virtual", "sec-keys")
+BUILD_ECLASSES = r"(autotools|cmake|meson|cargo|go-module|distutils-r1|toolchain|linux-mod|qt[56]-build|kde\.org|ecm|gnome2|waf-utils|scons-utils|haskell-cabal|ruby-ng|java-pkg|dotnet|mono|font|elisp|texlive|perl-module|python-r1|rust)"
+BUILD_WORDS = re.compile(r"\b(src_compile|src_configure|emake|econf|emesonargs|eninja|cmake_src_|cargo_src_|edo make|meson_src_)\b")
+INHERIT = re.compile(r"^inherit\s+(.*)$", re.M)
+
+
+def compiles(cp, ver, repo):
+    """False when the ebuild only unpacks, downloads or copies something that is finished (nothing is compiled, so there is nothing to wait for): a `-bin`, a
+    package with QA_PREBUILT, a file-only package (no compile phase, no build eclass), users/groups/virtuals/keys. True when it does, AND when the ebuild cannot be
+    read (the plan said a compile: without proof of the contrary the old rule stays)."""
+    cat, pn = cp.split("/", 1)
+    if cat in NO_COMPILE_CATEGORIES or pn.endswith("-bin"):
+        return False
+    try:
+        with open(f"{ROOT}/var/db/repos/{repo}/{cat}/{pn}/{pn}-{re.sub(r'::.*$', '', ver)}.ebuild", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return True
+    if "QA_PREBUILT" in text:
+        return False
+    inh = " ".join(INHERIT.findall(text))
+    if BUILD_WORDS.search(text) or re.search(r"(^|\s)" + BUILD_ECLASSES + r"(\s|$)", inh):
+        return True
+    return False
+
+
 def plan_candidates(text):
     """[(cat/pkg-ver, installed ver or None)] of the `[ebuild` lines that REPLACE an installed version with a ::gentoo ebuild (a compile of an update)"""
     out = []
@@ -96,7 +149,7 @@ def plan_candidates(text):
         cp, ver = split_cpv(cpv)
         if repo not in REPOS or not old or "U" not in flags or "N" in flags or "D" in flags:
             continue
-        if re.search(r"-bin$", cp):
+        if re.search(r"-bin$", cp) or not compiles(cp, ver, repo):
             continue
         out.append((cpv, old))      # Portage prints only the version in the brackets, e.g. [8.1.3-r1:0/60::gentoo]
     return out
@@ -171,12 +224,40 @@ def write_mask(held):
     write_atomic(MASK, HEADER + "".join(f"={cpv}\n" for cpv in sorted(held)))
 
 
+def prune_mask():
+    """drop every hold of the mask file that the rule of today does not allow (a package of another repository than ::gentoo, a -bin, a package that compiles nothing).
+    No plan, no emerge: safe inside pkg_postinst. Returns the dropped cpvs. The old rule held app-emulation/horcrux-bin (our overlay never has a binary on the binhost)."""
+    try:
+        lines = open(MASK).read().splitlines()
+    except OSError:
+        return []
+    keep, dropped = [], []
+    for ln in lines:
+        m = re.match(r"^=(\S+)", ln)
+        if not m:
+            keep.append(ln)
+            continue
+        cp, ver = split_cpv(m.group(1))
+        repos = [r for r in (os.listdir(ROOT + "/var/db/repos") if os.path.isdir(ROOT + "/var/db/repos") else []) if os.path.isdir(f"{ROOT}/var/db/repos/{r}/{cp}")]
+        if (repos and not any(r in REPOS for r in repos)) or re.search(r"-bin$", cp) or cp.startswith("app-emulation/horcrux") or cp.startswith("sys-apps/horcrux") \
+                or not compiles(cp, ver, next((r for r in repos if r in REPOS), "gentoo")):
+            dropped.append(m.group(1))
+        else:
+            keep.append(ln)
+    if dropped:
+        if any(ln.startswith("=") for ln in keep):
+            write_atomic(MASK, "\n".join(keep) + "\n")
+        else:
+            write_mask(set())
+    return dropped
+
+
 def say(waiting, ts=None):
     n = len(waiting)
     if not n:
         return "no update waits for its ready-made package"
-    names = ", ".join(f"{w['cp']} {w['installed']} -> {w['new']}" for w in waiting[:4]) + (", ..." if n > 4 else "")
-    return f"{n} update{'s' if n != 1 else ''} wait{'s' if n == 1 else ''} for {'its' if n == 1 else 'their'} ready-made package ({names}); the installed version stays and it is taken when the binary is published, at the latest after {conf_days()} days"
+    names = ", ".join(f"{w['cp']} {w['installed']} -> {w['new']}" + (f", since {time.strftime('%Y-%m-%d', time.gmtime(w['first_seen']))}" if w.get("first_seen") else "") for w in waiting[:4]) + (", ..." if n > 4 else "")
+    return f"{n} update{'s' if n != 1 else ''} wait{'s' if n == 1 else ''} for {'its' if n == 1 else 'their'} ready-made package ({names}): it would be compiled here, and no binary for this machine's USE is published yet; the installed version stays and it is taken when the binary is published, at the latest after {conf_days()} days"
 
 
 # ---------------------------------------------------------------- apply
@@ -204,7 +285,7 @@ def apply(manual=False, plan=sh):
                 st["not_held"].append({"cpv": bad, "why": "holding it breaks the update plan"})
                 write_mask(held)
                 continue
-            st["error"] = "the update does not resolve; nothing is held"
+            st["error"] = "the update does not resolve here (" + first_reason(text) + "); nothing is held"
             break
         new = [(cpv, old) for cpv, old in plan_candidates(text) if cpv not in held and cpv not in skipped]
         if not new:
@@ -240,10 +321,21 @@ def main(argv=None):
         if os.geteuid() != 0 and not ROOT:
             print("horcrux-wait-binary: must run as root", file=sys.stderr)
             return 2
+        before = sorted(w["new_cpv"] for w in load_state().get("waiting", []))
         st = apply(manual="--manual" in a)
+        if "--quiet" in a:
+            # the sync hook: a normal sync prints nothing; one line when the set of waiting updates changed. A plan that does not resolve is in the state
+            # (`status`, the log) and is not for the owner to act on.
+            if st["waiting"] and sorted(w["new_cpv"] for w in st["waiting"]) != before:
+                print(say(st["waiting"]))
+            return 0
         print(say(st["waiting"]) + ("; " + st["error"] if st.get("error") else ""))
         for n in st["not_held"]:
             print(f"  not held: {n['cpv']}: {n['why']}")
+        return 0
+    if cmd == "prune":
+        for c in prune_mask():
+            print(f"horcrux-wait-binary: released {c} (not a compile of this machine)")
         return 0
     if cmd == "release":
         write_mask(set())

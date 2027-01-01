@@ -304,7 +304,11 @@ def booted_host():
 
 def effective_video_cards():
     try:
-        out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], capture_output=True, text=True, timeout=60)
+        # a shell's environment: inside Portage's post-sync hook the environment holds the VIDEO_CARDS Portage computed BEFORE this hook rewrote the
+        # settings, and an environment value wins over the files (so the answer never showed a change that was just written)
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "TERM", "TMPDIR") or k.startswith("HX_")}
+        env.setdefault("PATH", "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+        out = subprocess.run(["portageq", "envvar", "VIDEO_CARDS"], capture_output=True, text=True, timeout=60, env=env)
         return sorted(out.stdout.split()) if out.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None

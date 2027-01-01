@@ -86,6 +86,33 @@ class Md5CacheHook(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("egencache", r.stderr)
 
+    def test_repository_with_a_generated_cache_is_marked_volatile_so_the_sync_keeps_it(self):
+        """Portage's git sync runs `git clean -x` on a non-volatile repository: the cache was deleted at every sync ("Removing metadata/md5-cache/")"""
+        confd = os.path.join(self.t.name, "repos.conf")
+        os.makedirs(confd)
+        p = self.repo("canutethegreat-overlay", )
+        with open(os.path.join(confd, "canutethegreat.conf"), "w") as f:
+            f.write(f"[canutethegreat]\nlocation = {p}/\nsync-type = git\n\n[DEFAULT]\nlocation = /nowhere\n")
+        g = self.repo("gentoo-tree")
+        with open(os.path.join(confd, "gentoo.conf"), "w") as f:
+            f.write(f"[gentoo]\nlocation = {g}\n")
+        self.env["HORCRUX_REPOS_CONF_D"] = confd
+        r = self.hook("canutethegreat-overlay", p)      # the repository NAME differs from its repos.conf section: the section is found by location
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "", ""))
+        with open(os.path.join(confd, "zz-horcrux-volatile.conf")) as f:
+            text = f.read()
+        self.assertIn("[canutethegreat]\nvolatile = true\n", text)
+        self.assertNotIn("canutethegreat-overlay", text.split("\n", 1)[1])
+        self.hook("canutethegreat-overlay", p)
+        with open(os.path.join(confd, "zz-horcrux-volatile.conf")) as f:
+            self.assertEqual(f.read().count("[canutethegreat]"), 1)
+        # not for gentoo, not for a repository repos.conf does not list
+        self.hook("gentoo", g)
+        q = self.repo("unlisted")
+        self.hook("unlisted", q)
+        with open(os.path.join(confd, "zz-horcrux-volatile.conf")) as f:
+            self.assertEqual(f.read().count("volatile = true"), 1)
+
     def test_non_git_and_missing_args_are_ignored(self):
         p = os.path.join(self.t.name, "plain")
         os.makedirs(p)

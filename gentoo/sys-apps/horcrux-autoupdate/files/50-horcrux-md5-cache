@@ -11,6 +11,12 @@
 # mirrors ship one: rewriting tracked files would make the next `git pull` refuse to merge), and the cache stays out of `git status`
 # (.git/info/exclude). It always exits 0: Portage counts a failing repo.postsync.d hook as a failed sync of that repository, and a
 # missing cache only costs speed.
+#
+# Why `volatile = true`: Portage's git sync runs `git clean --force -d -x` on every repository that is not "volatile" (a repository owned by the
+# portage user is not), which deleted this cache at EVERY sync ("Removing metadata/md5-cache/" four times, then egencache made it again from scratch).
+# The drop-in /etc/portage/repos.conf/zz-horcrux-volatile.conf marks the repositories that carry a generated cache as volatile (the sync then keeps
+# untracked files, and `egencache --update` only looks at the ebuilds that changed). Written once, silently; a repository that is not found in
+# repos.conf is left alone.
 name=$1
 path=$3
 [ -n "${name}" ] && [ -n "${path}" ] && [ -d "${path}" ] || exit 0
@@ -20,6 +26,18 @@ command -v egencache >/dev/null 2>&1 || exit 0
 g() { git -c safe.directory="${path}" -C "${path}" "$@"; }
 if [ -n "$(g ls-files -- metadata/md5-cache 2>/dev/null | head -n 1)" ]; then
 	exit 0
+fi
+# the section of this repository in repos.conf (by its location) gets `volatile = true` in our own drop-in
+conf_d="${HORCRUX_REPOS_CONF_D:-/etc/portage/repos.conf}"
+if [ -d "${conf_d}" ] && [ -w "${conf_d}" ]; then
+	section=$(awk -v loc="${path}" '
+		/^[[:space:]]*\[/ { s=$0; gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", s); next }
+		/^[[:space:]]*location[[:space:]]*=/ { v=$0; sub(/^[^=]*=[[:space:]]*/, "", v); sub(/[[:space:]]*$/, "", v); sub(/\/$/, "", v); if (v == loc && s != "DEFAULT") { print s; exit } }
+	' "${conf_d}"/*.conf 2>/dev/null | grep -v "^zz-horcrux" | head -n 1)
+	drop="${conf_d}/zz-horcrux-volatile.conf"
+	if [ -n "${section}" ] && ! grep -qxF "[${section}]" "${drop}" 2>/dev/null; then
+		{ [ -f "${drop}" ] && cat "${drop}" || printf '%s\n' "# owned by sys-apps/horcrux-autoupdate (50-horcrux-md5-cache): repositories with a generated md5-cache; Portage's git sync does not wipe untracked files of a volatile repository"; printf '[%s]\nvolatile = true\n' "${section}"; } > "${drop}.new.$$" && mv "${drop}.new.$$" "${drop}" || rm -f "${drop}.new.$$"
+	fi
 fi
 ex="${path}/.git/info/exclude"
 if ! grep -qx '/metadata/md5-cache/' "${ex}" 2>/dev/null; then

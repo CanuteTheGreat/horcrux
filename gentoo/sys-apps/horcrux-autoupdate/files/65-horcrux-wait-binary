@@ -3,5 +3,5 @@
 # name): once the Gentoo tree or the Horcrux overlay is new, an update that would be COMPILED here only because its ready-made package (binary) for this USE is not
 # published yet is held back (horcrux-wait-binary); a hand-run `emerge -avuUND @world` right after the sync then does not compile it either. Local only, never fails the sync.
 case "$1" in gentoo|horcrux) ;; *) exit 0 ;; esac
-[ -x /usr/sbin/horcrux-wait-binary ] && /usr/sbin/horcrux-wait-binary apply 2>&1 | sed 's/^/horcrux-wait-binary: /'
+[ -x /usr/sbin/horcrux-wait-binary ] && /usr/sbin/horcrux-wait-binary apply --quiet 2>&1 | sed 's/^/horcrux-wait-binary: /'
 exit 0

@@ -7,6 +7,8 @@ DESCRIPTION="Horcrux graphics settings from the GPUs the machine really has (VID
 HOMEPAGE="https://github.com/CanuteTheGreat/horcrux"
 S="${WORKDIR}"
 
+# -r2 (2026-12-31, quiet post-sync hooks): effective_video_cards() asks portageq in a shell's environment; inside Portage's post-sync hook the environment holds the
+#   VIDEO_CARDS Portage computed before this hook rewrote the settings, and an environment value wins over the files.
 LICENSE="MIT"
 SLOT="0"
 KEYWORDS="amd64 arm64"
