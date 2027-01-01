@@ -205,8 +205,10 @@ macro_rules! checked_string {
 }
 
 pub mod directory_types;
+pub mod engine_types;
 pub mod san_types;
 pub use directory_types::*;
+pub use engine_types::*;
 pub use san_types::*;
 pub mod ceph_admin_types;
 pub use ceph_admin_types::*;
@@ -1732,6 +1734,12 @@ pub enum Op {
         target: ConfigTarget,
         name: ConfigName,
     },
+    /// One call on a container engine's own API socket (Docker, Podman, Incus, LXD): typed fields only, the managed mark rule of
+    /// `ops::engine`.
+    Engine {
+        engine: EngineKind,
+        call: EngineCall,
+    },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
     /// policy's QEMU binaries; `args` is the final command line, checked token by token.
@@ -2510,6 +2518,7 @@ impl Op {
             Op::PathAcl { .. } => "path_acl",
             Op::ConfigInstall { .. } => "config_install",
             Op::ConfigRemove { .. } => "config_remove",
+            Op::Engine { .. } => "engine",
             Op::DirectoryLeave {} => "directory_leave",
             Op::DirectoryMachine { .. } => "directory_machine",
             Op::KeytabInstall { .. } => "keytab_install",
@@ -2739,6 +2748,9 @@ impl Op {
             Op::ConfigInstall { target, .. } | Op::ConfigRemove { target, .. } => {
                 Some(format!("nas-config:{target:?}"))
             }
+            Op::Engine { engine, call } => call
+                .lock_name()
+                .map(|n| format!("engine:{}:{n}", engine.name())),
             Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
             | Op::OvsPortAdd { .. }
@@ -2820,6 +2832,7 @@ impl Op {
             | Op::PathAcl { .. }
             | Op::ConfigInstall { .. }
             | Op::ConfigRemove { .. }
+            | Op::Engine { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }

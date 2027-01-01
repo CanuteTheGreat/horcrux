@@ -10,6 +10,7 @@ horcrux-private-tmp = { path = "../horcrux-private-tmp" }
 horcrux-common = { path = "../../horcrux-common" }
 horcrux-core = { path = "../horcrux-core" }
 horcrux-vm = { path = "../horcrux-vm" }
+horcrux-helper = { path = "../horcrux-helper" }
 axum = { workspace = true }
 bollard = { workspace = true }
 chrono = { workspace = true }
