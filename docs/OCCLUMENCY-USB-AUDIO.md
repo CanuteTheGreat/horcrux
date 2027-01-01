@@ -73,9 +73,11 @@ with an *emulated* xHCI controller carrying a hub, three keyboards and a disk, a
   inject keystrokes for devices behind its controller. That is why a new keyboard asks, why approved keyboards go only to the console, and why you should keep the
   passphrase keyboard on a controller the role did not claim.
 * A real sound card's mixer, latency and format quirks; only s16le/48000/2 is accepted, other formats are refused rather than converted.
-* The supervisor package (`sys-apps/horcrux-svcvm`) installed by an `emerge` from the binhost on a real host. Its ebuild is checked by `tools/svcvm/test_package.py`; the two image packages are published and the lab fetches them from the binhost, but the lab does not emerge the supervisor ebuild.
-* The lab ran on an OpenRC host only. The two image packages are published on both the OpenRC and the systemd binhost lanes, but the nested lab was not run on a systemd host.
+* The supervisor package and both image packages installed from the public binhost and overlay on an **OpenRC** host. The same install on a systemd host is shown (`occlumency-public-install.yml`: binary-only emerge of `sys-apps/horcrux-svcvm`, both manifests verified against the release key, whose fingerprint is the same in the repository, on the site and in the installed `sec-keys` package). The OpenRC leg is in the workflow too but fails today because the public OpenRC binhost lane does not yet carry `horcrux-svcvm` or the image packages (the systemd lane does). The overlay has the supervisor ebuild but no ebuilds for the image packages; those exist only as binary packages.
+* The installed CLI (`horcrux-cli 0.1.5`) has no `svcvm image verify`; the public-install judge checks the manifest signature with `gpg` instead.
 * Images that are as small as they could be: see the slack listed under "The images".
+
+Shown by `occlumency-svcvm.yml` (one leg per init, 99 parity checks each, plus 5 no-login checks): the nested lab on an OpenRC host (`l1-init` as PID 1) and on a systemd host (systemd as PID 1, the packaged `horcrux-svcvm.service` unit unedited, 7 capabilities in its bounding set).
 
 ## Privileges
 
@@ -109,8 +111,9 @@ libresolv, `hx-usb-agent`, `init`, `etc/passwd` and `etc/hx-image-version`. The 
 Neither has a login program, a kernel module, a network tool, a disk tool or the other VM's programs. The kernels have no network device.
 `ci/image-inventory.py` fails the build when a program outside the allowed list is inside an image (data files are judged by content, not by name).
 
-Slack that is left: the whole busybox binary is in (1.2 MB) although only 13 applets are linked; libpam and libresolv come in with the agents' libc linkage and are not used;
-"no login" rests on the serial console being output only and on an init that never starts a login, not on the absence of every shell (`sh` is needed by `init`).
+Slack that is left: libpam and libresolv come in with the agents' libc linkage and are not used. The build now makes busybox from the Gentoo source with only the 13 applets compiled in (`hx_busybox_only`; `ash` is the same shell as `sh`), and `ci/image-inventory.py --busybox-exact` fails the image build when the binary holds more applets than are linked. Images published before this change still carry the whole binary; the next image build publishes the reduced one.
+
+"No login" is shown by a test, not only argued: in the lab each image is booted on a serial line, and `root`, `id` and a calculation sent on that line are answered by nothing (no getty, no shell on the console). A control image with a console shell, booted the same way, does answer, so the test can fail. `sh` stays because `init` needs it.
 
 ## Kernels
 
