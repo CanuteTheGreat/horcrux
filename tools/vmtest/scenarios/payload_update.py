@@ -119,7 +119,13 @@ def define(args):
                 # daily track, so the old build is unmasked for this VM only; (2) the old tarball is served from the host (same bytes as the pinned
                 # download, sha-checked by the job) instead of being pulled from GitHub through the VM's user-mode network.
                 # no `emaint sync`: its post-sync hook starts the host's own update (kernel and all) and ate the whole budget; the old build's ebuild
-                # (the same file the overlay carries) is in the local repo next to the candidate
+                # (the same file the overlay carries) is in the local repo next to the candidate. The PUBLISHED overlay itself is refreshed with plain git
+                # (no hook): an image can be older than a dependency of the published package (run 73132: image of Dec 18, acct-user/horcrux-relay of
+                # Dec 26), which a real host gets with its next sync. A dependency the published overlay really lacks still fails here.
+                rc, out = n.execute("d=$(portageq get_repo_path / horcrux) && [ -d \"$d/.git\" ] && for i in 1 2 3; do "
+                                    "git -c safe.directory='*' -C \"$d\" fetch -q --depth 1 origin HEAD && git -c safe.directory='*' -C \"$d\" reset -q --hard FETCH_HEAD && "
+                                    "chmod -R a+rX \"$d\" && git -c safe.directory='*' -C \"$d\" log -1 --format='overlay %h %cI' && exit 0; sleep 20; done 2>&1; exit 1", 900)
+                m.check("published-overlay-refreshed", rc == 0, last(out))
                 setup_repo()
                 n.succeed("mkdir -p /etc/portage/package.unmask /etc/portage/package.accept_keywords && "
                           f"echo '=app-emulation/horcrux-bin-{old_pv}' > /etc/portage/package.unmask/payload-check-old && "
