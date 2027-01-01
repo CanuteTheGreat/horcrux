@@ -29,7 +29,7 @@ NoNewPrivileges=yes
 ProtectSystem=full
 # The management link tool writes the node's network configuration for the init system's own stack (netifrc, systemd-networkd,
 # NetworkManager, dhcpcd) and its record; the rollback timer keeps its files under /var/lib/horcrux. Everything else below /etc stays read-only.
-ReadWritePaths=-/etc/conf.d -/etc/init.d -/etc/runlevels -/etc/systemd/network -/etc/systemd/system -/etc/NetworkManager -/etc/dhcpcd.conf -/etc/horcrux -/etc/audit/rules.d
+ReadWritePaths=-/etc/conf.d -/etc/init.d -/etc/runlevels -/etc/systemd/network -/etc/systemd/system -/etc/NetworkManager -/etc/dhcpcd.conf -/etc/horcrux -/etc/audit/rules.d -/etc/krb5.keytab
 ProtectHome=read-only
 PrivateTmp=yes
 # ceph-volume (lvm create) and the LVM tools of the OSD operations keep their metadata backups below /etc/lvm; /etc is read-only for the unit otherwise.

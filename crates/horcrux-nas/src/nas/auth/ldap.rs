@@ -4,9 +4,11 @@
 //! against external LDAP directories.
 #![allow(clippy::manual_strip)]
 
+use super::helper;
+use super::probe::{probe, LdapSearch, Query};
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{ServiceUnit, ServiceVerb};
 use serde::{Deserialize, Serialize};
-use tokio::process::Command;
 
 /// LDAP Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,37 +119,19 @@ impl LdapClient {
 
     /// Test connection to LDAP server
     pub async fn test_connection(&self) -> Result<bool> {
-        let mut args = vec![
-            "-x".to_string(),
-            "-H".to_string(),
-            self.config.uri.clone(),
-            "-b".to_string(),
-            "".to_string(),
-            "-s".to_string(),
-            "base".to_string(),
-        ];
+        let output = probe(Query::Ldap(LdapSearch {
+            uri: &self.config.uri,
+            bind_dn: self.config.bind_dn.as_deref(),
+            bind_password: self.config.bind_password.as_deref(),
+            use_tls: self.config.use_tls,
+            base: "",
+            scope_base: true,
+            filter: None,
+            attributes: &[],
+        }))
+        .await?;
 
-        if let Some(ref bind_dn) = self.config.bind_dn {
-            args.push("-D".to_string());
-            args.push(bind_dn.clone());
-        }
-
-        if let Some(ref password) = self.config.bind_password {
-            args.push("-w".to_string());
-            args.push(password.clone());
-        }
-
-        if self.config.use_tls {
-            args.push("-ZZ".to_string());
-        }
-
-        let output = Command::new("ldapsearch")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("ldapsearch failed: {}", e)))?;
-
-        Ok(output.status.success())
+        Ok(output.ok)
     }
 
     /// Search for users
@@ -181,7 +165,9 @@ impl LdapClient {
     pub async fn get_user(&self, uid: &str) -> Result<LdapUser> {
         let filter = format!(
             "(&(objectClass={})({}={}))",
-            self.config.user_object_class, self.config.uid_attribute, uid
+            self.config.user_object_class,
+            self.config.uid_attribute,
+            escape_filter(uid)
         );
         let search_base = format!("{},{}", self.config.user_base, self.config.base_dn);
 
@@ -231,7 +217,9 @@ impl LdapClient {
     pub async fn get_group(&self, cn: &str) -> Result<LdapGroup> {
         let filter = format!(
             "(&(objectClass={})({}={}))",
-            self.config.group_object_class, self.config.group_attribute, cn
+            self.config.group_object_class,
+            self.config.group_attribute,
+            escape_filter(cn)
         );
         let search_base = format!("{},{}", self.config.group_base, self.config.base_dn);
 
@@ -250,40 +238,33 @@ impl LdapClient {
             .ok_or_else(|| Error::NotFound(format!("Group '{}' not found", cn)))
     }
 
-    /// Authenticate a user with password
+    /// Authenticate a user with password (a simple bind with the user's DN; the password is on standard input)
     pub async fn authenticate(&self, uid: &str, password: &str) -> Result<bool> {
         // First, find the user's DN
         let user = self.get_user(uid).await?;
 
-        // Attempt bind with user's credentials
-        let args = vec![
-            "-x",
-            "-H",
-            &self.config.uri,
-            "-D",
-            &user.dn,
-            "-w",
-            password,
-            "-b",
-            &self.config.base_dn,
-            "-s",
-            "base",
-        ];
+        let output = probe(Query::Ldap(LdapSearch {
+            uri: &self.config.uri,
+            bind_dn: Some(&user.dn),
+            bind_password: Some(password),
+            use_tls: false,
+            base: &self.config.base_dn,
+            scope_base: true,
+            filter: None,
+            attributes: &[],
+        }))
+        .await?;
 
-        let output = Command::new("ldapsearch")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("ldapsearch failed: {}", e)))?;
-
-        Ok(output.status.success())
+        Ok(output.ok)
     }
 
     /// Get groups for a user
     pub async fn get_user_groups(&self, uid: &str) -> Result<Vec<String>> {
         let filter = format!(
             "(&(objectClass={})({}={}))",
-            self.config.group_object_class, self.config.member_attribute, uid
+            self.config.group_object_class,
+            self.config.member_attribute,
+            escape_filter(uid)
         );
         let search_base = format!("{},{}", self.config.group_base, self.config.base_dn);
 
@@ -299,46 +280,28 @@ impl LdapClient {
         Ok(groups)
     }
 
-    /// Internal ldapsearch wrapper
+    /// Internal search through the one probe
     async fn ldap_search(&self, base: &str, filter: &str, attrs: &[&str]) -> Result<String> {
-        let mut args = vec![
-            "-x".to_string(),
-            "-H".to_string(),
-            self.config.uri.clone(),
-            "-b".to_string(),
-            base.to_string(),
-            "-LLL".to_string(),
-        ];
+        let output = probe(Query::Ldap(LdapSearch {
+            uri: &self.config.uri,
+            bind_dn: self.config.bind_dn.as_deref(),
+            bind_password: self.config.bind_password.as_deref(),
+            use_tls: self.config.use_tls,
+            base,
+            scope_base: false,
+            filter: Some(filter),
+            attributes: attrs,
+        }))
+        .await?;
 
-        if let Some(ref bind_dn) = self.config.bind_dn {
-            args.push("-D".to_string());
-            args.push(bind_dn.clone());
+        if !output.ok {
+            return Err(Error::Internal(format!(
+                "LDAP search failed: {}",
+                output.stderr
+            )));
         }
 
-        if let Some(ref password) = self.config.bind_password {
-            args.push("-w".to_string());
-            args.push(password.clone());
-        }
-
-        if self.config.use_tls {
-            args.push("-ZZ".to_string());
-        }
-
-        args.push(filter.to_string());
-        args.extend(attrs.iter().map(|a| a.to_string()));
-
-        let output = Command::new("ldapsearch")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("ldapsearch failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("LDAP search failed: {}", stderr)));
-        }
-
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        Ok(output.stdout)
     }
 
     /// Parse LDIF output into user entries
@@ -484,10 +447,7 @@ filter group (objectClass={})
             .map_err(|e| Error::Internal(format!("Failed to write nslcd.conf: {}", e)))?;
 
         // Restart nslcd
-        let _ = Command::new("systemctl")
-            .args(["restart", "nslcd"])
-            .output()
-            .await;
+        let _ = helper::service(ServiceUnit::Nslcd, ServiceVerb::Restart).await;
 
         Ok(())
     }
@@ -585,149 +545,20 @@ rpc:        files
         Ok(())
     }
 
-    /// Sync LDAP users to local system
-    pub async fn sync_users(&self) -> Result<SyncResult> {
-        let ldap_users = self.search_users(None).await?;
-        let mut created = 0;
-        let mut updated = 0;
-        let mut errors = Vec::new();
-
-        for user in ldap_users {
-            // Check if user exists
-            let output = Command::new("id").arg(&user.uid).output().await;
-
-            if output.map(|o| o.status.success()).unwrap_or(false) {
-                // Update existing user
-                let result = Command::new("usermod")
-                    .args([
-                        "-u",
-                        &user.uid_number.to_string(),
-                        "-g",
-                        &user.gid_number.to_string(),
-                        "-c",
-                        &user.cn,
-                        "-d",
-                        user.home_directory
-                            .as_deref()
-                            .unwrap_or(&format!("/home/{}", user.uid)),
-                        "-s",
-                        user.login_shell.as_deref().unwrap_or("/bin/bash"),
-                        &user.uid,
-                    ])
-                    .output()
-                    .await;
-
-                if result.map(|o| o.status.success()).unwrap_or(false) {
-                    updated += 1;
-                } else {
-                    errors.push(format!("Failed to update user: {}", user.uid));
-                }
-            } else {
-                // Create new user
-                let result = Command::new("useradd")
-                    .args([
-                        "-u",
-                        &user.uid_number.to_string(),
-                        "-g",
-                        &user.gid_number.to_string(),
-                        "-c",
-                        &user.cn,
-                        "-d",
-                        user.home_directory
-                            .as_deref()
-                            .unwrap_or(&format!("/home/{}", user.uid)),
-                        "-s",
-                        user.login_shell.as_deref().unwrap_or("/bin/bash"),
-                        "-m",
-                        &user.uid,
-                    ])
-                    .output()
-                    .await;
-
-                if result.map(|o| o.status.success()).unwrap_or(false) {
-                    created += 1;
-                } else {
-                    errors.push(format!("Failed to create user: {}", user.uid));
-                }
-            }
-        }
-
-        Ok(SyncResult {
-            created,
-            updated,
-            deleted: 0,
-            errors,
-        })
-    }
-
-    /// Sync LDAP groups to local system
-    pub async fn sync_groups(&self) -> Result<SyncResult> {
-        let ldap_groups = self.search_groups(None).await?;
-        let mut created = 0;
-        let mut updated = 0;
-        let mut errors = Vec::new();
-
-        for group in ldap_groups {
-            // Check if group exists
-            let output = Command::new("getent")
-                .args(["group", &group.cn])
-                .output()
-                .await;
-
-            if output.map(|o| o.status.success()).unwrap_or(false) {
-                // Update existing group (mainly members)
-                let result = Command::new("groupmod")
-                    .args(["-g", &group.gid_number.to_string(), &group.cn])
-                    .output()
-                    .await;
-
-                if result.map(|o| o.status.success()).unwrap_or(false) {
-                    // Sync members
-                    for member in &group.members {
-                        let _ = Command::new("usermod")
-                            .args(["-aG", &group.cn, member])
-                            .output()
-                            .await;
-                    }
-                    updated += 1;
-                } else {
-                    errors.push(format!("Failed to update group: {}", group.cn));
-                }
-            } else {
-                // Create new group
-                let result = Command::new("groupadd")
-                    .args(["-g", &group.gid_number.to_string(), &group.cn])
-                    .output()
-                    .await;
-
-                if result.map(|o| o.status.success()).unwrap_or(false) {
-                    // Add members
-                    for member in &group.members {
-                        let _ = Command::new("usermod")
-                            .args(["-aG", &group.cn, member])
-                            .output()
-                            .await;
-                    }
-                    created += 1;
-                } else {
-                    errors.push(format!("Failed to create group: {}", group.cn));
-                }
-            }
-        }
-
-        Ok(SyncResult {
-            created,
-            updated,
-            deleted: 0,
-            errors,
-        })
-    }
-
     /// Search users by attribute
     pub async fn search_users_by(&self, attr: &str, value: &str) -> Result<Vec<LdapUser>> {
+        if attr.is_empty()
+            || !attr
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | ';'))
+        {
+            return Err(Error::Validation("not an LDAP attribute name".to_string()));
+        }
         let filter = format!(
             "(&(objectClass={})({}={}))",
-            self.config.user_object_class, attr, value
+            self.config.user_object_class,
+            attr,
+            escape_filter(value)
         );
         self.search_users(Some(&filter)).await
     }
@@ -807,11 +638,14 @@ rpc:        files
     }
 }
 
-/// Sync result
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SyncResult {
-    pub created: u32,
-    pub updated: u32,
-    pub deleted: u32,
-    pub errors: Vec<String>,
+/// A value inside an LDAP filter (RFC 4515): `*`, `(`, `)`, `\` and NUL are written as `\hh`, so a name cannot add a clause.
+fn escape_filter(v: &str) -> String {
+    let mut o = String::with_capacity(v.len());
+    for c in v.chars() {
+        match c {
+            '\\' | '*' | '(' | ')' | '\0' => o.push_str(&format!("\\{:02x}", c as u32)),
+            c => o.push(c),
+        }
+    }
+    o
 }

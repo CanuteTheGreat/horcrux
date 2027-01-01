@@ -2,10 +2,12 @@
 //!
 //! Manages MIT Kerberos for authentication services.
 
+use super::helper;
+use super::probe::{self, probe, Query};
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::KrbEnctype;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tokio::process::Command;
 
 /// Kerberos Configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,62 +202,45 @@ impl KerberosManager {
             .map_err(|e| Error::Internal(format!("Failed to write krb5.conf: {}", e)))
     }
 
-    /// Test Kerberos configuration
+    /// Test Kerberos configuration: the client tools are installed (a search of the PATH)
     pub async fn test_config(&self) -> Result<bool> {
-        let output = Command::new("kinit")
-            .args(["--version"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
-
-        Ok(output.status.success())
+        Ok(probe::which("kinit"))
     }
 
-    /// Obtain TGT for a principal
+    /// Obtain TGT for a principal (the API account's own credential cache; the password is on `kinit`'s standard input)
     pub async fn kinit(&self, principal: &str, password: &str) -> Result<()> {
-        let mut child = Command::new("kinit")
-            .arg(principal)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
+        let output = probe(Query::Kinit {
+            principal,
+            password,
+        })
+        .await?;
 
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(password.as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write password: {}", e)))?;
-            stdin.write_all(b"\n").await.ok();
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Authentication(format!("kinit failed: {}", stderr)));
+        if !output.ok {
+            return Err(Error::Authentication(format!(
+                "kinit failed: {}",
+                output.stderr
+            )));
         }
 
         Ok(())
     }
 
-    /// Obtain TGT using keytab
+    /// Obtain TGT using a keytab file the API account can read (the API's own credential cache). The keytabs the helper keeps are
+    /// root-only: they are not read here.
     pub async fn kinit_keytab(&self, principal: &str, keytab: Option<&str>) -> Result<()> {
         let keytab_path = keytab.unwrap_or(&self.keytab_path);
 
-        let output = Command::new("kinit")
-            .args(["-k", "-t", keytab_path, principal])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("kinit failed: {}", e)))?;
+        let output = probe(Query::KinitKeytab {
+            principal,
+            keytab: keytab_path,
+        })
+        .await?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Authentication(format!("kinit failed: {}", stderr)));
+        if !output.ok {
+            return Err(Error::Authentication(format!(
+                "kinit failed: {}",
+                output.stderr
+            )));
         }
 
         Ok(())
@@ -263,14 +248,13 @@ impl KerberosManager {
 
     /// Destroy credentials
     pub async fn kdestroy(&self) -> Result<()> {
-        let output = Command::new("kdestroy")
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("kdestroy failed: {}", e)))?;
+        let output = probe(Query::Kdestroy).await?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("kdestroy failed: {}", stderr)));
+        if !output.ok {
+            return Err(Error::Internal(format!(
+                "kdestroy failed: {}",
+                output.stderr
+            )));
         }
 
         Ok(())
@@ -278,18 +262,13 @@ impl KerberosManager {
 
     /// List current tickets
     pub async fn klist(&self) -> Result<Vec<KerberosTicket>> {
-        let output = Command::new("klist")
-            .args(["-l"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("klist failed: {}", e)))?;
+        let output = probe(Query::KlistCaches).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Ok(Vec::new());
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(Self::parse_klist(&stdout))
+        Ok(Self::parse_klist(&output.stdout))
     }
 
     /// Parse klist output
@@ -318,7 +297,8 @@ impl KerberosManager {
         tickets
     }
 
-    /// Create a keytab entry
+    /// Create a keytab entry (the helper writes it: root-owned, 0600; `keytab` must be
+    /// `/etc/horcrux/keytabs/NAME.keytab`: the default `/etc/krb5.keytab` is written by `net ads keytab` only and is refused)
     pub async fn create_keytab(
         &self,
         principal: &str,
@@ -330,91 +310,27 @@ impl KerberosManager {
         reject_script_injection("password", password)?;
         reject_script_injection("keytab path", keytab_path)?;
 
-        // Use ktutil to create keytab
-        let ktutil_input = format!(
-            "add_entry -password -p {} -k 1 -e aes256-cts-hmac-sha1-96\n{}\nwrite_kt {}\nquit\n",
-            principal, password, keytab_path
-        );
-
-        let mut child = Command::new("ktutil")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(ktutil_input.as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write to ktutil: {}", e)))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("ktutil failed: {}", stderr)));
-        }
-
-        // Set permissions
-        let _ = Command::new("chmod")
-            .args(["600", keytab_path])
-            .output()
-            .await;
-
-        Ok(())
+        helper::keytab_install(
+            keytab_path,
+            principal,
+            password,
+            vec![KrbEnctype::Aes256Sha1],
+        )
+        .await
     }
 
-    /// List keytab entries
+    /// List keytab entries (the helper reads the file: a keytab is root-only)
     pub async fn list_keytab(&self, keytab: Option<&str>) -> Result<Vec<String>> {
         let keytab_path = keytab.unwrap_or(&self.keytab_path);
 
-        let output = Command::new("klist")
-            .args(["-k", keytab_path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("klist failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let mut principals = Vec::new();
-
-        for line in stdout.lines() {
-            let line = line.trim();
-            if line.is_empty()
-                || line.starts_with("Keytab")
-                || line.starts_with("KVNO")
-                || line.starts_with("---")
-            {
-                continue;
-            }
-
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 2 {
-                principals.push(parts.last().unwrap_or(&"").to_string());
-            }
-        }
-
-        Ok(principals)
+        Ok(helper::keytab_list(keytab_path).await.unwrap_or_default())
     }
 
-    /// Verify keytab can authenticate
+    /// Verify that the keytab holds the principal. (A ticket request with the file would need a keytab the API account can read; the
+    /// helper's keytabs are root-only, so this looks at the entries and does not ask the KDC.)
     pub async fn verify_keytab(&self, principal: &str, keytab: Option<&str>) -> Result<bool> {
-        match self.kinit_keytab(principal, keytab).await {
-            Ok(_) => {
-                let _ = self.kdestroy().await;
-                Ok(true)
-            }
-            Err(_) => Ok(false),
-        }
+        let entries = self.list_keytab(keytab).await?;
+        Ok(entries.iter().any(|e| e == principal))
     }
 
     /// Get Kerberos status
@@ -496,7 +412,7 @@ impl Default for KerberosManager {
 }
 
 impl KerberosManager {
-    /// Add entry to keytab with specific encryption types
+    /// Add entry to keytab with specific encryption types (the entries the keytab already has for the principal are replaced)
     pub async fn add_keytab_entry(
         &self,
         principal: &str,
@@ -521,111 +437,19 @@ impl KerberosManager {
         for enctype in &enctypes {
             reject_script_injection("encryption type", enctype)?;
         }
+        let enctypes = enctypes
+            .iter()
+            .map(|e| helper::enctype(e))
+            .collect::<Result<Vec<_>>>()?;
 
-        let mut ktutil_input = String::new();
-        for enctype in &enctypes {
-            ktutil_input.push_str(&format!(
-                "add_entry -password -p {} -k 1 -e {}\n{}\n",
-                principal, enctype, password
-            ));
-        }
-        ktutil_input.push_str(&format!("write_kt {}\nquit\n", keytab_path));
-
-        let mut child = Command::new("ktutil")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(ktutil_input.as_bytes())
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to write to ktutil: {}", e)))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("ktutil failed: {}", stderr)));
-        }
-
-        // Set proper permissions
-        let _ = Command::new("chmod")
-            .args(["600", keytab_path])
-            .output()
-            .await;
-
-        Ok(())
+        helper::keytab_install(keytab_path, principal, password, enctypes).await
     }
 
     /// Remove entry from keytab
     pub async fn remove_keytab_entry(&self, principal: &str, keytab: Option<&str>) -> Result<()> {
         let keytab_path = keytab.unwrap_or(&self.keytab_path);
 
-        // List current entries and find slots to delete
-        let entries = self.list_keytab(Some(keytab_path)).await?;
-        let mut slots_to_delete: Vec<usize> = Vec::new();
-
-        for (i, entry) in entries.iter().enumerate() {
-            if entry.contains(principal) {
-                slots_to_delete.push(i + 1); // ktutil uses 1-based indexing
-            }
-        }
-
-        if slots_to_delete.is_empty() {
-            return Ok(());
-        }
-
-        // Delete slots in reverse order to avoid index shifting
-        slots_to_delete.reverse();
-
-        let mut ktutil_input = format!("read_kt {}\n", keytab_path);
-        for slot in &slots_to_delete {
-            ktutil_input.push_str(&format!("delete_entry {}\n", slot));
-        }
-        ktutil_input.push_str(&format!("write_kt {}\nquit\n", keytab_path));
-
-        let mut child = Command::new("ktutil")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin.write_all(ktutil_input.as_bytes()).await.ok();
-        }
-
-        let _ = child.wait().await;
-        Ok(())
-    }
-
-    /// Merge keytabs
-    pub async fn merge_keytab(&self, src: &str, dst: &str) -> Result<()> {
-        let ktutil_input = format!("read_kt {}\nread_kt {}\nwrite_kt {}\nquit\n", dst, src, dst);
-
-        let mut child = Command::new("ktutil")
-            .stdin(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin.write_all(ktutil_input.as_bytes()).await.ok();
-        }
-
-        child
-            .wait()
-            .await
-            .map_err(|e| Error::Internal(format!("ktutil failed: {}", e)))?;
-
-        Ok(())
+        helper::keytab_remove(keytab_path, principal).await
     }
 
     /// Create service principal keytab
@@ -642,59 +466,15 @@ impl KerberosManager {
             .await
     }
 
-    /// Generate random key for keytab (requires kadmin access)
-    pub async fn kadmin_create_keytab(
-        &self,
-        principal: &str,
-        keytab: &str,
-        admin_principal: &str,
-        admin_password: &str,
-    ) -> Result<()> {
-        reject_script_injection("principal", principal)?;
-        reject_script_injection("keytab path", keytab)?;
-        reject_script_injection("admin password", admin_password)?;
-        let kadmin_input = format!("ktadd -k {} {}\nquit\n", keytab, principal);
-
-        let mut child = Command::new("kadmin")
-            .args(["-p", admin_principal])
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| Error::Internal(format!("kadmin failed: {}", e)))?;
-
-        if let Some(stdin) = child.stdin.as_mut() {
-            use tokio::io::AsyncWriteExt;
-            stdin
-                .write_all(format!("{}\n{}", admin_password, kadmin_input).as_bytes())
-                .await
-                .ok();
-        }
-
-        let output = child
-            .wait_with_output()
-            .await
-            .map_err(|e| Error::Internal(format!("kadmin failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("kadmin failed: {}", stderr)));
-        }
-
-        Ok(())
-    }
-
     /// Renew TGT
     pub async fn krenew(&self) -> Result<()> {
-        let output = Command::new("kinit")
-            .args(["-R"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("kinit -R failed: {}", e)))?;
+        let output = probe(Query::KinitRenew).await?;
 
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("kinit -R failed: {}", stderr)));
+        if !output.ok {
+            return Err(Error::Internal(format!(
+                "kinit -R failed: {}",
+                output.stderr
+            )));
         }
 
         Ok(())
@@ -702,18 +482,13 @@ impl KerberosManager {
 
     /// Get ticket details
     pub async fn get_ticket_details(&self) -> Result<TicketDetails> {
-        let output = Command::new("klist")
-            .args(["-e", "-f"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("klist failed: {}", e)))?;
+        let output = probe(Query::KlistDetails).await?;
 
-        if !output.status.success() {
+        if !output.ok {
             return Err(Error::NotFound("No valid tickets".to_string()));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(Self::parse_ticket_details(&stdout))
+        Ok(Self::parse_ticket_details(&output.stdout))
     }
 
     fn parse_ticket_details(output: &str) -> TicketDetails {

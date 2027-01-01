@@ -2027,6 +2027,8 @@ pub async fn nas_join_active_directory(
             domain: DirectoryDomain::new(domain).map_err(bad)?,
             admin_user: DirectoryUser::new(admin_user).map_err(bad)?,
             password: DirectoryPassword::new(password).map_err(bad)?,
+            computer_ou: None,
+            no_dns_updates: false,
         };
         let out = directory_call(op, "join").await?;
         if out["ok"] == true {
