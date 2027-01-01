@@ -230,10 +230,10 @@ class VideoDecoder(
     /**
      * A hardware or emulated codec can hang (a starved emulator host, a driver
      * fault): frames go in, nothing comes out, and the picture freezes for good
-     * while the session itself is fine. Input unanswered for STALL_MS means: throw
+     * while the session itself is fine. Input unanswered for wedgeMs (10 s, doubling to 40 s while no picture returns) means: throw
      * the codec away, drop the queue and ask for a fresh keyframe.
      */
-    private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > STALL_MS * 1_000_000
+    private fun stalled() = pendingSince != 0L && System.nanoTime() - pendingSince > wedgeMs * 1_000_000
 
     private fun sizeChanged(au: Au): Boolean {
         val sps = H264.nal(au.data, 7) ?: return false
@@ -255,6 +255,7 @@ class VideoDecoder(
             "queued=${queue.size} last_input_buffer=$lastIn last_output_dequeue=$lastOut surface_valid=${surface.isValid} " +
             "received=${received.get()} decoded=${decoded.get()} dropped=${dropped.get()} restarts_so_far=${restarts.get()}: restarting it")
         restarts.incrementAndGet()
+        wedgeMs = minOf(wedgeMs * 2, WEDGE_MAX_MS)   // patience doubles until a picture comes back (drain() resets it)
         try { codec?.stop() } catch (_: Exception) {}
         try { codec?.release() } catch (_: Exception) {}
         codec = null
@@ -294,7 +295,6 @@ class VideoDecoder(
     companion object {
         private const val TAG = "HorcruxVideo"
         private const val MAX_BACKLOG = 6
-        private const val STALL_MS = 4000L
         private const val WEDGE_MS = 10_000L
         private const val WEDGE_MAX_MS = 40_000L
         /** a user never stares at a frozen picture without a word on the screen */
