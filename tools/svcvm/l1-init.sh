@@ -101,7 +101,7 @@ start_sup() { horcrux svcvm run > $LOG/svcvmd.log 2>&1 & SUP=$!; }
 stop_all() {
 	horcrux svcvm stop >/dev/null 2>&1; sleep 2; kill -TERM $SUP 2>/dev/null; wait $SUP 2>/dev/null
 	for f in usbvm.up audiovm.up usbvm-status.json audiovm-status.json usb-devices.json svcvmd.pid usbvm.pid audiovm.pid; do rm -f "/run/horcrux/occlumency/$f"; done
-	for n in hx-usbvm hx-audiovm; do pkill -x $n 2>/dev/null; pkill -f "process=$n" 2>/dev/null; done
+	for vmn_ in hx-usbvm hx-audiovm; do pkill -x $vmn_ 2>/dev/null; pkill -f "process=$vmn_" 2>/dev/null; done
 	sleep 1; : > $LOG/usbvm-console.log; : > $LOG/audiovm-console.log
 }
 reset_state() { rm -f /var/lib/horcrux/migrate/m7/svcvm/state.json; }
@@ -151,6 +151,9 @@ domains_same() { [ "$(cat /run/dom-w1.pid)" = "$DPID_W" ] && kill -0 $DPID_W 2>/
 # ------------------------------------------------------------- USB: nothing is bound before the owner answers
 if want usb; then
 say phase usb
+# a fresh start of both VMs: the prompts of the first boot have timed out while the domains were booting (timeout = deny is judged below), so the owner's turn starts with new ones
+stop_all; reset_state; cfg ""; start_sup
+wait_for 200 usbup; wait_for 120 audioup
 wait_for 90 grep -q 'OCCU|state|.*serial=KBDA' $LOG/usbvm-console.log
 wait_for 60 test "$(jq_ $RUN/usb-devices.json "len(d.get('pending',[]))")" -ge 3
 sleep 3
@@ -289,19 +292,19 @@ P
 }
 badcopy() { rm -rf /tmp/bad/$1; mkdir -p /tmp/bad/$1; cp -r $PK/$2 /tmp/bad/$1/$2; }
 img_case() { # img_case NAME VM(usb|audio) IMAGE_DIR IMAGE_STORE TRUST_KEY: the VM must NOT start, and the owner must be told why
-	local n=$1 vm=$2 vmn=${2}vm
+	local cn=$1 vm=$2 vmn=${2}vm
 	stop_all; reset_state; rm -rf "$4"
 	cfg_img $vm "$3" "$4" "$5"; start_sup
 	wait_for 60 bash -c "grep -Eq '\"state\": ?\"(backoff|failed)\"' $RUN/$vmn-status.json 2>/dev/null"
 	sleep 2
-	say img-$n-state "$(jq_ $RUN/$vmn-status.json "d.get('state')")"
-	say img-$n-up "$([ -f $RUN/$vmn.up ] && echo yes || echo no)"
-	say img-$n-qemu "$(pgrep -x hx-$vmn | wc -l)"
-	say img-$n-driver "$(basename $(readlink /sys/bus/pci/devices/$([ $vm = usb ] && echo $XHCI || echo $HDA)/driver 2>/dev/null))"
-	say img-$n-host-usb "$(ls /sys/bus/usb/devices 2>/dev/null | wc -l)"
-	say img-$n-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['$vm']['message'])")"
-	say img-$n-cli "$(horcrux svcvm status | grep '^  !' | tr '\n' ' ' | cut -c1-500)"
-	say img-$n-verify "$(horcrux svcvm image verify $vm "$3" --key "$5" 2>&1 | tr '\n' ' ' | cut -c1-300)"
+	say img-$cn-state "$(jq_ $RUN/$vmn-status.json "d.get('state')")"
+	say img-$cn-up "$([ -f $RUN/$vmn.up ] && echo yes || echo no)"
+	say img-$cn-qemu "$(pgrep -x hx-$vmn | wc -l)"
+	say img-$cn-driver "$(basename $(readlink /sys/bus/pci/devices/$([ $vm = usb ] && echo $XHCI || echo $HDA)/driver 2>/dev/null))"
+	say img-$cn-host-usb "$(ls /sys/bus/usb/devices 2>/dev/null | wc -l)"
+	say img-$cn-message "$(horcrux svcvm status --json | python3 -c "import json,sys;d=json.load(sys.stdin);print(d['$vm']['message'])")"
+	say img-$cn-cli "$(horcrux svcvm status | grep '^  !' | tr '\n' ' ' | cut -c1-500)"
+	say img-$cn-verify "$(horcrux svcvm image verify $vm "$3" --key "$5" 2>&1 | tr '\n' ' ' | cut -c1-300)"
 }
 badcopy changed usbvm; flip /tmp/bad/changed/usbvm/initrd.img
 img_case usb-changed usb /tmp/bad/changed/usbvm /tmp/bad/store1 /usr/share/openpgp-keys/errantsolutions.asc

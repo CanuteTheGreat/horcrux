@@ -95,7 +95,8 @@ pub fn vm_message(usb: bool, enabled: bool, status: &Value, image: &Value) -> Op
     let refused = image["refused"].as_str().filter(|r| !r.is_empty());
     let state = status["state"].as_str();
     match state {
-        Some("up") | Some("starting") => refused.map(|r| {
+        // a VM that is (re)starting with no accepted image is not running: only a VM up on its previous image keeps running
+        Some("up") | Some("starting") if image["verified"] != false => refused.map(|r| {
             format!("A newer packaged {vm} image was refused ({r}); the previous verified image keeps running.")
         }),
         None => Some(format!(
@@ -257,6 +258,20 @@ mod tests {
         .unwrap();
         assert!(
             m.contains("older: created 5") && m.contains("keeps running"),
+            "{m}"
+        );
+        // a restart attempt without an accepted image is not "running on the previous image"
+        let m = vm_message(
+            true,
+            true,
+            &json!({"state": "starting"}),
+            &json!({"verified": false, "refused": "changed: file initrd.img"}),
+        )
+        .unwrap();
+        assert!(
+            m.contains("is not running")
+                && m.contains("changed: file initrd.img")
+                && !m.contains("keeps running"),
             "{m}"
         );
         assert!(vm_message(true, true, &Value::Null, &Value::Null)

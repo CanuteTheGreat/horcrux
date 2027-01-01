@@ -96,7 +96,7 @@ for vm, pre in (("usbvm", "usbvm"), ("audiovm", "audiovm")):
     st = g(f"{vm}-image-status") or ""
     chk(f"packaged_images.{vm}-image-active-and-verified", "active:" in st and "Some" in st.split("active:")[1].split("|")[0], st)
 chk("packaged_images.usbvm-initramfs-is-the-packaged-one", re.search(r"-initrd \S*occlumency/usbvm/images/\S*initrd\.img", g("usbvm-initrd") or "") is not None, g("usbvm-initrd"))
-chk("packaged_images.no-refusal-note-while-the-images-are-good", not (g("usbvm-image-note") or "").strip(), g("usbvm-image-note"))
+chk("packaged_images.no-refusal-note-while-the-images-are-good", (lambda n: n.get("refused") is None and n.get("verified") is True)(json.loads(g("usbvm-image-note") or "{}")), g("usbvm-image-note"))
 chk("audio-vm-sees-the-codec", "pcm=yes" in (g("audiovm-console-sound") or ""), g("audiovm-console-sound"))
 
 if phase("usb"):
