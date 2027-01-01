@@ -322,7 +322,14 @@ if len(pw.get("text", "")) < len(SECRET):
 shown = pw.get("text", "")
 check(masked_text(shown), f"the field's displayed text is only bullets ({len(shown)} characters shown for {len(SECRET)} typed)")
 p_masked = emu_shot("mask-1-masked")
+# the window manager applies a flag set in afterTextChanged a moment later; a starved emulator (run 74430: 15 bullets on the
+# screen, flag still False, the Show tap not yet acted on) shows it late, so it is waited for, never assumed
 secure = secure_flag()
+for _ in range(20):
+    if secure is True or (secure is None and screencap() == b""):
+        break
+    time.sleep(2)
+    secure = secure_flag()
 check(secure is True or (secure is None and screencap() == b""),
       f"FLAG_SECURE is set while a password is in the field (flag {secure}; adb screencap of the window returns {len(screencap())} bytes)")
 IS_EMU = "emulator" in adb("get-serialno")
@@ -330,16 +337,26 @@ check(p_masked is not None or not IS_EMU, "the emulator's own screenshot of the 
 
 btn = find_desc("Show password")
 check(btn is not None, "there is a Show button next to the field")
-tap(btn)
-time.sleep(1)
-pw2 = settled(lambda t: t == SECRET)
+def toggle(desc, pred, first=None):
+    """Tap the eye button and wait for the state; a tap that the emulator did not act on (state unchanged) is repeated, at most twice more."""
+    node = None
+    for i in range(3):
+        b = first if (i == 0 and first is not None) else find_desc(desc, timeout=10)
+        if b is not None:
+            tap(b)
+            time.sleep(1)
+        node = settled(pred, 20)
+        if node is not None and pred(node.get("text", "")):
+            break
+    return node
+
+
+pw2 = toggle("Show password", lambda t: t == SECRET, first=btn)
 p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
 check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
       f"Show reveals the password on purpose (text equals what was typed; dark ink in the text row changes by {d_shown})")
-tap(find_desc("Hide password"))
-time.sleep(1)
-pw3 = settled(masked_text)
+pw3 = toggle("Hide password", masked_text)
 p_hidden = emu_shot("mask-3-hidden-again")
 d_hidden = crop_diff(p_masked, p_hidden, pw) if p_masked and p_hidden else None
 check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < 0.15),
