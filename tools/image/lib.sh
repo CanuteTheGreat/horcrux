@@ -51,13 +51,51 @@ hx_applets() { # busybox with exactly the applets the VM's init script uses
 	for a in "$@"; do ln -sf busybox "$R/bin/$a"; done
 	hx_copylibs /bin/busybox
 }
+hx_busybox_config() { # hx_busybox_config SRCDIR APPLET...: the default configuration with EVERY applet switched off except these (+ static). Sub-options of a wanted applet keep their defaults (readlink -f,
+	# the ash builtins echo/test/read ...); the sub-options of an applet that is off go with it. (allnoconfig would also turn every sub-option off, and `readlink -f` would stop working.)
+	# `sh` is the ash shell: it brings the applet name `ash` (the same program); nothing else comes with it. Fails when a wanted applet did not take.
+	local d=$1 a u; shift
+	( cd "$d"; make defconfig >/dev/null 2>&1
+	  # every applet's own symbol: the //applet: comment of each source file names it (IF_<SYMBOL>(APPLET(<name>, ...)), sometimes nested in IF_MODPROBE_SMALL(...): the first IF_ is the applet's symbol)
+	  for u in $(grep -rhoE '^//applet:IF_[A-Z0-9_]+\(' --include=*.c . | sed -E 's#//applet:IF_([A-Z0-9_]+).*#\1#' | sort -u); do
+	  	[ "$u" = BUSYBOX ] || sed -i "s/^CONFIG_$u=y/# CONFIG_$u is not set/" .config   # the `busybox` applet itself stays: it is what `busybox --list` is
+	  done
+	  sed -i 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+	  for a in "$@"; do
+	  	case $a in sh|ash) u=ASH;; *) u=$(echo "$a" | tr a-z A-Z | tr - _);; esac
+	  	sed -i "s/^# CONFIG_$u is not set/CONFIG_$u=y/" .config
+	  done
+	  yes "" | make oldconfig >/dev/null 2>&1
+	  for a in "$@"; do
+	  	case $a in sh|ash) u=ASH;; *) u=$(echo "$a" | tr a-z A-Z | tr - _);; esac
+	  	grep -q "^CONFIG_$u=y" .config || { echo "busybox: applet $a is not in the configuration (CONFIG_$u)" >&2; return 1; }
+	  done
+	  grep -q '^CONFIG_STATIC=y' .config || { echo "busybox: CONFIG_STATIC did not take" >&2; return 1; } )
+}
+hx_busybox_only() { # hx_busybox_only APPLET...: a busybox with ONLY these applets compiled in, built from the Gentoo source distfile (Manifest-verified by Portage). The stage3's busybox has ~400 applets
+	# (getty, login, wget, nc ...): `busybox getty` works even when nothing links it. Here `busybox --list` is exactly the applets linked below, and the build fails otherwise.
+	local a tb d want got cpv
+	emerge --fetchonly --oneshot --usepkg=n --getbinpkg=n --quiet sys-apps/busybox >/dev/null
+	cpv=$(portageq best_visible / sys-apps/busybox)     # e.g. sys-apps/busybox-1.37.0-r1: the version Portage fetched the source of
+	tb=$(portageq envvar DISTDIR)/busybox-$(echo "$cpv" | sed -E 's#^sys-apps/busybox-##; s#-r[0-9]+$##').tar.bz2
+	[ -s "$tb" ] || { echo "busybox: no source file $tb after the fetch of $cpv" >&2; exit 1; }
+	d=$T/bbsrc; mkdir -p "$d"; tar xf "$tb" -C "$d" --strip-components=1
+	hx_busybox_config "$d" "$@"
+	( cd "$d"; make -j"$(nproc)" busybox >/dev/null )
+	want=$(printf '%s\n' "$@" $(case " $* " in *" sh "*) echo ash;; esac) | sort -u | tr '\n' ' '); got=$("$d/busybox" --list | sort -u | tr '\n' ' ')
+	[ "$want" = "$got" ] || { echo "busybox --list is not the wanted applets: wanted [$want] got [$got]" >&2; exit 1; }
+	file -L "$d/busybox" | grep -q 'statically linked' || { echo "busybox is not static" >&2; exit 1; }
+	cp "$d/busybox" "$R/bin/busybox"; echo "$cpv" >> "$T/pkgs-extra"
+	for a in "$@"; do ln -sf busybox "$R/bin/$a"; done
+}
 hx_pack() { # hx_pack: initrd.img (+ vmlinuz from $HX_KERNEL) + manifest.json, in $OUT
 	echo "$VER" > "$R/etc/hx-image-version"
 	hx_buildtool app-arch/cpio >/dev/null
 	local f
 	# what went in, by package version (signed with the manifest): the requested packages and the owner of every file copied from the system
 	{ for f in $(cat "$T/wanted"); do qlist -ICv "$f"; done
-	  { sort -u "$T/copied" | xargs qfile -C -v -- 2>/dev/null | awk '{print $1}'; } || true; } | sort -u > "$OUT/packages.txt"
+	  { sort -u "$T/copied" | xargs qfile -C -v -- 2>/dev/null | awk '{print $1}'; } || true
+	  cat "$T/pkgs-extra" 2>/dev/null || true; } | sort -u > "$OUT/packages.txt"
 	( cd "$R" && find . | cpio -o -H newc --quiet | gzip -9 ) > "$OUT/initrd.img"
 	# the VM's OWN kernel (HX_KERNEL = the bzImage the workflow built from the VM's kernel profile in tools/kernel): it travels in the signed manifest next to the
 	# initramfs, so a host boots exactly the kernel the image was made for and needs no kernel of its own for the VM

@@ -167,7 +167,7 @@ jobs:
           PY
       - name: What is inside, and nothing it does not need (no login, no module, no network or disk tool in the USB VM and audio VM)
         if: env.SKIP != '1'
-        run: python3 -I ci/image-inventory.py "$IMAGE" /tmp/img --json /tmp/inventory.json
+        run: python3 -I ci/image-inventory.py "$IMAGE" /tmp/img --json /tmp/inventory.json --busybox-exact
       - name: Sign the manifest, release key process on main, throw-away key on a branch
         if: env.SKIP != '1'
         env:
