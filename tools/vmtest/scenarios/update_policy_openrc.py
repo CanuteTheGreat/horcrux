@@ -62,10 +62,14 @@ def define(args):
         n.succeed("touch /var/log/emerge.log")
         n.succeed("echo 'SYNC=no\nSNAPSHOT=no\nDEPCLEAN=no\nETC_UPDATE=off\nSKIP_ON_BATTERY=no\nCONFIG_FIRST=no' > /etc/horcrux/autoupdate.conf.base")
 
-        def overlay(versions):
+        def overlay(versions, releases=True):
+            """a local test overlay (never what happens to be published): a daily (_pre/_p) is released by being published, a plain or rc version only with
+            the `# horcrux-release-date:` line that bump --release writes; releases=False leaves that line out (the state of the overlay while only the
+            ebuild template 0.1.0 and dailies exist)"""
             n.succeed("rm -f /var/db/repos/horcrux/app-emulation/horcrux-bin/*.ebuild")
             for v in versions:
-                n.succeed(f"printf 'KEYWORDS=\"amd64\"\\n' > /var/db/repos/horcrux/app-emulation/horcrux-bin/horcrux-bin-{v}.ebuild")
+                mark = "# horcrux-release-date: 2026-12-01\\n" if releases and "_pre" not in v and "_p2" not in v else ""
+                n.succeed(f"printf '{mark}KEYWORDS=\"amd64\"\\n' > /var/db/repos/horcrux/app-emulation/horcrux-bin/horcrux-bin-{v}.ebuild")
 
         def installed(v):
             n.succeed("rm -rf /var/db/pkg/app-emulation/horcrux-bin-*")
@@ -82,7 +86,23 @@ def define(args):
 
         overlay(["0.1.0_p202611262351", "0.2.0_pre202612230000", "0.2.0", "0.2.4", "0.3.0", "0.3.1", "0.4.0_rc1"])
         n.succeed(f"{P} horcrux-update-policy tracks --json | python3 -c 'import json,sys; t={{x[\"track\"]:x[\"available\"] for x in json.load(sys.stdin)}}; assert t==dict(stable=True,testing=True,daily=True), t'")
-        m.check("tracks-read-from-the-overlay", True, "stable, testing, daily all have a build")
+        m.check("tracks-read-from-the-overlay", True, "with releases in the overlay: stable, testing, daily all have a build")
+        # the same overlay with no release at all (only the 0.1.0 template and dailies): Stable and Testing are not offered, Daily is, and a machine that asks for
+        # Stable keeps following Daily and is told why
+        overlay(["0.1.0", "0.2.0", "0.1.0_p202611262351", "0.2.0_pre202612230000"], releases=False)
+        n.succeed(f"{P} horcrux-update-policy tracks --json | python3 -c 'import json,sys; t={{x[\"track\"]:x[\"available\"] for x in json.load(sys.stdin)}}; assert t==dict(stable=False,testing=False,daily=True), t'")
+        m.check("no-release-stable-and-testing-not-offered", True, "stable False, testing False, daily True")
+        installed("0.1.0_p202611262351")
+        policy("UPDATES=in-series\\nTRACK=stable\\n")
+        st = json.loads(n.succeed(f"{P} horcrux-update-policy status --json"))
+        m.check("no-release-falls-back-to-daily-and-says-so", st.get("fallback") is True and st.get("next_version") == "0.2.0_pre202612230000"
+                and any("has no release yet" in x and "Daily" in x for x in st.get("notes", [])), f"fallback={st.get('fallback')} next={st.get('next_version')} notes={st.get('notes')}")
+        # now a release appears: Stable is offered and followed, no fallback note
+        overlay(["0.1.0_p202611262351", "0.2.0_pre202612230000", "0.2.0"])
+        n.succeed(f"{P} horcrux-update-policy tracks --json | python3 -c 'import json,sys; t={{x[\"track\"]:x[\"available\"] for x in json.load(sys.stdin)}}; assert t==dict(stable=True,testing=True,daily=True), t'")
+        st = json.loads(n.succeed(f"{P} horcrux-update-policy status --json"))
+        m.check("with-a-release-stable-is-offered", st.get("fallback") is False and not any("has no release yet" in x for x in st.get("notes", [])), f"fallback={st.get('fallback')} next={st.get('next_version')} notes={st.get('notes')}")
+        overlay(["0.1.0_p202611262351", "0.2.0_pre202612230000", "0.2.0", "0.2.4", "0.3.0", "0.3.1", "0.4.0_rc1"])
 
         m.phase("Updates = None: the hourly trigger installs nothing and contacts nothing")
         installed("0.2.0")
