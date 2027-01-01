@@ -115,31 +115,3 @@ async fn api_restart_after_lost_reply() {
 async fn guest_stops_and_boots() {
     exercise("stop", 0, true, 0).await;
 }
-
-#[test]
-fn overlapping_and_finished_launches_run_one_installer() {
-    let dir = tempfile::tempdir().unwrap();
-    let (_, args) = guarded_command("debian", "42");
-    let script = args[1]
-        .replace("/var/lib/horcrux-install", dir.path().to_str().unwrap())
-        .replace(
-            LINUX_INSTALL,
-            "echo start >> \"$d/count\"; sleep 0.2; exit 17",
-        );
-    let launch = || {
-        std::process::Command::new("/bin/sh")
-            .args(["-c", &script])
-            .spawn()
-            .unwrap()
-    };
-    let mut first = launch();
-    let mut second = launch();
-    for process in [&mut first, &mut second, &mut launch()] {
-        assert_eq!(process.wait().unwrap().code(), Some(17));
-    }
-    assert_eq!(launch().wait().unwrap().code(), Some(17));
-    assert_eq!(
-        std::fs::read_to_string(dir.path().join("count")).unwrap(),
-        "start\n"
-    );
-}

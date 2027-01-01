@@ -618,6 +618,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overlapping_and_finished_launches_run_one_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, args) = guarded_command("debian", "42");
+        let script = args[1]
+            .replace("/var/lib/horcrux-install", dir.path().to_str().unwrap())
+            .replace(
+                LINUX_INSTALL,
+                "echo start >> \"$d/count\"; sleep 0.2; exit 17",
+            );
+        let launch = || {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", &script])
+                .spawn()
+                .unwrap()
+        };
+        let mut first = launch();
+        let mut second = launch();
+        for process in [&mut first, &mut second, &mut launch()] {
+            assert_eq!(process.wait().unwrap().code(), Some(17));
+        }
+        assert_eq!(launch().wait().unwrap().code(), Some(17));
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("count")).unwrap(),
+            "start\n"
+        );
+    }
+
+    #[test]
     fn windows_installs_the_msi_from_the_cd() {
         let (p, a) = install_command("mswindows");
         assert_eq!(p, "powershell.exe");
