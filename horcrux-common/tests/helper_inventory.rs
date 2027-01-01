@@ -225,6 +225,7 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-k8s/src/kubernetes/helm/cli.rs", "RUNTIME: helm client; the workload runs in the cluster"),
     ("crates/horcrux-measured/src/runner.rs", "QUERY: measured-boot tool runner with a timeout"),
     ("crates/horcrux-monitoring/src/runtime_client.rs", "RUNTIME: Incus/LXD `start`, `stop` and `config set migration.stateful` of one named instance (the inventory and PID reads go over the runtime socket)"),
+    ("crates/horcrux-nas/src/nas/auth/probe.rs", "QUERY: the one directory probe (wbinfo, getent, klist, kinit, kdestroy, ldapsearch, net ads info, ntlm_auth): eight fixed programs, fixed argument layouts, 30 s deadline, output cut at 1 MiB; a test names every program"),
     ("crates/horcrux-nas/src/nas/auto.rs", "STORAGE: only `zfs` (snapshot, destroy, list, send, recv) and `ssh`; send | recv streams through the pipe in fixed buffers (zfs send/recv memory does not grow with the stream), ssh only carries it; names are validated, no shell"),
     ("crates/horcrux-nas/src/nas/services/mod.rs", "SERVICE: init system"),
     ("crates/horcrux-nas/src/nas/services/s3.rs", "SERVICE: S3 gateway started as a service"),
