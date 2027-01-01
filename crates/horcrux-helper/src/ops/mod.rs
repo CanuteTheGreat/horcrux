@@ -8,6 +8,7 @@ pub mod cephadm;
 pub mod crypt;
 pub mod directory;
 pub mod dnsmasq;
+pub mod engine;
 pub mod falco;
 pub mod fence;
 pub mod ifcfg;
@@ -130,6 +131,7 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             password,
         } => directory::join(ctx, domain, admin_user, password),
         Op::DirectoryLeave {} => directory::leave(ctx),
+        Op::Engine { engine, call } => engine::run(ctx, *engine, call),
         Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
         Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
         Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),

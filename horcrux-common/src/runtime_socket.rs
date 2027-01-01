@@ -2,7 +2,8 @@
 //! child process: the same answers `docker ps`, `docker inspect`, `docker images` and `incus query` print, for the account that is
 //! allowed to open the socket (the socket's group decides, exactly as for the command line client).
 //!
-//! Only GET requests exist here. State changes of a runtime are not made through this module.
+//! `get` reads. [`request`] is the general call (POST, PUT, PATCH, DELETE with a JSON body) that only the privileged helper's engine
+//! operations use: an API account that is not root never holds an engine socket, so it never calls it (see docs/HORCRUX-PRIVILEGES.md).
 use serde_json::Value;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
@@ -122,6 +123,58 @@ pub fn get(socket: &Path, path: &str, timeout: Duration) -> std::io::Result<(u16
     )?;
     let mut raw = Vec::new();
     s.take(MAX_BODY).read_to_end(&mut raw)?;
+    parse_response(&raw)
+}
+
+/// One request on a runtime's unix socket with an optional JSON body: (status code, body). HTTP/1.1 with `Connection: close`, so the
+/// answer ends at the end of the stream; a chunked answer is decoded. An answer above `limit` bytes is an error, not a short read.
+pub fn request(
+    socket: &Path,
+    method: &str,
+    path: &str,
+    body: Option<&[u8]>,
+    timeout: Duration,
+    limit: u64,
+) -> std::io::Result<(u16, Vec<u8>)> {
+    if !matches!(method, "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid request method",
+        ));
+    }
+    if !path.starts_with('/')
+        || path
+            .bytes()
+            .any(|b| b <= b' ' || b == 0x7f || b == b'#' || b >= 0x80)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid request path",
+        ));
+    }
+    let mut s = UnixStream::connect(socket)?;
+    s.set_read_timeout(Some(timeout))?;
+    s.set_write_timeout(Some(timeout))?;
+    let mut head = format!(
+        "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nAccept: application/json\r\nUser-Agent: horcrux\r\n"
+    );
+    match body {
+        Some(b) => head.push_str(&format!(
+            "Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            b.len()
+        )),
+        None if method != "GET" => head.push_str("Content-Length: 0\r\n\r\n"),
+        None => head.push_str("\r\n"),
+    }
+    s.write_all(head.as_bytes())?;
+    if let Some(b) = body {
+        s.write_all(b)?;
+    }
+    let mut raw = Vec::new();
+    let n = s.take(limit + 1).read_to_end(&mut raw)?;
+    if n as u64 > limit {
+        return Err(bad("the runtime's answer is larger than the limit"));
+    }
     parse_response(&raw)
 }
 

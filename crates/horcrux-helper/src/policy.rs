@@ -9,9 +9,66 @@ use std::path::{Path, PathBuf};
 pub const DEFAULT_POLICY_FILE: &str = "/etc/horcrux/helper/policy.toml";
 pub const DEFAULT_SOCKET: &str = "/run/horcrux-helper/helper.sock";
 
+/// Container engines (`[engine]` table of the policy file): what the helper's `engine` operations may do on the engines it owns the
+/// socket of. Nothing here can make a container privileged; the wire has no field for it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnginePolicy {
+    /// Host directories a new container may mount (the path must resolve below one of these, symlinks included). A named volume
+    /// needs no entry. Never `/` itself, the engine's socket directory, `/proc`, `/sys`, `/dev`, `/etc` or the helper's state.
+    #[serde(default = "d_engine_bind_roots")]
+    pub bind_roots: Vec<PathBuf>,
+    /// A Docker or Podman container that has only the product's older `horcrux.id` label (made before the helper owned the engine)
+    /// counts as managed. Its configuration is audited before every start and exec all the same. Networks and volumes of that time
+    /// carry no label and are not managed.
+    #[serde(default = "d_true")]
+    pub legacy_label: bool,
+    /// Incus and LXD instances (names, `*` within a name) the helper may start, stop, freeze and set `migration.stateful` on although
+    /// they do not carry the mark: instances an administrator made. Empty = only marked ones.
+    #[serde(default)]
+    pub instances: Vec<String>,
+    /// Socket paths instead of the engines' defaults (`docker`, `podman`, `incus`, `lxd`).
+    #[serde(default)]
+    pub docker_socket: Option<PathBuf>,
+    #[serde(default)]
+    pub podman_socket: Option<PathBuf>,
+    #[serde(default)]
+    pub incus_socket: Option<PathBuf>,
+    #[serde(default)]
+    pub lxd_socket: Option<PathBuf>,
+}
+
+fn d_engine_bind_roots() -> Vec<PathBuf> {
+    [
+        "/srv",
+        "/mnt",
+        "/var/lib/horcrux/container-data",
+        "/var/lib/horcrux/volumes",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect()
+}
+
+impl Default for EnginePolicy {
+    fn default() -> Self {
+        EnginePolicy {
+            bind_roots: d_engine_bind_roots(),
+            legacy_label: true,
+            instances: vec![],
+            docker_socket: None,
+            podman_socket: None,
+            incus_socket: None,
+            lxd_socket: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PolicyFile {
+    #[serde(default)]
+    pub engine: EnginePolicy,
     #[serde(default)]
     pub interface_addresses: Vec<String>,
     #[serde(default)]
@@ -346,6 +403,7 @@ fn d_qemu() -> Vec<PathBuf> {
 /// The checked policy plus the facts about the accounts it names.
 #[derive(Debug, Clone)]
 pub struct Policy {
+    pub engine: EnginePolicy,
     pub interface_addresses: Vec<String>,
     pub scan_roots: Vec<PathBuf>,
     pub services: Vec<crate::proto::ServiceUnit>,
@@ -534,6 +592,7 @@ impl Policy {
 
     fn from_file(f: PolicyFile) -> Policy {
         Policy {
+            engine: f.engine,
             socket: f.socket,
             sidecar_dir: f.sidecar_dir,
             run_dir: f.run_dir,

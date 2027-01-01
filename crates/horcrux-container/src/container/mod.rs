@@ -2,6 +2,7 @@
 pub mod cnetwork;
 #[cfg(feature = "docker")]
 pub mod docker;
+pub mod engine;
 #[cfg(any(feature = "docker", feature = "podman"))]
 pub mod image;
 #[cfg(feature = "incus")]

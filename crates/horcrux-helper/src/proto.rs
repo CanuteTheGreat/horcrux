@@ -205,8 +205,10 @@ macro_rules! checked_string {
 }
 
 pub mod directory_types;
+pub mod engine_types;
 pub mod san_types;
 pub use directory_types::*;
+pub use engine_types::*;
 pub use san_types::*;
 pub mod ceph_admin_types;
 pub use ceph_admin_types::*;
@@ -1672,6 +1674,12 @@ pub enum Op {
     },
     /// `net ads leave`, only while the host is joined (`net ads testjoin`).
     DirectoryLeave {},
+    /// One call on a container engine's own API socket (Docker, Podman, Incus, LXD): typed fields only, the managed mark rule of
+    /// `ops::engine`.
+    Engine {
+        engine: EngineKind,
+        call: EngineCall,
+    },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
     /// policy's QEMU binaries; `args` is the final command line, checked token by token.
@@ -2446,6 +2454,7 @@ impl Op {
             Op::DiskSmart { .. } => "disk_smart",
             Op::UpdateEngine { .. } => "update_engine",
             Op::DirectoryJoin { .. } => "directory_join",
+            Op::Engine { .. } => "engine",
             Op::DirectoryLeave {} => "directory_leave",
             Op::VmLaunch { .. } => "vm_launch",
             Op::VmStop { .. } => "vm_stop",
@@ -2661,6 +2670,9 @@ impl Op {
             } => Some(format!("rbd:{}/{}", pool.as_str(), image.as_str())),
             Op::RbdUnmap { device } => Some(format!("rbd:{}", device.as_str())),
             Op::DirectoryJoin { .. } | Op::DirectoryLeave {} => Some("directory".to_string()),
+            Op::Engine { engine, call } => call
+                .lock_name()
+                .map(|n| format!("engine:{}:{n}", engine.name())),
             Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
             | Op::OvsPortAdd { .. }
@@ -2734,6 +2746,7 @@ impl Op {
             | Op::UpdateEngine { .. }
             | Op::DirectoryJoin { .. }
             | Op::DirectoryLeave {}
+            | Op::Engine { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }
