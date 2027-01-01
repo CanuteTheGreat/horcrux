@@ -46,6 +46,11 @@ def iso_install_type(root=None):
             "Headless appliance with hardened defaults. For a desktop (GNOME, KDE or XFCE), boot a Desktop ISO.")
 
 
+def _image_version():
+    from . import pkgupdate
+    return pkgupdate.image_info()[0]
+
+
 class Field:
     """kind: text | password | choice | list | check | label | info | multi
 
@@ -729,7 +734,7 @@ class ServicesStage(Stage):
             f.append(Field("update_channel", "Update channel", "choice", c.get("update_channel") or S.updchan.default(p), S.updchan.options(p),
                            hint="Where updates come from; changeable later on the web UI (System) and the console menu"))
         if S.updpolicy.enabled(p):
-            f.append(Field("update_track", "Update track", "choice", c.get("update_track") or S.updpolicy.DEFAULT_TRACK, S.updpolicy.TRACKS,
+            f.append(Field("update_track", "Update track", "choice", c.get("update_track") or S.updpolicy.default_track(p), S.updpolicy.tracks(p, _image_version()),
                            hint="Which builds this machine follows. Stable has no release yet: until it has, the machine follows Daily"))
             f.append(Field("updates_policy", "Updates", "choice", c.get("updates_policy") or S.updpolicy.DEFAULT_UPDATES, S.updpolicy.UPDATES,
                            hint="What may be installed. Changeable later on the Updates page and with `horcrux updates set`"))

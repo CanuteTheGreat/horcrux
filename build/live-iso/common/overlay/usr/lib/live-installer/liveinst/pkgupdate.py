@@ -213,6 +213,8 @@ def run(inst, probe=None, root="/"):
     c, p = inst.c, inst.p
     track = c.get("update_track") or c.get("update_channel") or "stable"
     img_ver, img_build = image_info(root)
+    from . import updpolicy
+    track = updpolicy.resolve_track(track, img_ver)
     r = {"status": "skipped", "track": track, "image_version": img_ver, "image_build": img_build, "started": int(time.time()), "packages": 0,
          "installed_version": "", "reason": "", "binhost": BINHOST}
     atoms = list(p.get("update_version_atoms") or [])

@@ -277,6 +277,29 @@ class Answers(unittest.TestCase):
         st.commit(ctx, {"update_track": "testing", "updates_policy": "all"})
         self.assertIn("Update track: testing, updates all", st.plan(ctx))
 
+    def test_patronus_default_track_is_preselected_and_written_as_the_default(self):
+        fw = dict(FW, update_policy_file="/etc/patronus/autoupdate.conf.d/10-installer.conf", update_default_track=True, services=["x"], services_optional=[])
+        d = S.default_config(fw)
+        self.assertEqual((d["update_track"], d["updates_policy"]), ("default", "in-series"))
+        self.assertEqual(S.updpolicy.problems(fw, d), [])
+        # the choice shows the words for THIS image: a daily image says it follows Daily
+        daily = S.updpolicy.tracks(fw, "0.2.0_p20261226")
+        self.assertEqual([k for k, _ in daily], ["default", "stable", "testing", "daily"])
+        self.assertIn("follows Daily until a Stable release newer than it exists", daily[0][1])
+        self.assertNotIn("daily build", S.updpolicy.tracks(fw, "0.2.0")[0][1])
+        # the drop-in: the untouched default is ORIGIN=default (stored track stable); any pick of the person is ORIGIN=user
+        self.assertEqual(S.updpolicy.render(d, fw).splitlines()[-3:], ["TRACK=stable", "UPDATES=in-series", "ORIGIN=default"])
+        self.assertEqual(S.updpolicy.render(dict(d, update_track="daily"), fw).splitlines()[-3:], ["TRACK=daily", "UPDATES=in-series", "ORIGIN=user"])
+        self.assertEqual(S.updpolicy.render(dict(d, updates_policy="all"), fw).splitlines()[-1], "ORIGIN=user")
+        # the install-time package update follows the image: default = daily on a daily image, stable otherwise
+        self.assertEqual(S.updpolicy.resolve_track("default", "0.2.0_p20261226"), "daily")
+        self.assertEqual(S.updpolicy.resolve_track("default", "0.2.0"), "stable")
+        self.assertEqual(S.updpolicy.resolve_track("testing", "0.2.0_p20261226"), "testing")
+        # Horcrux (no update_default_track) keeps its three tracks and writes no ORIGIN line
+        hx = dict(FW, update_policy_file="/etc/horcrux/autoupdate.conf.d/10-installer.conf", services=["x"], services_optional=[])
+        self.assertEqual([k for k, _ in S.updpolicy.tracks(hx)], ["stable", "testing", "daily"])
+        self.assertNotIn("ORIGIN", S.updpolicy.render(S.default_config(hx), hx))
+
     def test_update_channel_toml(self):
         U = S.updchan
         shipped = '[system]\nhostname = "x"\n\n[update]\n# Where updates come from\n# channel = "stable"            # stable | testing\n# overlay_uri = "u"\n\n[dns]\nenabled = false\n'

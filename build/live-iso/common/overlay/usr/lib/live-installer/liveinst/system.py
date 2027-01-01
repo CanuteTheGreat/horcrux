@@ -1979,7 +1979,7 @@ class Installer:
         rel = self.p["update_policy_file"]
         path = self.target + rel
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        open(path, "w").write(updpolicy.render(self.c))
+        open(path, "w").write(updpolicy.render(self.c, self.p))
         os.chmod(path, 0o644)
         self.log(f"update setting: {updpolicy.summary(self.c)} ({rel})")
 
