@@ -421,7 +421,7 @@
 **Phase 7 Planned:**
 - ⏳ Mobile UI interface
 - ⏳ OpenTelemetry integration
-- ✅ Offsite backup targets (S3-compatible): copy after a backup job, restore from a target; encryption, retention, verify of copies and dedup copies still missing
+- ✅ Offsite backup targets (S3-compatible): copy after a backup job, restore from a target; encryption, retention and verify of copies still missing
 - ⏳ Documentation (API docs, deployment guide)
 
 ## 📁 Project Structure
@@ -532,7 +532,7 @@ cargo test test_vm_lifecycle
 
 1. **Mobile UI** - Touch-optimized interface (Rust + Yew)
 2. **OpenTelemetry** - Modern observability integration (OTLP/HTTP)
-3. **Offsite backups** - S3-compatible targets work for archives (copy, resume, restore on a new node); client-side encryption, retention at the target, verify of copies, dedup copies and a second Horcrux node as target are still missing
+3. **Offsite backups** - S3-compatible targets work for archives (copy, resume, restore on a new node); client-side encryption, retention at the target, verify of copies and a second Horcrux node as target are still missing
 4. **Documentation** - API docs, deployment guide, user manual
 5. **SPICE protocol** - Enhanced console access
 6. **Performance optimization** - Benchmarking, profiling

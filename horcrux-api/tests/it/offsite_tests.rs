@@ -403,3 +403,133 @@ async fn target_api_over_http_keeps_the_secret_and_survives_restart() {
     let (_, list) = api.get("/backup-targets").await;
     assert!(list.as_array().unwrap().is_empty());
 }
+
+/// Space-saving backups: the second copy sends only the chunks the target
+/// lacks, the index goes last (no `meta.json` = not a backup), and a new
+/// node restores either backup byte for byte from the target alone.
+#[tokio::test]
+async fn dedup_copy_sends_only_missing_chunks_and_new_node_restores_both() {
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "dedupbucket").create_bucket().await.unwrap();
+    let a = Env::new().await;
+    let mgr_a = a.manager().await;
+    let disk = a.vm_with_data("vm-dd").await;
+    // 16 MiB of incompressible data: several 4 MiB chunks
+    let raw = a.root.join("dd.raw");
+    let mut x: u64 = 0x9e3779b97f4a7c15;
+    let data: Vec<u8> = (0..16 * 1024 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    std::fs::write(&raw, data).unwrap();
+    super::backup_tests::sh(
+        "qemu-img",
+        &["convert", "-f", "raw", "-O", "qcow2"],
+        &[&raw, &disk],
+    );
+    let sha1 = content_sha(&disk, &a.root);
+
+    mgr_a.add_target(target(&srv, "dedupbucket")).await.unwrap();
+    let c = client(&srv, "dedupbucket");
+
+    let b1 = mgr_a
+        .create_backup(backup_req("vm-dd", Compression::Dedup))
+        .await
+        .unwrap();
+    let t1 = mgr_a.run_copy(&b1.id, "minio").await.unwrap();
+    assert_eq!(t1.state, "done", "{:?}", t1.error);
+    assert!(t1.chunks_total >= 4, "{t1:?}");
+    assert_eq!(
+        t1.chunks_sent, t1.chunks_total,
+        "first copy sends everything"
+    );
+    let chunks1 = c.list("node-a/chunks/", None).await.unwrap().objects.len() as u32;
+    assert_eq!(chunks1, t1.chunks_total);
+
+    // change 4 KiB of the guest, back up again
+    super::backup_tests::sh("qemu-io", &["-c", "write -P 0x5a 0 4096"], &[&disk]);
+    let sha2 = content_sha(&disk, &a.root);
+    assert_ne!(sha1, sha2);
+    let b2 = mgr_a
+        .create_backup(backup_req("vm-dd", Compression::Dedup))
+        .await
+        .unwrap();
+    let t2 = mgr_a.run_copy(&b2.id, "minio").await.unwrap();
+    assert_eq!(t2.state, "done", "{:?}", t2.error);
+    assert!(
+        t2.chunks_sent >= 1 && t2.chunks_sent <= 3 && t2.chunks_sent < t2.chunks_total,
+        "only the changed chunks travel: {t2:?}"
+    );
+    assert!(
+        t2.bytes_done < t1.bytes_done / 2,
+        "{} vs {}",
+        t2.bytes_done,
+        t1.bytes_done
+    );
+
+    // index last: without meta.json the chunks and the index are no backup
+    let mk = format!("node-a/backups/{}/meta.json", b2.id);
+    let saved = c.get(&mk, None).await.unwrap();
+    c.delete(&mk).await.unwrap();
+    assert_eq!(mgr_a.list_remote_backups("minio").await.unwrap().len(), 1);
+    c.put(&mk, saved, &Throttle::unlimited()).await.unwrap();
+    assert_eq!(mgr_a.list_remote_backups("minio").await.unwrap().len(), 2);
+
+    // a brand-new node restores both, byte for byte
+    drop(mgr_a);
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    mgr_b.add_target(target(&srv, "dedupbucket")).await.unwrap();
+    for (bid, want, vm) in [(&b1.id, &sha1, "vm-old"), (&b2.id, &sha2, "vm-new")] {
+        let r = mgr_b
+            .restore_from_target(
+                "minio",
+                bid,
+                RestoreRequest {
+                    target_id: Some(vm.into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.target_id, vm);
+        let v = nb.vms.get_vm(vm).await.unwrap();
+        assert_eq!(
+            &content_sha(std::path::Path::new(&v.disks[0].path), &nb.root),
+            want
+        );
+    }
+    // a damaged chunk at the target is refused
+    let listing = c.list("node-a/chunks/", None).await.unwrap();
+    let k = &listing.objects[0].key;
+    c.put(k, b"garbage".to_vec(), &Throttle::unlimited())
+        .await
+        .unwrap();
+    let mut refused = 0;
+    for bid in [&b1.id, &b2.id] {
+        if mgr_b
+            .restore_from_target(
+                "minio",
+                bid,
+                RestoreRequest {
+                    target_id: Some("vm-bad".into()),
+                    ..Default::default()
+                },
+                false,
+            )
+            .await
+            .is_err()
+        {
+            refused += 1;
+        }
+    }
+    assert!(
+        refused >= 1,
+        "the backup that uses the damaged chunk must be refused"
+    );
+}

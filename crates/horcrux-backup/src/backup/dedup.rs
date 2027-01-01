@@ -51,18 +51,18 @@ pub struct DedupStats {
     pub repaired_chunks: usize,
 }
 
-fn chunk_root(index: &Path) -> PathBuf {
+pub(crate) fn chunk_root(index: &Path) -> PathBuf {
     index
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join(CHUNK_DIR)
 }
 
-fn chunk_path(root: &Path, hash: &str) -> PathBuf {
+pub(crate) fn chunk_path(root: &Path, hash: &str) -> PathBuf {
     root.join(&hash[0..2]).join(&hash[2..4]).join(hash)
 }
 
-fn valid_hash(h: &str) -> bool {
+pub(crate) fn valid_hash(h: &str) -> bool {
     h.len() == 64
         && h.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
@@ -327,6 +327,42 @@ fn read_index(path: &Path) -> Result<Index> {
         )));
     }
     Ok(idx)
+}
+
+/// Every distinct chunk the index refers to, in first-use order.
+pub fn index_chunks(index: &Path) -> Result<Vec<String>> {
+    let idx = read_index(index)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for f in &idx.files {
+        for h in &f.chunks {
+            if !valid_hash(h) {
+                return Err(Error::System(format!(
+                    "invalid chunk id {h:?} in the index"
+                )));
+            }
+            if seen.insert(h.clone()) {
+                out.push(h.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Is `packed` the complete gzip of a chunk that hashes to `hash`? (What is uploaded must be intact: a
+/// damaged local chunk is reported, never copied.)
+pub fn check_packed(hash: &str, packed: &[u8]) -> Result<()> {
+    let mut data = Vec::new();
+    flate2::read::GzDecoder::new(packed)
+        .read_to_end(&mut data)
+        .map_err(|e| Error::System(format!("chunk {hash} is corrupted: {e}")))?;
+    let got = hex::encode(Sha256::digest(&data));
+    if got != hash {
+        return Err(Error::System(format!(
+            "chunk {hash} is corrupted (its content hashes to {got})"
+        )));
+    }
+    Ok(())
 }
 
 /// One chunk's bytes, checked against its name.

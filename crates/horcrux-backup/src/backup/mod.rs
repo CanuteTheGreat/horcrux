@@ -2038,12 +2038,6 @@ impl BackupManager {
         for t in &job.copy_to {
             self.get_target(t).await?;
         }
-        if job.compression == Compression::Dedup && !job.copy_to.is_empty() {
-            return Err(Error::Validation(
-                "copy to an offsite target is not available for space-saving (dedup) backups yet"
-                    .into(),
-            ));
-        }
         Ok(())
     }
 

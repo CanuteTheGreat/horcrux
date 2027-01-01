@@ -172,6 +172,13 @@ pub struct CopyTask {
     /// count when it resumed an interrupted upload).
     #[serde(default)]
     pub sent_parts: u32,
+    /// Dedup backups: distinct chunks the index refers to, and how many of
+    /// them the latest attempt had to send (the rest was already at the
+    /// target).
+    #[serde(default)]
+    pub chunks_total: u32,
+    #[serde(default)]
+    pub chunks_sent: u32,
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
@@ -261,6 +268,17 @@ fn norm_prefix(p: &str) -> Result<String> {
         return Err(Error::Validation("invalid prefix".into()));
     }
     Ok(format!("{p}/"))
+}
+
+/// Object key of a dedup chunk (shared by every backup at the target).
+fn chunk_key(t: &RemoteTarget, hash: &str) -> String {
+    format!(
+        "{}chunks/{}/{}/{}",
+        t.prefix,
+        &hash[0..2],
+        &hash[2..4],
+        hash
+    )
 }
 
 fn backup_dir(t: &RemoteTarget, backup_id: &str) -> String {
@@ -568,11 +586,6 @@ impl BackupManager {
     pub async fn enqueue_copy(&self, backup_id: &str, target_id: &str) -> Result<CopyTask> {
         let b = self.get_backup(backup_id).await?;
         self.get_target(target_id).await?;
-        if b.compression == super::Compression::Dedup {
-            return Err(Error::Validation(
-                "space-saving (dedup) backups cannot be copied to a target yet".into(),
-            ));
-        }
         let id = copy_id(backup_id, target_id);
         if let Some(t) = self.store.get_copy(&id).await? {
             if t.state == "pending" || t.state == "running" || t.state == "done" {
@@ -592,6 +605,8 @@ impl BackupManager {
             parts: prev.map(|p| p.parts).unwrap_or_default(),
             attempts: 0,
             sent_parts: 0,
+            chunks_total: 0,
+            chunks_sent: 0,
             error: None,
             queued_at: now(),
             finished_at: None,
@@ -673,11 +688,118 @@ impl BackupManager {
         r.map(|_| task)
     }
 
+    /// A space-saving (dedup) backup: only the chunks the target does not
+    /// hold yet travel, then the index (the small file that makes the
+    /// chunks a backup), then `meta.json`. A crash in between leaves chunks
+    /// (shared, reusable by the next copy) but nothing that looks like a
+    /// backup.
+    async fn copy_dedup(
+        &self,
+        c: &S3Client,
+        t: &RemoteTarget,
+        b: &Backup,
+        task: &mut CopyTask,
+        throttle: &Throttle,
+    ) -> Result<()> {
+        use super::dedup;
+        let index = b.path.clone();
+        let (idx_sha, idx_len) = super::archive::sha256_file_async(index.clone())
+            .await
+            .map_err(|e| Error::System(format!("local index {}: {e}", index.display())))?;
+        let file_name = index
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::System("index has no file name".into()))?
+            .to_string();
+        let ix = index.clone();
+        let hashes = tokio::task::spawn_blocking(move || dedup::index_chunks(&ix))
+            .await
+            .map_err(|e| Error::System(format!("index task failed: {e}")))??;
+        let root = dedup::chunk_root(&index);
+        task.chunks_total = hashes.len() as u32;
+        task.chunks_sent = 0;
+        task.sent_parts = 0;
+        task.bytes_done = 0;
+
+        // What does the target already hold? Few chunks: ask for each. Many:
+        // one listing of the chunk area is cheaper.
+        let mut have = std::collections::HashSet::new();
+        if hashes.len() > 512 {
+            for o in c.list(&format!("{}chunks/", t.prefix), None).await?.objects {
+                if let Some(h) = o.key.rsplit('/').next() {
+                    if dedup::valid_hash(h) && o.size > 0 {
+                        have.insert(h.to_string());
+                    }
+                }
+            }
+        } else {
+            for h in &hashes {
+                if matches!(c.head(&chunk_key(t, h)).await?, Some((sz, _)) if sz > 0) {
+                    have.insert(h.clone());
+                }
+            }
+        }
+        let missing: Vec<&String> = hashes.iter().filter(|h| !have.contains(*h)).collect();
+        let mut total = 0u64;
+        for h in &missing {
+            total += tokio::fs::metadata(dedup::chunk_path(&root, h))
+                .await
+                .map(|m| m.len())
+                .map_err(|e| Error::System(format!("chunk {h} is missing locally: {e}")))?;
+        }
+        task.size = total;
+        self.store.put_copy(task).await?;
+        for (i, h) in missing.iter().enumerate() {
+            let packed = tokio::fs::read(dedup::chunk_path(&root, h)).await?;
+            dedup::check_packed(h, &packed)?;
+            let n = packed.len() as u64;
+            c.put(&chunk_key(t, h), packed, throttle).await?;
+            task.bytes_done += n;
+            task.chunks_sent += 1;
+            if i % 16 == 15 {
+                self.store.put_copy(task).await?;
+            }
+        }
+
+        let dir = backup_dir(t, &b.id);
+        let key = format!("{dir}{file_name}");
+        c.put(&key, tokio::fs::read(&index).await?, throttle)
+            .await?;
+        match c.head(&key).await? {
+            Some((sz, _)) if sz == idx_len => {}
+            _ => {
+                return Err(Error::System(
+                    "after upload the index is missing or has the wrong size".into(),
+                ))
+            }
+        }
+        let mut meta_backup = b.clone();
+        meta_backup.path = std::path::PathBuf::from(&file_name);
+        meta_backup.sha256 = idx_sha.clone();
+        let meta = RemoteMeta {
+            format: 1,
+            backup: meta_backup,
+            archive: file_name,
+            sha256: idx_sha,
+            size: idx_len,
+            copied_at: now(),
+            source_node: hostname(),
+        };
+        let body = serde_json::to_vec_pretty(&meta).map_err(|e| Error::System(e.to_string()))?;
+        c.put(&format!("{dir}{META}"), body, &Throttle::unlimited())
+            .await?;
+        task.remote_key = Some(key);
+        Ok(())
+    }
+
     async fn copy_once(&self, task: &mut CopyTask) -> Result<()> {
         let b = self.get_backup(&task.backup_id).await?;
         let t = self.get_target(&task.target_id).await?;
         let c = self.client_of(&t).await?;
         let throttle = Throttle::new(t.bandwidth_kib_s.saturating_mul(1024));
+        if b.compression == super::Compression::Dedup {
+            return self.copy_dedup(&c, &t, &b, task, &throttle).await;
+        }
         let meta_len = tokio::fs::metadata(&b.path)
             .await
             .map_err(|e| Error::System(format!("local archive {}: {e}", b.path.display())))?
@@ -821,7 +943,7 @@ impl BackupManager {
                 target_id: m.backup.target_id.clone(),
                 target_name: m.backup.target_name.clone(),
                 timestamp: m.backup.timestamp,
-                size: m.size,
+                size: m.backup.size,
                 sha256: m.sha256,
                 source_node: m.source_node,
             });
@@ -902,6 +1024,36 @@ impl BackupManager {
             )));
         }
         tokio::fs::rename(&part, &final_path).await?;
+        if meta.backup.compression == super::Compression::Dedup {
+            // The index names the chunks; fetch them next to it, where the
+            // normal extract/verify code looks for them.
+            use super::dedup;
+            let ix = final_path.clone();
+            let hashes = tokio::task::spawn_blocking(move || dedup::index_chunks(&ix))
+                .await
+                .map_err(|e| Error::System(format!("index task failed: {e}")))??;
+            let root = dedup::chunk_root(&final_path);
+            for h in hashes {
+                let p = dedup::chunk_path(&root, &h);
+                if tokio::fs::metadata(&p).await.is_ok() {
+                    continue;
+                }
+                if let Some(d) = p.parent() {
+                    tokio::fs::create_dir_all(d).await?;
+                }
+                let data = c.get(&chunk_key(t, &h), None).await.map_err(|e| {
+                    Error::System(format!(
+                        "chunk {h} of backup '{backup_id}' is missing at the target: {e}"
+                    ))
+                })?;
+                dedup::check_packed(&h, &data).map_err(|e| {
+                    Error::System(format!("the copy at the target is damaged: {e}"))
+                })?;
+                let tmp = p.with_extension("part");
+                tokio::fs::write(&tmp, &data).await?;
+                tokio::fs::rename(&tmp, &p).await?;
+            }
+        }
         let mut b = meta.backup;
         b.path = final_path;
         b.sha256 = meta.sha256;

@@ -296,7 +296,10 @@ How it behaves:
 - `--bandwidth-kib-s` limits the upload speed (0 = unlimited).
 - The archive is uploaded first and `meta.json` last. An archive without it is a half copy and
   is never listed as a backup.
-- Space-saving (dedup) backups cannot be copied yet. Archives (none, lzo, gzip, zstd) can.
+- Archives (none, lzo, gzip, zstd) go up as one file. Space-saving (dedup) backups copy only the chunks the
+  target does not hold yet (the first copy sends everything, the next one only what changed), then the small
+  index, then `meta.json`: a crash in between leaves reusable chunks but nothing that looks like a backup.
+  `backup target copies` shows how many chunks a copy had to send.
 - Not yet available: client-side encryption (the bucket holds the same archive a local backup
   holds: anyone who can read the bucket can read your data), retention at the target,
   verification of the copies, a second Horcrux node as a target.
