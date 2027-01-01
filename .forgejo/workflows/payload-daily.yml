@@ -200,6 +200,8 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           # the build the VM starts from (the newest published one): its tarball, checked against the pin of its own ebuild, is served to the VM from here
           oe=gentoo/app-emulation/horcrux-bin/horcrux-bin-${OLD_PV}.ebuild
+          # the publish job commits that ebuild to main ([skip ci]) AFTER a run's own commit: a run that started before it has no such file in its checkout, so read it from the newest main
+          if [ ! -f "$oe" ]; then git fetch -q --depth 1 origin main && git show "FETCH_HEAD:$oe" > "$oe.fetched" && mv "$oe.fetched" "$oe" || rm -f "$oe.fetched" "$oe"; fi
           [ -f "$oe" ] || { echo "::error::no ebuild of the newest published build ${OLD_PV} in this tree"; exit 1; }
           pin=$(sed -n 's/^HORCRUX_MANAGER_SHA256_x86_64="\([0-9a-f]*\)".*/\1/p' "$oe" | head -1)
           [ -n "$pin" ] || { echo "::error::${OLD_PV} has no x86_64 checksum pin"; exit 1; }
