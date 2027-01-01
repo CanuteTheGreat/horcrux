@@ -42,9 +42,26 @@ def _run(bin_path, base_url, vm_id, work, password, extra, timeout=240, slow=Fal
                HOME=os.path.join(work, "home"))
     argv = [bin_path, "--headless", "--node", base_url, "--user", "admin", "--vm", vm_id,
             "--cert-sha256", _fingerprint(base_url), "--warmup-secs", "6"] + (SLOW_GUEST if slow else []) + extra
-    p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
-    lines = [ln for ln in p.stdout.strip().splitlines() if ln.startswith("{")]
-    return p.returncode, (json.loads(lines[-1]) if lines else {}), p.stderr
+    # A Windows guest under nested virtualisation sometimes does not answer the
+    # tools' port for a whole session (run 22781: the session after a short one
+    # never got the tools' hello in 135 s, while the same guest linked at once
+    # for the others). Only when the tools never linked at all (no clipboard,
+    # no resize offered; nothing was tried in the guest yet that a second run
+    # would repeat wrongly) a fresh session is tried, after the guest had time
+    # to free its end of the port. The assertions on what the tools offer and
+    # do are unchanged.
+    attempts = 3 if slow else 1
+    for n in range(attempts):
+        p = subprocess.run(argv, env=env, capture_output=True, text=True, timeout=timeout)
+        lines = [ln for ln in p.stdout.strip().splitlines() if ln.startswith("{")]
+        rep = json.loads(lines[-1]) if lines else {}
+        s = rep.get("sync") or {}
+        linked = s.get("clipboard_allowed") is True or s.get("resize_allowed") is True
+        if p.returncode != 0 or linked or n + 1 == attempts:
+            break
+        print(f"   desktop client: the guest tools did not link in session {n + 1}/{attempts}; a new session after 20 s", flush=True)
+        time.sleep(20)
+    return p.returncode, rep, p.stderr
 
 
 def desktop_sync_e2e(check, results, out_dir, base_url, vm_id, bin_path, admin_password,
