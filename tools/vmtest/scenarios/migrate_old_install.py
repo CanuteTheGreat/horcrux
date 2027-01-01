@@ -401,6 +401,28 @@ umount /mnt/sig; rm -f /tmp/sig.raw
                     f"{diff_note(orig, after)} | snapshots before {json.dumps(orig['snapshots'])[:300]} after {json.dumps(after['snapshots'])[:300]}")
             orig = after  # from here on the NEW api describes the guests (compared with itself)
 
+            # An install from before the update-policy fix needs TWO normal updates (measured in a VM from the published image): the first brings the new
+            # horcrux-autoupdate (it applies the new policy, says "run the update once more" and makes the next hourly run due: state file run-again), the second
+            # brings the newest horcrux-bin. The second is the scheduled run (`horcrux-autoupdate cron`, what the hourly timer calls), no forced unmask, no hand-made emerge.
+            _, st1 = n.execute("qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-autoupdate sys-apps/horcrux-core; ls /etc/portage/package.mask/ 2>&1; test -e /var/lib/horcrux-autoupdate/run-again && echo run-again-set", 60)
+            m.note("after-first-update", True, st1[-700:])
+            def bin_versions():
+                _, t = n.execute("echo best=$(portageq best_visible / app-emulation/horcrux-bin 2>&1); echo have=$(qlist -Iv app-emulation/horcrux-bin 2>&1)", 60)
+                return (re.search(r"best=(\S+)", t) or [None, ""])[1], (re.search(r"have=(\S+)", t) or [None, ""])[1], t
+            best_v, have_v, best = bin_versions()
+            if best_v != have_v:
+                rc2, log2 = bg("scheduled-update", "horcrux-autoupdate cron; horcrux-autoupdate status", int(args.get("update_timeout", 14400)), patient=24)
+                m.note("second-update-by-the-scheduled-run", True, log2[-600:])
+                n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 600, 5, "api health after the second update")
+                after2 = collect()
+                m.check("second-update-keeps-guests-and-data", same(orig["data"], after2["data"]) and snap_owner(orig["snapshots"]) == snap_owner(after2["snapshots"]),
+                        diff_note(orig["data"], after2["data"]) + " | " + snap_diff(orig["snapshots"], after2["snapshots"]))
+                orig = after2
+                best_v, have_v, best = bin_versions()
+                m.check("horcrux-bin-newest-after-second-update", best_v == have_v and bool(have_v), f"{best[-300:]} | {log2[-400:]}")
+            else:
+                m.note("no-second-update-needed", True, best[-300:])
+
         # ---------------------------------------------------------------- 4. the CLI under test
         if binpath:
             srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -416,13 +438,6 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             # the binhost has not published a horcrux package with `role migrate` yet: until strict_after this leg only reports it (never silently green after that date)
             m.note("migrate-cli-not-published-yet", True, f"the updated system's `horcrux` has no `role migrate`; becomes a hard failure after {args.get('strict_after', '2026-12-30')}\n{o[:200]}")
             return
-        if not (rc == 0 and "check" in o) and not binpath:
-            # A new horcrux-bin that has no binary on the binhost yet is HELD for WAIT_BINARY_DAYS (3) by horcrux-wait-binary: the machine keeps the installed
-            # version and takes the new one later. That is the product working (run 72583: the package was hours old), not a missing command.
-            wrc, wtxt = n.execute("horcrux-wait-binary status 2>&1; cat /var/lib/horcrux-autoupdate/wait-binary.json 2>/dev/null | head -c 1500", 60)
-            if "horcrux-bin" in wtxt:
-                m.note("migrate-cli-held-back-by-the-wait", True, f"the update of app-emulation/horcrux-bin waits for its ready-made package (at most 3 days), so the installed `horcrux` has no `role migrate` yet\n{wtxt[:600]}")
-                return
         diag = ""
         if not (rc == 0 and "check" in o) and not binpath:
             # say why the updated machine has no `role migrate`: what is installed, what Portage would do with horcrux-bin now, what the wait holds, which repo carries it
