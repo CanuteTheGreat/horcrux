@@ -21,9 +21,13 @@ Follow [ISO-INSTALL.md](ISO-INSTALL.md). Pick the server image for your init sys
 
 ```sh step
 emaint sync -a
+horcrux updates set --track daily --updates all
+horcrux updates check
 emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --verbose --update --deep --newuse @world
 emerge --getbinpkg --usepkgonly --usepkg-exclude "sys-apps/horcrux-* net-misc/horcrux-* app-emulation/horcrux-* sec-keys/openpgp-keys-errantsolutions" --oneshot --update app-emulation/horcrux-bin
 ```
+
+The two `horcrux updates` commands allow the new manager: an installed system follows the Stable track and updates only inside its series, and 0.1 to 0.2 is a new series, so Portage is not offered the new `horcrux` until you allow it once (see [UPDATE-POLICY.md](UPDATE-POLICY.md)).
 
 Nothing is compiled on your machine: Gentoo packages come as binaries (a package the binhost does not have yet is skipped and stays as it is), and the Horcrux packages come from the Horcrux overlay as scripts and a prebuilt tarball, which Portage unpacks. The second command names the manager (`app-emulation/horcrux-bin`) because `@world` alone keeps the installed one. If Portage says it is compiling something from the Gentoo tree, that is a bug of ours: please report it with the package name.
 

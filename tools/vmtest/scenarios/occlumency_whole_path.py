@@ -164,6 +164,12 @@ def define(args):
             t0 = time.time()
             rc, log = bg("sync", "emaint sync -a", int(args.get("sync_timeout", 3000)))
             m.check("emaint-sync", rc == 0, "%d s; %s" % (time.time() - t0, log[-400:]))
+            # the default policy of an installed system is Stable / In-series; 0.1 -> 0.2 is a NEW series, so the manager is not offered until the owner
+            # allows it (docs/UPDATE-POLICY.md). The guide says so; the lane does what the guide says and keeps the tool's own words.
+            rc, o = sh("horcrux updates status 2>&1; echo ==; horcrux updates set --track daily --updates all 2>&1; echo rc=$?; echo ==; "
+                       "horcrux updates check 2>&1 | tail -20", 900)
+            save("update-policy", o)
+            m.check("update-policy-allows-the-new-series", "rc=0" in o.split("==")[1], o[-600:])
             rc, log = bg("world", UPDATE_CMD, int(args.get("update_timeout", 14400)))
             src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and "::horcrux" not in l]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
