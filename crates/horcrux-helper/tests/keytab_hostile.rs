@@ -56,6 +56,7 @@ const FAKE_NET: &str = r#"#!/bin/sh
 D=${0%/*}
 echo "$*" >> "$D/log"
 case "$1 $2" in
+"ads join") IFS= read -r pw ;;
 "ads testjoin") [ -f "$D/joined" ] ;;
 "ads keytab") case "$3" in create) printf '1 host/m@CORP.EXAMPLE.COM aes\n' > "$D/root/etc/krb5.keytab" ;; esac ;;
 *) exit 0 ;;
