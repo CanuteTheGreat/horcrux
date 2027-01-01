@@ -171,8 +171,14 @@ def define(args):
                        "horcrux updates check 2>&1 | tail -20", 900)
             save("update-policy", o)
             m.check("update-policy-allows-the-new-series", "rc=0" in o.split("==")[1], o[-600:])
+            # An image of Dec 26 has the configuration package of that day: its horcrux-roles.use does not enable util-linux[caps], so the net VM package
+            # (RDEPEND util-linux[caps]) stopped at netvm-package-installed with "no ebuilds built with USE flags to satisfy util-linux[caps]" although the binhost
+            # publishes the caps build (runs 23248, 23338: the guest's binpkg-respect-use=y refuses it while the host's USE says -caps). The documented way for a
+            # system installed before the fixes (same as occlumency_measured.py / migrate_old_install.py): the configuration and update tool first, then the world update.
+            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+            m.check("bridge-installs", brc == 0, blog[-600:])
             rc, log = bg("world", UPDATE_CMD, int(args.get("update_timeout", 14400)))
-            src = [l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and "::horcrux" not in l]
+            src =[l for l in log.splitlines() if l.startswith(">>> Emerging (") and "binary" not in l and "::horcrux" not in l]
             m.check("packages_only", rc == 0 and not src, "rc=%d; source builds: %s\n%s" % (rc, src[:5], log[-700:]))
             sh("etc-update --automode -5 || dispatch-conf || true", 600)
             v1 = sh("horcrux --version 2>&1; qlist -Iv 'app-emulation/horcrux*' 2>&1", 60)[1].strip()
