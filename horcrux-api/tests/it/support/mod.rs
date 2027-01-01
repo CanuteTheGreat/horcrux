@@ -142,7 +142,10 @@ impl Server {
             .env("ADMIN_PASSWORD", admin_password())
             .env("RATE_LIMIT_MAX_REQUESTS", "100000")
             .env("AUTH_RATE_LIMIT_MAX_REQUESTS", "100000")
-            .env("RUST_LOG", "info")
+            .env(
+                "RUST_LOG",
+                std::env::var("HX_IT_RUST_LOG").unwrap_or_else(|_| "info".into()),
+            )
             .stdout(Stdio::from(log_file.try_clone().unwrap()))
             .stderr(Stdio::from(log_file));
         for (k, v) in &self.extra_env {

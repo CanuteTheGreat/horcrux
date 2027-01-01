@@ -13,6 +13,7 @@
 //! notification system as source `security`.
 //!
 //! Spike numbers that set the defaults are in docs/design/security-suite.md.
+use super::runtime_reader::{Attach, Followed, Follower};
 use super::{load_settings, notify};
 use crate::AppState;
 use horcrux_common::security::{
@@ -165,6 +166,8 @@ pub struct EventStore {
     next_id: u64,
     total: u64,
     lines_on_disk: usize,
+    /// The keys (generation, inode, offset) of the lines taken from the sensor's file: a line is kept once.
+    seen: VecDeque<(u64, u64, u64)>,
 }
 
 impl EventStore {
@@ -191,7 +194,27 @@ impl EventStore {
             next_id,
             total,
             lines_on_disk: lines,
+            seen: VecDeque::new(),
         }
+    }
+
+    /// Keep an event read from the sensor's file at `key`: `None` when that line was kept already.
+    pub fn push_keyed(
+        &mut self,
+        e: RuntimeEvent,
+        key: Option<(u64, u64, u64)>,
+        keep: usize,
+    ) -> Option<RuntimeEvent> {
+        if let Some(k) = key {
+            if self.seen.contains(&k) {
+                return None;
+            }
+            self.seen.push_back(k);
+            while self.seen.len() > 8192 {
+                self.seen.pop_front();
+            }
+        }
+        Some(self.push(e, keep))
     }
 
     pub fn push(&mut self, mut e: RuntimeEvent, keep: usize) -> RuntimeEvent {
@@ -363,7 +386,7 @@ pub fn notify_due(s: &RuntimeSettings, e: &RuntimeEvent, now: i64) -> bool {
     true
 }
 
-async fn handle_line(state: &Arc<AppState>, line: &str) {
+async fn handle_line(state: &Arc<AppState>, key: Option<(u64, u64, u64)>, line: &str) {
     match parse_line(line) {
         Line::Metrics {
             events_per_sec,
@@ -381,9 +404,12 @@ async fn handle_line(state: &Arc<AppState>, line: &str) {
             if !keep(&s, &e) {
                 return;
             }
-            let e = with_store(s.keep_events as usize, |st| {
-                st.push(e, s.keep_events as usize)
-            });
+            let Some(e) = with_store(s.keep_events as usize, |st| {
+                st.push_keyed(e, key, s.keep_events as usize)
+            }) else {
+                tracing::debug!(target: "runtime_reader", "a second copy of line {key:?} is refused");
+                return;
+            };
             let now = chrono::Utc::now().timestamp();
             if notify_due(&s, &e, now) {
                 let sev = if runtime_priority_rank(&e.priority) >= 3 {
@@ -459,7 +485,8 @@ fn sensor_settings(
         dir: if horcrux_helper::client::is_remote() {
             None
         } else {
-            Some(abs(&dir().to_string_lossy())?)
+            // never the directory of the event store: its own `events.jsonl` must not be what the reader reads
+            Some(abs(&dir().join("sensor").to_string_lossy())?)
         },
     })
 }
@@ -500,71 +527,13 @@ async fn sensor_report() -> Result<horcrux_helper::proto::SensorReport, String> 
     serde_json::from_value(v).map_err(|e| e.to_string())
 }
 
-/// Where in the helper's output file this process has read to.
-struct Tail {
-    generation: u64,
-    path: PathBuf,
-    ino: u64,
-    offset: u64,
-    carry: Vec<u8>,
-}
-
-impl Tail {
-    fn new(generation: u64, path: &str, from_end: bool) -> Tail {
-        let p = PathBuf::from(path);
-        let (ino, len) = std::fs::metadata(&p)
-            .map(|m| {
-                use std::os::unix::fs::MetadataExt;
-                (m.ino(), m.len())
-            })
-            .unwrap_or((0, 0));
-        Tail {
-            generation,
-            path: p,
-            ino,
-            offset: if from_end { len } else { 0 },
-            carry: Vec::new(),
-        }
-    }
-
-    /// The complete lines written since the last call (a rotated or emptied file is read from its start).
-    fn lines(&mut self) -> Vec<String> {
-        use std::io::{Read, Seek, SeekFrom};
-        use std::os::unix::fs::MetadataExt;
-        let Ok(mut f) = std::fs::File::open(&self.path) else {
-            return vec![];
-        };
-        let Ok(m) = f.metadata() else {
-            return vec![];
-        };
-        if m.ino() != self.ino || m.len() < self.offset {
-            self.ino = m.ino();
-            self.offset = 0;
-            self.carry.clear();
-        }
-        if m.len() == self.offset || f.seek(SeekFrom::Start(self.offset)).is_err() {
-            return vec![];
-        }
-        let mut buf = Vec::new();
-        let _ = f.by_ref().take(8 << 20).read_to_end(&mut buf);
-        self.offset += buf.len() as u64;
-        self.carry.extend_from_slice(&buf);
-        let mut out = Vec::new();
-        while let Some(i) = self.carry.iter().position(|b| *b == b'\n') {
-            let l: Vec<u8> = self.carry.drain(..=i).collect();
-            out.push(String::from_utf8_lossy(&l[..l.len() - 1]).into_owned());
-        }
-        out
-    }
-}
-
 /// Start/stop/restart the detector to match the settings. Runs for the life
 /// of the node; with `security.runtime.enabled` false it does nothing. The
 /// process itself lives in the helper; this only asks for it and reads its file.
 pub fn spawn_supervisor(state: Arc<AppState>) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(5)).await;
-        let mut tail: Option<Tail> = None;
+        let mut reader = Follower::new(Some(dir().join("reader.json")));
         let mut hold_until: i64 = 0;
         let mut noted_exit: u64 = 0;
         let mut tick: u64 = 0;
@@ -589,7 +558,7 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
                                 l.restarts += 1;
                                 l.last_error = r.exited.clone();
                             });
-                            tail = None;
+                            drain(&state, &mut reader).await;
                             hold_until = now + s.restart_delay_secs as i64;
                         }
                     }
@@ -606,7 +575,7 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
                     if running && (!want || r.tag.as_deref() != Some(tag.as_str())) {
                         let _ = helper(horcrux_helper::proto::Op::SensorStop {}).await;
                         running = false;
-                        tail = None;
+                        drain(&state, &mut reader).await;
                         set_live(|l| {
                             l.running = false;
                             l.pid = None;
@@ -620,7 +589,9 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
                     if let Some(b) = &bin {
                         match start_sensor(&s, b).await {
                             Ok(r) => {
-                                tail = Some(Tail::new(r.generation, &r.output, false));
+                                // the same generation again (the sensor was running already) keeps the position
+                                follow(&state, &mut reader, r.generation, &r.output, Attach::Begin)
+                                    .await;
                                 let version = version_of(b).await;
                                 set_live(|l| {
                                     l.running = true;
@@ -645,9 +616,7 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
                     // a sensor that runs with the current settings: one this process did not start (the API restarted) is adopted,
                     // from the end of its file
                     if let Ok(r) = &rep {
-                        if tail.as_ref().map(|t| t.generation) != Some(r.generation) {
-                            tail = Some(Tail::new(r.generation, &r.output, true));
-                        }
+                        follow(&state, &mut reader, r.generation, &r.output, Attach::Adopt).await;
                         let version = match &bin {
                             Some(b)
                                 if live().lock().map(|l| l.version.is_empty()).unwrap_or(false) =>
@@ -679,14 +648,44 @@ pub fn spawn_supervisor(state: Arc<AppState>) {
                     });
                 }
             }
-            if let Some(t) = tail.as_mut() {
-                for l in t.lines() {
-                    handle_line(&state, &l).await;
-                }
-            }
+            let mut got = Vec::new();
+            reader.poll(&mut got);
+            handle_all(&state, got).await;
+            reader.save();
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
     });
+}
+
+async fn handle_all(state: &Arc<AppState>, got: Vec<Followed>) {
+    for l in got {
+        handle_line(state, Some(l.key), &l.text).await;
+    }
+}
+
+async fn follow(
+    state: &Arc<AppState>,
+    reader: &mut Follower,
+    generation: u64,
+    output: &str,
+    how: Attach,
+) {
+    if Path::new(output) == dir().join("events.jsonl") {
+        tracing::warn!("the sensor's output is the event store's own file; not read");
+        return;
+    }
+    let mut got = Vec::new();
+    reader.follow(generation, output, how, &mut got);
+    handle_all(state, got).await;
+    reader.save();
+}
+
+/// The sensor is gone: what it wrote is read to its end, then the reader lets go.
+async fn drain(state: &Arc<AppState>, reader: &mut Follower) {
+    let mut got = Vec::new();
+    reader.poll(&mut got);
+    reader.finish(&mut got);
+    handle_all(state, got).await;
 }
 
 async fn start_sensor(
@@ -767,30 +766,27 @@ mod tests {
     }
 
     #[test]
-    fn the_tail_reads_complete_lines_and_follows_a_rotation() {
-        let d = std::env::temp_dir().join(format!("hx-tail-{}", std::process::id()));
+    fn the_store_refuses_a_second_copy_of_the_same_line() {
+        let d = std::env::temp_dir().join(format!("hx-store-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        let f = d.join("events.jsonl");
-        std::fs::write(&f, "a\nb\npart").unwrap();
-        let mut t = Tail::new(1, f.to_str().unwrap(), false);
-        assert_eq!(t.lines(), vec!["a", "b"]);
-        assert!(t.lines().is_empty());
-        use std::io::Write;
-        std::fs::OpenOptions::new()
-            .append(true)
-            .open(&f)
-            .unwrap()
-            .write_all(b"ial\nc\n")
-            .unwrap();
-        assert_eq!(t.lines(), vec!["partial", "c"]);
-        // rotated: a new file under the same name is read from its start
-        std::fs::rename(&f, d.join("events.jsonl.1")).unwrap();
-        std::fs::write(&f, "d\n").unwrap();
-        assert_eq!(t.lines(), vec!["d"]);
-        // an adopted sensor is read from the end
-        let mut t = Tail::new(2, f.to_str().unwrap(), true);
-        assert!(t.lines().is_empty());
+        let mut st = EventStore::open(&d, 100);
+        assert!(st
+            .push_keyed(ev("r", "error", "c"), Some((1, 2, 0)), 100)
+            .is_some());
+        assert!(st
+            .push_keyed(ev("r", "error", "c"), Some((1, 2, 0)), 100)
+            .is_none());
+        // another offset, generation or file is another line
+        assert!(st
+            .push_keyed(ev("r", "error", "c"), Some((1, 2, 90)), 100)
+            .is_some());
+        assert!(st
+            .push_keyed(ev("r", "error", "c"), Some((2, 2, 0)), 100)
+            .is_some());
+        assert!(st
+            .push_keyed(ev("r", "error", "c"), Some((1, 3, 0)), 100)
+            .is_some());
+        assert_eq!(st.list().len(), 4);
         let _ = std::fs::remove_dir_all(&d);
     }
 

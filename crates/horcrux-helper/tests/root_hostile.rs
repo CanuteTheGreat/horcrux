@@ -248,7 +248,7 @@ fn the_sensor_runs_from_its_own_configuration_and_stops() {
     assert_eq!(code, Code::Ok, "{msg}");
     let conf = std::fs::read_to_string(lab.path("falco/falco.yaml")).unwrap();
     assert!(conf.contains("file_output") && conf.contains("keep_alive: false"));
-    assert!(conf.contains(&lab.s("falco/events.jsonl")));
+    assert!(conf.contains(&lab.s("falco/sensor-output.jsonl")));
     // the process was started with the configuration the helper wrote and nothing else
     let mut seen = false;
     for _ in 0..50 {
@@ -266,7 +266,7 @@ fn the_sensor_runs_from_its_own_configuration_and_stops() {
     let (code, _) = lab.run(json!({"op": "sensor_status"}));
     assert_eq!(code, Code::Ok);
     // the output file is the helper's, never the API's to create: it exists before the sensor writes
-    assert!(lab.path("falco/events.jsonl").exists());
+    assert!(lab.path("falco/sensor-output.jsonl").exists());
     let (code, _) = lab.run(json!({"op": "sensor_stop"}));
     assert_eq!(code, Code::Ok);
 }

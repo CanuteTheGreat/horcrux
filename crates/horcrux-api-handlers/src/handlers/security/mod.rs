@@ -29,6 +29,7 @@ pub mod ids;
 pub mod ids_api;
 pub mod pentest;
 pub mod runtime;
+pub mod runtime_reader;
 pub mod vmscan;
 pub mod vulnscan;
 

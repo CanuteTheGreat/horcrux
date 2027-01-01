@@ -262,11 +262,11 @@ pub fn start(ctx: &Ctx, s: &SensorSettings) -> OpResult {
     end_stale(&dir);
     let rules = dir.join("horcrux-rules.yaml");
     let conf = dir.join("falco.yaml");
-    let out = dir.join("events.jsonl");
+    let out = dir.join("sensor-output.jsonl");
     write_root_file(&rules, CURATED_RULES, 0o644)?;
     write_root_file(&conf, &render_config(s, &rules, &out), 0o644)?;
     fresh_output(ctx, &out)?;
-    let _ = std::fs::remove_file(dir.join("events.jsonl.1"));
+    let _ = std::fs::remove_file(dir.join("sensor-output.jsonl.1"));
     let cgroup = make_cgroup(s);
     let (stop_tx, stop_rx) = channel::<()>();
     let (ready_tx, ready_rx) = channel::<Result<u32, String>>();
@@ -507,7 +507,7 @@ pub fn status(ctx: &Ctx) -> OpResult {
         rep.output = ctx
             .policy
             .falco_dir
-            .join("events.jsonl")
+            .join("sensor-output.jsonl")
             .display()
             .to_string();
     } else if rep.running {
@@ -534,7 +534,7 @@ mod tests {
         let c = render_config(
             &settings(),
             Path::new("/d/rules.yaml"),
-            Path::new("/d/events.jsonl"),
+            Path::new("/d/sensor-output.jsonl"),
         );
         for want in [
             "kind: modern_ebpf",
@@ -542,7 +542,7 @@ mod tests {
             "  - \"/etc/falco/mine.yaml\"",
             "      rule: \"HX shell in container\"",
             "library_path: \"/usr/share/falco/plugins/libcontainer.so\"",
-            "file_output:\n  enabled: true\n  keep_alive: false\n  filename: \"/d/events.jsonl\"",
+            "file_output:\n  enabled: true\n  keep_alive: false\n  filename: \"/d/sensor-output.jsonl\"",
             "stdout_output:\n  enabled: false",
             "webserver:\n  enabled: false",
         ] {

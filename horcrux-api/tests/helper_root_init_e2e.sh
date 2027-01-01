@@ -58,7 +58,7 @@ for install in new upgrade; do
 
     # the sensor
     remote sensor
-    ! as_api sh -c ': >> /var/lib/horcrux/security/falco/events.jsonl'
+    ! as_api sh -c ': >> /var/lib/horcrux/security/falco/sensor-output.jsonl'
     ! as_api sh -c 'echo x > /var/lib/horcrux/security/falco/falco.yaml'
     ! alive
 
