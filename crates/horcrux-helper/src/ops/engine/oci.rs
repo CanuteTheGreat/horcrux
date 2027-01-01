@@ -473,7 +473,10 @@ pub(super) fn audit_container(ctx: &Ctx, v: &Value) -> Result<(), OpError> {
         return no("cgroup parent".into());
     }
     let rt = h["Runtime"].as_str().unwrap_or("");
-    if !matches!(rt, "" | "runc" | "crun" | "runsc" | "kata" | "youki") {
+    if !matches!(
+        rt,
+        "" | "oci" | "runc" | "crun" | "runsc" | "kata" | "youki"
+    ) {
         return no(format!("runtime {rt}"));
     }
     for m in v["Mounts"].as_array().into_iter().flatten() {
@@ -596,7 +599,15 @@ fn create(ctx: &Ctx, api: &Api, spec: &ContainerSpec) -> OpResult {
         labels.insert(l.key.as_str().to_string(), json!(l.value));
     }
     labels.insert(MANAGED_LABEL.to_string(), json!("1"));
-    let mut host = json!({});
+    // the namespaces are pinned, not left to the engine's own defaults: a containers.conf of the host (the Podman image's default
+    // file sets `netns`, `ipcns`, `utsns` and `cgroupns` to host) must not decide what a container of Horcrux shares with the host
+    // Docker has no word for it (empty = own namespace); Podman reads the empty word as "the containers.conf decides"
+    let private = if api.kind == EngineKind::Podman {
+        "private"
+    } else {
+        ""
+    };
+    let mut host = json!({"IpcMode": "private", "CgroupnsMode": "private", "NetworkMode": "bridge", "UTSMode": private, "PidMode": private});
     if spec.memory_mb > 0 {
         host["Memory"] = json!(u64::from(spec.memory_mb) * 1024 * 1024);
     }
