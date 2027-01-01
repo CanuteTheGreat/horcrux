@@ -333,7 +333,7 @@ pub async fn handle_vm_command(
         VmCommands::GuestTools { id, try_now } => {
             let path = format!("/api/vms/{}/console/guest-tools", urlencoding::encode(&id));
             let status: serde_json::Value = if try_now {
-                api.post(&format!("{path}/install"), &serde_json::json!({}))
+                api.post(&format!("/api/vms/{}/console/guest-tools/install", urlencoding::encode(&id)), &serde_json::json!({}))
                     .await?
             } else {
                 api.get(&path).await?

@@ -1,5 +1,26 @@
 {
-  "commands": {},
+  "commands": {
+    "horcrux vm guest-tools": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "try-now": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Show guest tools status or request an immediate attempt"
+    }
+  },
   "feature": "POST /api/vms/:id/console/guest-tools/install",
   "open": "P3",
   "privilege": "Privilege { privilege: VmConfig, path: \"/vms/:id\" }",

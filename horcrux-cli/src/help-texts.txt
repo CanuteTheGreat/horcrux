@@ -239,6 +239,7 @@ ex sandbox keep = horcrux sandbox keep sb1
 ex sandbox stop = horcrux sandbox stop sb1
 ex vm list = horcrux vm list
 ex vm show = horcrux vm show 101
+ex vm guest-tools = horcrux vm guest-tools 101 --try-now
 ex vm create = horcrux vm create --name web1 --memory 2048 --cpus 2 --disk 20
 ex vm add-disk = horcrux vm add-disk 101 --size-gb 20
 ex vm resize-disk = horcrux vm resize-disk 101 0 --size-gb 50
