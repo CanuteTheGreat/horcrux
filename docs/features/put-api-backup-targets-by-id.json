@@ -1,0 +1,69 @@
+{
+  "commands": {
+    "horcrux backup target update": {
+      "args": {
+        "access-key": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "bandwidth-kib-s": {
+          "defaults": [],
+          "required": false,
+          "text": "Upload limit in KiB/s (0 = unlimited)",
+          "values": []
+        },
+        "bucket": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "endpoint": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "prefix": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "region": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "secret-key": {
+          "defaults": [],
+          "required": false,
+          "text": "New secret key (default: HORCRUX_TARGET_SECRET; none = keep the stored one)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change a target (only the options you give); a new secret key replaces the stored one"
+    }
+  },
+  "feature": "PUT /api/backup-targets/:id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "PUT /api/backup-targets/:id",
+  "web": {
+    "ui2/pages/backups/offsite.rs#update_backup_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

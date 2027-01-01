@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux backup target test": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Check a target: connect, write, read back, delete a probe object"
+    }
+  },
+  "feature": "POST /api/backup-targets/:id/test",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-targets/:id/test",
+  "web": {
+    "ui2/pages/backups/offsite.rs#test_backup_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

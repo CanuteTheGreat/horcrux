@@ -234,24 +234,20 @@ horcrux-cli backup create vm-100 \
   --mode snapshot \
   --compression zstd \
   --notes "Before upgrade"
-
-# Backup to external provider
-horcrux-cli backup create vm-100 \
-  --provider s3-backup \
-  --compression zstd
 ```
+
+To keep a copy outside this machine, add an offsite target and copy to it
+(see [Offsite copies](#offsite-copies-s3-compatible-storage)).
 
 ### Scheduled Backups
 
 ```bash
-# Create backup job
-horcrux-cli backup job create daily-backup \
+# Create backup job (add --copy-to <target> for an offsite copy)
+horcrux backup schedule --name daily-backup \
   --schedule "0 2 * * *" \
-  --vms "vm-*" \
+  --vms vm-100,vm-101 \
   --mode snapshot \
-  --keep-daily 7 \
-  --keep-weekly 4 \
-  --keep-monthly 3
+  --keep-daily 7 --keep-weekly 4 --keep-monthly 3
 ```
 
 ### Restoring Backups
@@ -267,6 +263,61 @@ horcrux-cli backup restore backup-2025-01-01-vm-100
 horcrux-cli backup restore backup-2025-01-01-vm-100 \
   --target vm-101
 ```
+
+### Offsite copies (S3-compatible storage)
+
+A backup job can copy every backup to an S3-compatible bucket (AWS S3, Backblaze B2,
+MinIO, Wasabi ...) after the local backup is done. Web: **Backups > Offsite**.
+
+```bash
+# 1. Add the target. The secret key is read from the environment (it stays out of the
+#    process list) and is stored encrypted; it is never shown again.
+export HORCRUX_TARGET_SECRET=...
+horcrux backup target add b2-eu --bucket my-backups --prefix node1 \
+  --endpoint https://s3.eu-central-003.backblazeb2.com --access-key <key id> \
+  --bandwidth-kib-s 20000
+
+# 2. Test it: connect, write, read back, delete a probe object
+horcrux backup target test b2-eu
+
+# 3. Copy after every backup of a job, or copy one backup now
+horcrux backup schedule --name nightly --schedule daily --vms vm-100 --copy-to b2-eu
+horcrux backup copy bk-20270101-1234 --to b2-eu
+horcrux backup target copies            # queued / running / done / failed
+```
+
+How it behaves:
+
+- The copy runs in the background after the local backup is finished and recorded. It never
+  delays the local backup, and a failed copy never fails it or touches the local archive.
+  Failed copies are retried with a growing pause (5 tries); see `backup target copies`.
+- Large archives go up in 16 MiB parts. After a break (network, restart of Horcrux) the copy
+  continues with the parts the target already holds.
+- `--bandwidth-kib-s` limits the upload speed (0 = unlimited).
+- The archive is uploaded first and `meta.json` last. An archive without it is a half copy and
+  is never listed as a backup.
+- Space-saving (dedup) backups cannot be copied yet. Archives (none, lzo, gzip, zstd) can.
+- Not yet available: client-side encryption (the bucket holds the same archive a local backup
+  holds: anyone who can read the bucket can read your data), retention at the target,
+  verification of the copies, a second Horcrux node as a target.
+
+**Restore from a target, also on a new node.** A node that has never seen the backup needs only
+the target settings:
+
+```bash
+horcrux backup target add b2-eu --bucket my-backups --prefix node1 --endpoint ... --access-key ...
+horcrux backup target backups b2-eu                 # complete backups stored there
+horcrux backup target restore b2-eu bk-20270101-1234 --target vm-100
+```
+
+The archive is downloaded (a broken download continues where it stopped), checked against the
+checksum stored with it, restored, and the download removed. A copy that fails the checksum is
+refused.
+
+**Does the target protect the copies from a hacked node? Not by itself.** This node holds the
+target's access key. Horcrux never deletes anything at a target, but whoever controls the node
+can use the key. Give the key the right to write and read but not to delete, or turn on object
+lock in the bucket. The Offsite page says the same.
 
 ---
 
@@ -599,10 +650,9 @@ corosync-cfgtool -s
 
 See [API_DOCUMENTATION.md](API_DOCUMENTATION.md) for detailed API reference.
 
-### Offsite and cloud backups
+### Offsite targets
 
-Not available yet. Backups go to a directory, NFS, CIFS, CephFS, BtrFS, GlusterFS or mounted ZFS storage. There is no S3 or other cloud target
-and no `backup provider` command; copy the backup directory yourself (rsync, rclone) if you need a copy elsewhere.
+See [Offsite copies](#offsite-copies-s3-compatible-storage). (The old `backup provider add` commands never existed; the routes are `/api/backup-targets`.)
 
 ### Backups are checked by themselves
 

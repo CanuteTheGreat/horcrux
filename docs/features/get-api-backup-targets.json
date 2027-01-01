@@ -1,0 +1,93 @@
+{
+  "commands": {
+    "horcrux backup list": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Only backups of this VM/container",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List backups"
+    },
+    "horcrux backup target list": {
+      "args": {},
+      "leaf": true,
+      "text": "List offsite targets"
+    },
+    "horcrux backup target update": {
+      "args": {
+        "access-key": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "bandwidth-kib-s": {
+          "defaults": [],
+          "required": false,
+          "text": "Upload limit in KiB/s (0 = unlimited)",
+          "values": []
+        },
+        "bucket": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "endpoint": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        },
+        "prefix": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "region": {
+          "defaults": [],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "secret-key": {
+          "defaults": [],
+          "required": false,
+          "text": "New secret key (default: HORCRUX_TARGET_SECRET; none = keep the stored one)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Change a target (only the options you give); a new secret key replaces the stored one"
+    }
+  },
+  "feature": "GET /api/backup-targets",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-targets",
+  "web": {
+    "ui2/pages/backups/overview.rs#list_backup_targets": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

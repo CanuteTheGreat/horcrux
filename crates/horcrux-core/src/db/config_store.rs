@@ -55,6 +55,10 @@ pub mod kinds {
     pub const BACKUP_VERIFY_STATE: &str = "backup_verify_state";
     /// One alarm per bad backup (keyed by the backup id), open or closed.
     pub const BACKUP_VERIFY_ALARM: &str = "backup_verify_alarm";
+    /// Offsite backup targets (secret key encrypted).
+    pub const BACKUP_TARGET: &str = "backup_target";
+    /// Queue/state of offsite copies, keyed `backup~target`.
+    pub const BACKUP_COPY: &str = "backup_copy";
     /// SDN CNI network definitions (their conflists are rewritten from these).
     pub const CNI_NETWORK: &str = "cni_network";
     /// Containers attached to CNI networks, keyed `container_id/network`.

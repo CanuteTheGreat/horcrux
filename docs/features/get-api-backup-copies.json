@@ -1,0 +1,20 @@
+{
+  "commands": {
+    "horcrux backup target copies": {
+      "args": {},
+      "leaf": true,
+      "text": "Copies (queued, running, done, failed) of backups to targets"
+    }
+  },
+  "feature": "GET /api/backup-copies",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-copies",
+  "web": {
+    "ui2/pages/backups/offsite.rs#list_copies": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

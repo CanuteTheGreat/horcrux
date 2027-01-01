@@ -7,11 +7,12 @@ use crate::api::backup as bk;
 use leptos::*;
 
 /// (path, label) of the five sections, in the order a person meets them.
-pub const SECTIONS: [(&str, &str); 5] = [
+pub const SECTIONS: [(&str, &str); 6] = [
     ("/backup", "Backups"),
     ("/backup/jobs", "Jobs"),
     ("/backup/retention", "Retention"),
     ("/backup/verify", "Verify"),
+    ("/backup/offsite", "Offsite"),
     ("/backup/snapshots", "Snapshots"),
 ];
 

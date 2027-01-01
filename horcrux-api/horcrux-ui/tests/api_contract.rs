@@ -4503,3 +4503,90 @@ async fn san_page_reads_real_api_responses() {
     assert_eq!(code, 200, "{body}");
     let _: api::san::ApplyReport = serde_json::from_value(body).unwrap();
 }
+
+/// Offsite targets: the UI types read what the API returns, the secret key
+/// never comes back, and a test of an unreachable target answers 200 with
+/// `ok: false` and the failed step (so the page can say why).
+#[tokio::test]
+async fn backup_targets_contract() {
+    let c = client();
+    let token = login(&c).await;
+    let id = "contract-target";
+    delete(&c, &token, &format!("/backup-targets/{id}")).await;
+    let input = bk::TargetInput {
+        id: id.into(),
+        name: "Contract target".into(),
+        // nothing listens on port 1: the connect step fails fast
+        endpoint: "http://127.0.0.1:1".into(),
+        region: "us-east-1".into(),
+        bucket: "contract".into(),
+        prefix: "node".into(),
+        path_style: true,
+        access_key: "AKCONTRACT".into(),
+        secret_key: "contract-secret-value".into(),
+        bandwidth_kib_s: 512,
+    };
+    let (status, body) = post(
+        &c,
+        &token,
+        "/backup-targets",
+        serde_json::to_value(&input).unwrap(),
+    )
+    .await;
+    assert_eq!(status, 201, "add target: {body}");
+    assert!(
+        !body.to_string().contains("contract-secret-value"),
+        "secret in response: {body}"
+    );
+    let t: bk::Target = serde_json::from_value(body).expect("UI Target from create");
+    assert_eq!(
+        (t.id.as_str(), t.prefix.as_str(), t.bandwidth_kib_s),
+        (id, "node/", 512)
+    );
+
+    let (_, raw) = get_raw(&c, &token, "/backup-targets").await;
+    assert!(!raw.contains("contract-secret-value"), "secret in list");
+    let list: Vec<bk::Target> = fetch(&c, &token, "/backup-targets").await;
+    assert!(list.iter().any(|x| x.id == id));
+
+    let (status, body) = post(&c, &token, &format!("/backup-targets/{id}/test"), json!({})).await;
+    assert_eq!(status, 200, "test target: {body}");
+    let r: bk::TargetTest = serde_json::from_value(body).expect("UI TargetTest");
+    assert!(!r.ok && r.steps.iter().any(|s| !s.ok), "{r:?}");
+    let list: Vec<bk::Target> = fetch(&c, &token, "/backup-targets").await;
+    assert_eq!(
+        list.iter().find(|x| x.id == id).unwrap().last_test_ok,
+        Some(false)
+    );
+
+    // An update without a secret keeps the stored one.
+    let mut upd = input.clone_for_update();
+    upd.bandwidth_kib_s = 0;
+    let (status, body) = put(
+        &c,
+        &token,
+        &format!("/backup-targets/{id}"),
+        serde_json::to_value(&upd).unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200, "update target: {body}");
+
+    let (status, body) = post(
+        &c,
+        &token,
+        "/backup-jobs",
+        json!({"id": "contract-copy-job", "schedule": "daily", "targets": ["nope"], "copy_to": ["missing-target"]}),
+    )
+    .await;
+    assert!(
+        status == 404 || status == 400,
+        "a job may only copy to an existing target: {status} {body}"
+    );
+    let list: Vec<bk::CopyTask> = fetch(&c, &token, "/backup-copies").await;
+    let _ = list;
+    let (status, _) = post(&c, &token, "/backup-targets/missing/test", json!({})).await;
+    assert_eq!(status, 404);
+    delete(&c, &token, &format!("/backup-targets/{id}")).await;
+    let list: Vec<bk::Target> = fetch(&c, &token, "/backup-targets").await;
+    assert!(!list.iter().any(|x| x.id == id));
+}

@@ -2,6 +2,7 @@
 //! database's `config_objects` table (kinds `backup` / `backup_job`, see
 //! `db::config_store`) when the manager was built with a database, so both
 //! survive restarts.
+use super::remote::{CopyTask, RemoteTarget};
 use super::verify_sched::{VerifyAlarm, VerifySettings, VerifyState};
 use super::{Backup, BackupJob};
 use crate::db::config_store::{kinds, ConfigStore};
@@ -12,6 +13,8 @@ use tokio::sync::RwLock;
 pub struct Store {
     backups: RwLock<HashMap<String, Backup>>,
     jobs: RwLock<HashMap<String, BackupJob>>,
+    targets: RwLock<HashMap<String, RemoteTarget>>,
+    copies: RwLock<HashMap<String, CopyTask>>,
     verify_settings: RwLock<VerifySettings>,
     verify_state: RwLock<VerifyState>,
     alarms: RwLock<HashMap<String, VerifyAlarm>>,
@@ -23,6 +26,8 @@ impl Store {
         Self {
             backups: RwLock::new(HashMap::new()),
             jobs: RwLock::new(HashMap::new()),
+            targets: RwLock::new(HashMap::new()),
+            copies: RwLock::new(HashMap::new()),
             verify_settings: RwLock::new(VerifySettings::default()),
             verify_state: RwLock::new(VerifyState::default()),
             alarms: RwLock::new(HashMap::new()),
@@ -42,6 +47,14 @@ impl Store {
         let mut jobs = HashMap::new();
         for j in db.load_values::<BackupJob>(kinds::BACKUP_JOB).await? {
             jobs.insert(j.id.clone(), j);
+        }
+        let mut targets = HashMap::new();
+        for t in db.load_values::<RemoteTarget>(kinds::BACKUP_TARGET).await? {
+            targets.insert(t.id.clone(), t);
+        }
+        let mut copies = HashMap::new();
+        for c in db.load_values::<CopyTask>(kinds::BACKUP_COPY).await? {
+            copies.insert(c.id(), c);
         }
         // No row = an installation from before the scheduled verify: the defaults (on) apply.
         let settings = db
@@ -71,6 +84,8 @@ impl Store {
         Ok(Self {
             backups: RwLock::new(backups),
             jobs: RwLock::new(jobs),
+            targets: RwLock::new(targets),
+            copies: RwLock::new(copies),
             verify_settings: RwLock::new(settings),
             verify_state: RwLock::new(vstate),
             alarms: RwLock::new(alarms),
@@ -185,6 +200,66 @@ impl Store {
             db.put(kinds::BACKUP_VERIFY_ALARM, &a.backup_id, a).await?;
         }
         map.insert(a.backup_id.clone(), a.clone());
+        Ok(())
+    }
+
+    pub async fn put_target(&self, t: &RemoteTarget) -> Result<()> {
+        let mut map = self.targets.write().await;
+        if let Some(db) = &self.db {
+            db.put(kinds::BACKUP_TARGET, &t.id, t).await?;
+        }
+        map.insert(t.id.clone(), t.clone());
+        Ok(())
+    }
+
+    pub async fn get_target(&self, id: &str) -> Result<Option<RemoteTarget>> {
+        Ok(self.targets.read().await.get(id).cloned())
+    }
+
+    pub async fn list_targets(&self) -> Result<Vec<RemoteTarget>> {
+        let mut v: Vec<RemoteTarget> = self.targets.read().await.values().cloned().collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(v)
+    }
+
+    pub async fn delete_target(&self, id: &str) -> Result<()> {
+        let mut map = self.targets.write().await;
+        if let Some(db) = &self.db {
+            db.delete(kinds::BACKUP_TARGET, id).await?;
+        }
+        map.remove(id);
+        Ok(())
+    }
+
+    pub async fn put_copy(&self, c: &CopyTask) -> Result<()> {
+        let mut map = self.copies.write().await;
+        if let Some(db) = &self.db {
+            db.put(kinds::BACKUP_COPY, &c.id(), c).await?;
+        }
+        map.insert(c.id(), c.clone());
+        Ok(())
+    }
+
+    pub async fn get_copy(&self, id: &str) -> Result<Option<CopyTask>> {
+        Ok(self.copies.read().await.get(id).cloned())
+    }
+
+    pub async fn list_copies(&self) -> Result<Vec<CopyTask>> {
+        let mut v: Vec<CopyTask> = self.copies.read().await.values().cloned().collect();
+        v.sort_by(|a, b| {
+            a.queued_at
+                .cmp(&b.queued_at)
+                .then_with(|| a.id().cmp(&b.id()))
+        });
+        Ok(v)
+    }
+
+    pub async fn delete_copy(&self, id: &str) -> Result<()> {
+        let mut map = self.copies.write().await;
+        if let Some(db) = &self.db {
+            db.delete(kinds::BACKUP_COPY, id).await?;
+        }
+        map.remove(id);
         Ok(())
     }
 }

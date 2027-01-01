@@ -1062,6 +1062,22 @@ Retention follows Proxmox `prune-backups`: the options apply in the order
 last, hourly, daily, weekly, monthly, yearly; each keeps the newest backup of
 N periods not already covered. Protected backups are always kept.
 
+### Offsite targets
+
+| Method | Path | Body | Result |
+|---|---|---|---|
+| GET / POST | `/api/backup-targets` | `TargetInput` (POST) | `[Target]` / 201 `Target` |
+| PUT / DELETE | `/api/backup-targets/:id` | `TargetInput` (PUT) | `Target` / 204 |
+| POST | `/api/backup-targets/:id/test` | | `{ok, steps}` |
+| GET | `/api/backup-targets/:id/backups` | | complete backups at the target |
+| POST | `/api/backup-targets/:id/restore` | `{backup_id, target_id?, name?, force?, start?}` | `RestoreResult` |
+| POST | `/api/backups/:id/copy` | `{target_id}` | 202 `CopyTask` |
+| GET | `/api/backup-copies` | | `[CopyTask]` |
+
+`TargetInput`: `{id?, name, endpoint?, region?, bucket, prefix?, path_style?, access_key, secret_key,
+bandwidth_kib_s?}`. The secret key is stored encrypted (AES-256-GCM, key file `backup-targets.key`
+next to the backups directory) and never returned. A job's `copy_to` lists target ids.
+
 ### Backup Jobs
 
 | Method | Path | Body | Result |
@@ -1259,7 +1275,7 @@ Content-Type: application/json
 - `glusterfs` - GlusterFS
 - `cephfs` - a mounted CephFS (shared file storage; the pool path is the mount point, which must be a `ceph` / `ceph-fuse` mount: `mount -t ceph mon1,mon2:/ /mnt/cephfs -o name=hx,secretfile=...`)
 - `btrfs`
-- `s3` (a pool can be registered, but it is NOT a backup target: backups are refused on it; offsite backup does not exist yet)
+- `s3` (a pool can be registered, but it is NOT a local backup target: backups are refused on it; use an offsite target, `/api/backup-targets`)
 
 **Response**:
 ```json

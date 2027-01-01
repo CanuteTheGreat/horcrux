@@ -105,6 +105,8 @@ pub const KNOWN_AREAS: &[&str] = &[
     "migration",
     "backups",
     "backup-jobs",
+    "backup-targets",
+    "backup-copies",
     "backup-storages",
     "cloudinit",
     "templates",
@@ -421,6 +423,13 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             _ => need(P::DatastoreAllocateSpace, "/storage"),
         },
         "backup-jobs" => read_write(m, P::SysAudit, P::SysModify, "/"),
+        // Offsite targets hold storage credentials: administrators only.
+        // Restoring from one creates guests, like a normal restore.
+        "backup-targets" => match (arg(2), m) {
+            ("restore", _) => need(P::VmAllocate, "/vms"),
+            _ => read_write(m, P::SysAudit, P::SysModify, "/"),
+        },
+        "backup-copies" => read_write(m, P::SysAudit, P::SysModify, "/"),
         "backup-storages" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
 
         "audit" | "access-log" => need(P::SysAudit, "/"),

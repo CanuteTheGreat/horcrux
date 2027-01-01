@@ -70,6 +70,7 @@ pub fn build_job(
     compression: &str,
     keep: [&str; 6],
     notify: &str,
+    copy_to: &[String],
 ) -> Result<bk::BackupJob, String> {
     if schedule.trim().is_empty() {
         return Err("Say when it runs: pick a schedule or write one.".into());
@@ -95,6 +96,7 @@ pub fn build_job(
         compression: compression.to_string(),
         retention: bk::Retention::from_fields(keep)?,
         notify: Some(notify.to_string()).filter(|n| n != "never"),
+        copy_to: copy_to.to_vec(),
         ..Default::default()
     })
 }
@@ -120,6 +122,13 @@ pub fn JobDrawer(
     let f_mode = create_rw_signal("snapshot".to_string());
     let f_comp = create_rw_signal("zstd".to_string());
     let f_notify = create_rw_signal("failure".to_string());
+    let f_copy = create_rw_signal(Vec::<String>::new());
+    let offsite = create_rw_signal(Vec::<bk::Target>::new());
+    spawn_local(async move {
+        if let Ok(t) = bk::list_backup_targets().await {
+            offsite.try_set(t);
+        }
+    });
     let keep: [RwSignal<String>; 6] = std::array::from_fn(|_| create_rw_signal(String::new()));
     let err = create_rw_signal(None::<String>);
     let busy = create_rw_signal(false);
@@ -140,6 +149,7 @@ pub fn JobDrawer(
                 f_mode.set("snapshot".into());
                 f_comp.set("zstd".into());
                 f_notify.set("failure".into());
+                f_copy.set(Vec::new());
                 for k in &keep {
                     k.set(String::new());
                 }
@@ -171,6 +181,7 @@ pub fn JobDrawer(
                 f_mode.set(j.mode.clone());
                 f_comp.set(j.compression.clone());
                 f_notify.set(j.notify.clone().unwrap_or_else(|| "never".into()));
+                f_copy.set(j.copy_to.clone());
                 let r = &j.retention;
                 let v = [
                     r.keep_last,
@@ -203,6 +214,7 @@ pub fn JobDrawer(
             &f_comp.get_untracked(),
             [&k[0], &k[1], &k[2], &k[3], &k[4], &k[5]],
             &f_notify.get_untracked(),
+            &f_copy.get_untracked(),
         ) {
             Ok(j) => j,
             Err(e) => {
@@ -294,6 +306,32 @@ pub fn JobDrawer(
                             view! { <option value=s.id.clone() selected=move || f_storage.get() == id>{format!("{}{}", bk::storage_label(&s.id, std::slice::from_ref(&s)), free)}</option> }
                         }).collect_view()}
                     </select>
+
+                    {move || {
+                        let t = offsite.get();
+                        if t.is_empty() {
+                            return ().into_view();
+                        }
+                        view! {
+                            <label>"Also copy to"</label>
+                            <div data-testid="job-copy-to" style="display:flex;flex-direction:column;gap:6px">
+                                {t.into_iter().map(|x| {
+                                    let (a, b) = (x.id.clone(), x.id.clone());
+                                    view! {
+                                        <label class="row" style="color:var(--text)">
+                                            <input type="checkbox" class="cb" prop:checked=move || f_copy.get().contains(&a)
+                                                on:change=move |e| {
+                                                    let on = event_target_checked(&e);
+                                                    f_copy.update(|p| { p.retain(|v| v != &b); if on { p.push(b.clone()) } })
+                                                }/>
+                                            <span>{x.name.clone()}</span><span class="faint small">{format!("{} / {}", x.bucket, x.prefix)}</span>
+                                        </label>
+                                    }
+                                }).collect_view()}
+                            </div>
+                            <div class="hintt">"Copied after the local backup is done, in the background. A failed copy never fails the backup; see Offsite."</div>
+                        }.into_view()
+                    }}
 
                     <label for="job-keep">"Keep"</label>
                     <div class="row">

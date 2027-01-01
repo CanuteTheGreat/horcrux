@@ -46,6 +46,7 @@ mod nas_automation_tests;
 mod nightly_stress_tests;
 #[cfg(feature = "cluster")]
 mod node_maintenance_tests;
+mod offsite_tests;
 mod oidc_integration_tests;
 mod ovf_import_tests;
 mod persistence_restart_tests;

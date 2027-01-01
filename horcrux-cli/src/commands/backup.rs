@@ -115,6 +115,22 @@ pub enum BackupCommands {
         compression: String,
         #[command(flatten)]
         keep: KeepArgs,
+        /// Offsite target IDs every backup of the job is copied to (comma-separated)
+        #[arg(long)]
+        copy_to: Option<String>,
+    },
+    /// Copy a backup to an offsite target now
+    Copy {
+        /// Backup ID
+        id: String,
+        /// Target ID (see `backup target list`)
+        #[arg(long)]
+        to: String,
+    },
+    /// Offsite targets (S3-compatible storage) backups are copied to
+    Target {
+        #[command(subcommand)]
+        command: TargetCommands,
     },
     /// List scheduled backup jobs
     Jobs,
@@ -160,6 +176,88 @@ pub enum BackupCommands {
     },
     /// Show whether the backups are checked: last run, oldest check, failed backups, open alarms
     VerifyStatus,
+}
+
+#[derive(clap::Subcommand)]
+pub enum TargetCommands {
+    /// List offsite targets
+    List,
+    /// Add an S3-compatible target (AWS, Backblaze B2, MinIO, Wasabi ...)
+    Add {
+        /// Target ID (letters, digits, - and _)
+        id: String,
+        /// Bucket name
+        #[arg(long)]
+        bucket: String,
+        /// Endpoint URL (empty = AWS), e.g. https://s3.eu-central-003.backblazeb2.com
+        #[arg(long, default_value = "")]
+        endpoint: String,
+        /// Region
+        #[arg(long, default_value = "us-east-1")]
+        region: String,
+        /// Key prefix inside the bucket
+        #[arg(long, default_value = "")]
+        prefix: String,
+        /// Access key id
+        #[arg(long)]
+        access_key: String,
+        /// Secret key (default: read HORCRUX_TARGET_SECRET, so it stays out of the process list)
+        #[arg(long, env = "HORCRUX_TARGET_SECRET", hide_env_values = true)]
+        secret_key: Option<String>,
+        /// Virtual-hosted style URLs (bucket.host) instead of path style
+        #[arg(long)]
+        virtual_hosted: bool,
+        /// Upload limit in KiB/s (0 = unlimited)
+        #[arg(long, default_value_t = 0)]
+        bandwidth_kib_s: u64,
+    },
+    /// Change a target (only the options you give); a new secret key replaces the stored one
+    Update {
+        id: String,
+        #[arg(long)]
+        bucket: Option<String>,
+        #[arg(long)]
+        endpoint: Option<String>,
+        #[arg(long)]
+        region: Option<String>,
+        #[arg(long)]
+        prefix: Option<String>,
+        #[arg(long)]
+        access_key: Option<String>,
+        /// New secret key (default: HORCRUX_TARGET_SECRET; none = keep the stored one)
+        #[arg(long, env = "HORCRUX_TARGET_SECRET", hide_env_values = true)]
+        secret_key: Option<String>,
+        /// Upload limit in KiB/s (0 = unlimited)
+        #[arg(long)]
+        bandwidth_kib_s: Option<u64>,
+    },
+    /// Check a target: connect, write, read back, delete a probe object
+    Test { id: String },
+    /// Remove a target (what is already stored there stays there)
+    Delete { id: String },
+    /// List the backups stored at a target
+    Backups { id: String },
+    /// Restore a guest straight from a target (works on a node that has never seen the backup)
+    Restore {
+        /// Target ID
+        id: String,
+        /// Backup ID at the target (see `backup target backups`)
+        backup_id: String,
+        /// Guest VM/container ID to restore to (default: the original)
+        #[arg(short, long)]
+        target: Option<String>,
+        /// Name of the restored guest
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Overwrite a different existing guest
+        #[arg(long)]
+        force: bool,
+        /// Start the guest after restoring
+        #[arg(long)]
+        start: bool,
+    },
+    /// Copies (queued, running, done, failed) of backups to targets
+    Copies,
 }
 
 // This area's top-level `horcrux` commands (registered by build.rs, see commands/mod.rs).
@@ -481,7 +579,14 @@ pub async fn handle_backup_command(
             mode,
             compression,
             keep,
+            copy_to,
         } => {
+            let copy_to: Vec<String> = copy_to
+                .unwrap_or_default()
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
             let targets: Vec<String> = vms
                 .split(',')
                 .map(|s| s.trim().to_string())
@@ -494,11 +599,22 @@ pub async fn handle_backup_command(
                         "id": name, "schedule": schedule, "targets": targets,
                         "storage": storage, "mode": mode, "compression": compression,
                         "retention": keep_json(&keep),
+                        "copy_to": copy_to,
                     }),
                 )
                 .await?;
             output::print_created("Backup job", &job.schedule, &job.id);
         }
+        BackupCommands::Copy { id, to } => {
+            let t: Value = api
+                .post(&format!("/api/backups/{id}/copy"), &json!({"target_id": to}))
+                .await?;
+            output::print_started(
+                "Copy",
+                &format!("{} -> {} ({})", id, to, t["state"].as_str().unwrap_or("")),
+            );
+        }
+        BackupCommands::Target { command } => handle_target_command(command, api, format).await?,
         BackupCommands::Jobs => {
             let jobs: Vec<BackupJob> = api.get("/api/backup-jobs").await?;
             let rows: Vec<JobRow> = jobs.into_iter().map(JobRow::from).collect();
@@ -512,6 +628,187 @@ pub async fn handle_backup_command(
         BackupCommands::DeleteJob { id } => {
             api.delete(&format!("/api/backup-jobs/{}", id)).await?;
             output::print_deleted("Backup job", &id);
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct Target {
+    id: String,
+    name: String,
+    #[serde(default)]
+    endpoint: String,
+    bucket: String,
+    #[serde(default)]
+    prefix: String,
+    #[serde(default)]
+    bandwidth_kib_s: u64,
+    #[serde(default)]
+    last_test_ok: Option<bool>,
+    #[serde(default)]
+    last_test_error: Option<String>,
+}
+
+#[derive(Tabled, Serialize)]
+struct TargetRow {
+    id: String,
+    endpoint: String,
+    bucket: String,
+    prefix: String,
+    limit: String,
+    tested: String,
+}
+
+impl From<Target> for TargetRow {
+    fn from(t: Target) -> Self {
+        Self {
+            id: t.id,
+            endpoint: if t.endpoint.is_empty() { "AWS".into() } else { t.endpoint },
+            bucket: t.bucket,
+            prefix: t.prefix,
+            limit: if t.bandwidth_kib_s == 0 { "-".into() } else { format!("{} KiB/s", t.bandwidth_kib_s) },
+            tested: match (t.last_test_ok, t.last_test_error) {
+                (Some(true), _) => "ok".into(),
+                (Some(false), Some(e)) => format!("FAILED: {e}"),
+                (Some(false), None) => "FAILED".into(),
+                _ => "never".into(),
+            },
+        }
+    }
+}
+
+async fn handle_target_command(
+    command: TargetCommands,
+    api: &ApiClient,
+    format: OutputFormat,
+) -> Result<()> {
+    match command {
+        TargetCommands::List => {
+            let t: Vec<Target> = api.get("/api/backup-targets").await?;
+            output::print_output(t.into_iter().map(TargetRow::from).collect::<Vec<_>>(), format)?;
+        }
+        TargetCommands::Add {
+            id,
+            bucket,
+            endpoint,
+            region,
+            prefix,
+            access_key,
+            secret_key,
+            virtual_hosted,
+            bandwidth_kib_s,
+        } => {
+            let secret_key = secret_key.filter(|s| !s.is_empty()).ok_or_else(|| {
+                anyhow::anyhow!("no secret key: set HORCRUX_TARGET_SECRET (or pass --secret-key)")
+            })?;
+            let t: Target = api
+                .post(
+                    "/api/backup-targets",
+                    &json!({
+                        "id": id, "name": id, "bucket": bucket, "endpoint": endpoint,
+                        "region": region, "prefix": prefix, "access_key": access_key,
+                        "secret_key": secret_key, "path_style": !virtual_hosted,
+                        "bandwidth_kib_s": bandwidth_kib_s,
+                    }),
+                )
+                .await?;
+            output::print_created("Backup target", &t.bucket, &t.id);
+        }
+        TargetCommands::Update {
+            id,
+            bucket,
+            endpoint,
+            region,
+            prefix,
+            access_key,
+            secret_key,
+            bandwidth_kib_s,
+        } => {
+            let all: Vec<Value> = api.get("/api/backup-targets").await?;
+            let cur = all
+                .into_iter()
+                .find(|t| t["id"] == id.as_str())
+                .ok_or_else(|| anyhow::anyhow!("no backup target '{id}'"))?;
+            let pick = |new: Option<String>, key: &str| {
+                json!(new.unwrap_or_else(|| cur[key].as_str().unwrap_or("").to_string()))
+            };
+            let body = json!({
+                "name": cur["name"], "bucket": pick(bucket, "bucket"),
+                "endpoint": pick(endpoint, "endpoint"), "region": pick(region, "region"),
+                "prefix": pick(prefix, "prefix"), "access_key": pick(access_key, "access_key"),
+                "secret_key": secret_key.unwrap_or_default(), "path_style": cur["path_style"],
+                "bandwidth_kib_s": bandwidth_kib_s.unwrap_or(cur["bandwidth_kib_s"].as_u64().unwrap_or(0)),
+            });
+            let t: Target = api
+                .put(&format!("/api/backup-targets/{}", id), &body)
+                .await?;
+            output::print_success(&format!("Target '{}' updated; run `backup target test {}`", t.id, t.id));
+        }
+        TargetCommands::Test { id } => {
+            let r: Value = api
+                .post(&format!("/api/backup-targets/{}/test", id), &json!({}))
+                .await?;
+            for s in r["steps"].as_array().cloned().unwrap_or_default() {
+                println!(
+                    "{:<10} {:<4} {:>6} ms  {}",
+                    s["name"].as_str().unwrap_or(""),
+                    if s["ok"] == true { "ok" } else { "FAIL" },
+                    s["ms"].as_u64().unwrap_or(0),
+                    s["detail"].as_str().unwrap_or("")
+                );
+            }
+            if r["ok"] == true {
+                output::print_success(&format!("Target '{id}' works"));
+            } else {
+                anyhow::bail!("target '{id}' FAILED the test");
+            }
+        }
+        TargetCommands::Delete { id } => {
+            api.delete(&format!("/api/backup-targets/{}", id)).await?;
+            output::print_deleted("Backup target", &id);
+        }
+        TargetCommands::Backups { id } => {
+            let v: Vec<Value> = api.get(&format!("/api/backup-targets/{}/backups", id)).await?;
+            for b in v {
+                println!(
+                    "{}  {} {}  {}  {}",
+                    b["id"].as_str().unwrap_or(""),
+                    b["target_type"].as_str().unwrap_or(""),
+                    b["target_id"].as_str().unwrap_or(""),
+                    format_bytes(b["size"].as_u64().unwrap_or(0)),
+                    format_relative_time(b["timestamp"].as_i64().unwrap_or(0)),
+                );
+            }
+        }
+        TargetCommands::Restore { id, backup_id, target, name, force, start } => {
+            let r: Value = api
+                .post(
+                    &format!("/api/backup-targets/{}/restore", id),
+                    &json!({"backup_id": backup_id, "target_id": target, "name": name, "force": force, "start": start}),
+                )
+                .await?;
+            output::print_success(&format!(
+                "Backup '{}' from target '{}' restored to {} {}",
+                backup_id,
+                id,
+                r["target_type"].as_str().unwrap_or(""),
+                r["target_id"].as_str().unwrap_or("")
+            ));
+        }
+        TargetCommands::Copies => {
+            let v: Vec<Value> = api.get("/api/backup-copies").await?;
+            for c in v {
+                println!(
+                    "{} -> {}  {}  {}/{}  {}",
+                    c["backup_id"].as_str().unwrap_or(""),
+                    c["target_id"].as_str().unwrap_or(""),
+                    c["state"].as_str().unwrap_or(""),
+                    format_bytes(c["bytes_done"].as_u64().unwrap_or(0)),
+                    format_bytes(c["size"].as_u64().unwrap_or(0)),
+                    c["error"].as_str().unwrap_or("")
+                );
+            }
         }
     }
     Ok(())

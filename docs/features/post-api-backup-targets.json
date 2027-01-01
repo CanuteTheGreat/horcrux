@@ -1,0 +1,85 @@
+{
+  "commands": {
+    "horcrux backup target add": {
+      "args": {
+        "access-key": {
+          "defaults": [],
+          "required": true,
+          "text": "Access key id",
+          "values": []
+        },
+        "bandwidth-kib-s": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Upload limit in KiB/s (0 = unlimited)",
+          "values": []
+        },
+        "bucket": {
+          "defaults": [],
+          "required": true,
+          "text": "Bucket name",
+          "values": []
+        },
+        "endpoint": {
+          "defaults": [
+            ""
+          ],
+          "required": false,
+          "text": "Endpoint URL (empty = AWS), e.g. https://s3.eu-central-003.backblazeb2.com",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Target ID (letters, digits, - and _)",
+          "values": []
+        },
+        "prefix": {
+          "defaults": [
+            ""
+          ],
+          "required": false,
+          "text": "Key prefix inside the bucket",
+          "values": []
+        },
+        "region": {
+          "defaults": [
+            "us-east-1"
+          ],
+          "required": false,
+          "text": "Region",
+          "values": []
+        },
+        "secret-key": {
+          "defaults": [],
+          "required": false,
+          "text": "Secret key (default: read HORCRUX_TARGET_SECRET, so it stays out of the process list)",
+          "values": []
+        },
+        "virtual-hosted": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Virtual-hosted style URLs (bucket.host) instead of path style",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add an S3-compatible target (AWS, Backblaze B2, MinIO, Wasabi ...)"
+    }
+  },
+  "feature": "POST /api/backup-targets",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-targets",
+  "web": {
+    "ui2/pages/backups/offsite.rs#add_backup_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

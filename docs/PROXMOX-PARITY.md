@@ -957,7 +957,7 @@ Sorted by weight within each area.
 | Show/change owner of a backup group | PBS | missing | 3 | no owner field on Backup; no route |
 | Removable datastore: mount/unmount device, reuse on another host, gc-on-unmount | PBS | missing | 3 | no route on node (404 probe) and no code in crates/horcrux-backup |
 | Re-attach existing datastore from disk to a rebuilt PBS (reuse-datastore) | PBS | missing | 3 | catalog is in horcrux DB; no route to scan/import archives found in a directory |
-| S3-compatible object store as datastore backend (endpoint config, fingerprint pin, local cache, refresh, reuse | PBS | missing | 3 | providers.rs S3Provider declared but unwired; no route |
+| S3-compatible object store as datastore backend (endpoint config, fingerprint pin, local cache, refresh, reuse | PBS | missing | 3 | partial: S3-compatible offsite target + copy + restore-from-target (USER_MANUAL Offsite copies); not a datastore backend |
 | Verify new backups immediately after upload (per-datastore option) | PBS | missing | 3 | no verify-after-backup flag in job/config |
 | Unified job status lists (last run state, next run) for sync, verify, prune and tape jobs | PBS | partial | 3 | only backup jobs exist; no sync/verify/prune/tape job lists |
 | Run prune over a whole datastore/namespace tree once (not per group), with dry run | PBS | missing | 3 | prune is per guest only (PruneRequest.target_id required) |

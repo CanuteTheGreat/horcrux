@@ -1,0 +1,39 @@
+{
+  "commands": {
+    "horcrux backup delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a backup"
+    },
+    "horcrux backup target delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Remove a target (what is already stored there stays there)"
+    }
+  },
+  "feature": "DELETE /api/backup-targets/:id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/backup-targets/:id",
+  "web": {
+    "ui2/pages/backups/offsite.rs#delete_backup_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,0 +1,101 @@
+{
+  "commands": {
+    "horcrux backup restore": {
+      "args": {
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Overwrite a different existing guest",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Backup ID",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "Name of the restored guest",
+          "values": []
+        },
+        "start": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start the guest after restoring",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Target VM/container ID (default: the original)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Restore a backup (to the original guest, or a new id)"
+    },
+    "horcrux backup target restore": {
+      "args": {
+        "backup_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Backup ID at the target (see `backup target backups`)",
+          "values": []
+        },
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Overwrite a different existing guest",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Target ID",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "Name of the restored guest",
+          "values": []
+        },
+        "start": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start the guest after restoring",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Guest VM/container ID to restore to (default: the original)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Restore a guest straight from a target (works on a node that has never seen the backup)"
+    }
+  },
+  "feature": "POST /api/backup-targets/:id/restore",
+  "privilege": "Privilege { privilege: VmAllocate, path: \"/vms\" }",
+  "route": "POST /api/backup-targets/:id/restore",
+  "web": {
+    "ui2/pages/backups/offsite.rs#restore_from_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

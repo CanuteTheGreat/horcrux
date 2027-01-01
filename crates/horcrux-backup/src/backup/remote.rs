@@ -1,0 +1,989 @@
+//! Offsite backup targets: an S3-compatible bucket a backup is copied to
+//! after the local backup, and restored from (also on a node that knows
+//! nothing but the target).
+//!
+//! * A target is stored in the database (`backup_target`); its secret key is
+//!   encrypted with the product's `EncryptionManager` (AES-256-GCM) and never
+//!   leaves the node through the API.
+//! * A job's `copy_to` queues one `CopyTask` per new backup (`backup_copy`,
+//!   persistent). A worker (the scheduler tick, or "copy now") runs them
+//!   one at a time, so the local backup never waits for the network and a
+//!   failed copy never touches the local archive.
+//! * The archive goes up as an S3 multipart upload; the upload id and the
+//!   finished parts are recorded after every part, so a restart or a
+//!   broken connection continues where it stopped. `meta.json` is written
+//!   LAST: an archive without it is a half copy and is never listed as a
+//!   backup.
+
+use super::s3::{S3Client, S3Conn, Throttle};
+use super::{now, Backup, BackupManager, RestoreRequest, RestoreResult};
+use crate::encryption::{EncryptionConfig, EncryptionManager};
+use horcrux_common::{Error, Result};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
+
+/// Stored target (the secret is encrypted).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteTarget {
+    pub id: String,
+    pub name: String,
+    /// "s3"
+    #[serde(default = "s3_kind")]
+    pub kind: String,
+    /// Empty = AWS.
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default = "default_region")]
+    pub region: String,
+    pub bucket: String,
+    /// Key prefix inside the bucket ("" or "horcrux/node1/").
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default = "yes")]
+    pub path_style: bool,
+    pub access_key: String,
+    /// base64(nonce + AES-256-GCM(secret key)).
+    pub secret_enc: String,
+    /// Upload limit in KiB/s, 0 = unlimited.
+    #[serde(default)]
+    pub bandwidth_kib_s: u64,
+    #[serde(default)]
+    pub created_at: i64,
+    #[serde(default)]
+    pub last_test_at: Option<i64>,
+    #[serde(default)]
+    pub last_test_ok: Option<bool>,
+    #[serde(default)]
+    pub last_test_error: Option<String>,
+}
+
+fn s3_kind() -> String {
+    "s3".into()
+}
+fn default_region() -> String {
+    "us-east-1".into()
+}
+fn yes() -> bool {
+    true
+}
+
+/// What the API/CLI/web show and accept: never the secret.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetView {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    pub has_secret: bool,
+    pub bandwidth_kib_s: u64,
+    pub created_at: i64,
+    pub last_test_at: Option<i64>,
+    pub last_test_ok: Option<bool>,
+    pub last_test_error: Option<String>,
+}
+
+impl From<&RemoteTarget> for TargetView {
+    fn from(t: &RemoteTarget) -> Self {
+        Self {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            kind: t.kind.clone(),
+            endpoint: t.endpoint.clone(),
+            region: t.region.clone(),
+            bucket: t.bucket.clone(),
+            prefix: t.prefix.clone(),
+            path_style: t.path_style,
+            access_key: t.access_key.clone(),
+            has_secret: !t.secret_enc.is_empty(),
+            bandwidth_kib_s: t.bandwidth_kib_s,
+            created_at: t.created_at,
+            last_test_at: t.last_test_at,
+            last_test_ok: t.last_test_ok,
+            last_test_error: t.last_test_error.clone(),
+        }
+    }
+}
+
+/// `POST /api/backup-targets` and the body of an update.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TargetInput {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub region: Option<String>,
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub path_style: Option<bool>,
+    pub access_key: String,
+    /// Required on create; on update empty = keep the stored secret.
+    #[serde(default)]
+    pub secret_key: String,
+    #[serde(default)]
+    pub bandwidth_kib_s: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestStep {
+    pub name: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TestResult {
+    pub ok: bool,
+    pub steps: Vec<TestStep>,
+}
+
+/// One queued/running/finished copy of a backup to a target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyTask {
+    pub backup_id: String,
+    pub target_id: String,
+    /// "pending" | "running" | "done" | "failed"
+    pub state: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(default)]
+    pub upload_id: Option<String>,
+    #[serde(default)]
+    pub part_size: u64,
+    /// (part number, etag) finished parts.
+    #[serde(default)]
+    pub parts: Vec<(u32, String)>,
+    #[serde(default)]
+    pub attempts: u32,
+    /// Parts actually transmitted by the latest attempt (less than the part
+    /// count when it resumed an interrupted upload).
+    #[serde(default)]
+    pub sent_parts: u32,
+    #[serde(default)]
+    pub error: Option<String>,
+    #[serde(default)]
+    pub queued_at: i64,
+    #[serde(default)]
+    pub finished_at: Option<i64>,
+    /// Object key of the archive at the target once done.
+    #[serde(default)]
+    pub remote_key: Option<String>,
+}
+
+impl CopyTask {
+    pub fn id(&self) -> String {
+        copy_id(&self.backup_id, &self.target_id)
+    }
+}
+
+pub fn copy_id(backup_id: &str, target_id: &str) -> String {
+    format!("{backup_id}~{target_id}")
+}
+
+/// `meta.json` at the target: the catalog entry a new node needs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteMeta {
+    pub format: u32,
+    pub backup: Backup,
+    /// Archive object name inside the backup's directory.
+    pub archive: String,
+    pub sha256: String,
+    pub size: u64,
+    pub copied_at: i64,
+    #[serde(default)]
+    pub source_node: String,
+}
+
+/// A backup found at a target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RemoteBackup {
+    pub id: String,
+    pub target_type: super::TargetType,
+    pub target_id: String,
+    pub target_name: String,
+    pub timestamp: i64,
+    pub size: u64,
+    pub sha256: String,
+    pub source_node: String,
+}
+
+const MIN_PART: u64 = 16 * 1024 * 1024;
+const META: &str = "meta.json";
+
+fn valid_target_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+fn slug(name: &str) -> String {
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() {
+                c.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let s = s.trim_matches('-').to_string();
+    if s.is_empty() {
+        "target".into()
+    } else {
+        s.chars().take(40).collect()
+    }
+}
+
+fn norm_prefix(p: &str) -> Result<String> {
+    let p = p.trim().trim_matches('/');
+    if p.is_empty() {
+        return Ok(String::new());
+    }
+    if p.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        || p.chars().any(|c| c.is_control() || c == '\\')
+    {
+        return Err(Error::Validation("invalid prefix".into()));
+    }
+    Ok(format!("{p}/"))
+}
+
+fn backup_dir(t: &RemoteTarget, backup_id: &str) -> String {
+    format!("{}backups/{backup_id}/", t.prefix)
+}
+
+impl BackupManager {
+    /// The secret-encryption manager (key file created on first use).
+    async fn secrets(&self) -> Result<Arc<EncryptionManager>> {
+        let path = self.targets_key.clone();
+        self.secrets
+            .get_or_try_init(|| async move {
+                if !path.exists() {
+                    if let Some(dir) = path.parent() {
+                        tokio::fs::create_dir_all(dir).await?;
+                    }
+                    let key = EncryptionManager::generate_key_hex();
+                    let tmp = path.with_extension("tmp");
+                    {
+                        use std::io::Write;
+                        use std::os::unix::fs::OpenOptionsExt;
+                        let mut f = std::fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(true)
+                            .mode(0o600)
+                            .open(&tmp)
+                            .map_err(|e| Error::System(format!("backup target key file: {e}")))?;
+                        f.write_all(key.as_bytes())
+                            .map_err(|e| Error::System(format!("backup target key file: {e}")))?;
+                    }
+                    tokio::fs::rename(&tmp, &path).await?;
+                }
+                let enc = Arc::new(EncryptionManager::new());
+                enc.initialize(EncryptionConfig {
+                    master_key: None,
+                    key_file: Some(path.to_string_lossy().to_string()),
+                    auto_generate: false,
+                })
+                .await?;
+                Ok::<_, Error>(enc)
+            })
+            .await
+            .cloned()
+    }
+
+    async fn conn_of(&self, t: &RemoteTarget) -> Result<S3Conn> {
+        let enc = self.secrets().await?;
+        let secret_key = enc.decrypt_string(&t.secret_enc).await.map_err(|e| {
+            Error::System(format!(
+                "target '{}': the stored secret cannot be decrypted ({e}); re-enter it with an update",
+                t.name
+            ))
+        })?;
+        Ok(S3Conn {
+            endpoint: t.endpoint.clone(),
+            region: t.region.clone(),
+            bucket: t.bucket.clone(),
+            access_key: t.access_key.clone(),
+            secret_key,
+            path_style: t.path_style,
+        })
+    }
+
+    async fn client_of(&self, t: &RemoteTarget) -> Result<S3Client> {
+        S3Client::new(self.conn_of(t).await?)
+    }
+
+    pub(crate) fn validate_input(inp: &TargetInput) -> Result<()> {
+        if inp.name.trim().is_empty() {
+            return Err(Error::Validation("name is required".into()));
+        }
+        if inp.bucket.trim().is_empty() {
+            return Err(Error::Validation("bucket is required".into()));
+        }
+        if inp.access_key.trim().is_empty() {
+            return Err(Error::Validation("access_key is required".into()));
+        }
+        let ep = inp.endpoint.trim();
+        if !ep.is_empty() && !(ep.starts_with("http://") || ep.starts_with("https://")) {
+            return Err(Error::Validation(
+                "endpoint must start with http:// or https:// (empty = AWS)".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Target CRUD
+    // ------------------------------------------------------------------
+
+    pub async fn add_target(&self, inp: TargetInput) -> Result<TargetView> {
+        Self::validate_input(&inp)?;
+        if inp.secret_key.is_empty() {
+            return Err(Error::Validation("secret_key is required".into()));
+        }
+        let id = if inp.id.trim().is_empty() {
+            slug(&inp.name)
+        } else {
+            inp.id.trim().to_string()
+        };
+        if !valid_target_id(&id) {
+            return Err(Error::Validation(
+                "invalid target id (letters, digits, '-', '_')".into(),
+            ));
+        }
+        if self.store.get_target(&id).await?.is_some() {
+            return Err(Error::Validation(format!("target '{id}' already exists")));
+        }
+        let secret_enc = self
+            .secrets()
+            .await?
+            .encrypt_string(&inp.secret_key)
+            .await?;
+        let t = RemoteTarget {
+            id,
+            name: inp.name.trim().to_string(),
+            kind: "s3".into(),
+            endpoint: inp.endpoint.trim().trim_end_matches('/').to_string(),
+            region: inp
+                .region
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or_else(default_region),
+            bucket: inp.bucket.trim().to_string(),
+            prefix: norm_prefix(&inp.prefix)?,
+            path_style: inp.path_style.unwrap_or(true),
+            access_key: inp.access_key.trim().to_string(),
+            secret_enc,
+            bandwidth_kib_s: inp.bandwidth_kib_s,
+            created_at: now(),
+            last_test_at: None,
+            last_test_ok: None,
+            last_test_error: None,
+        };
+        self.store.put_target(&t).await?;
+        Ok((&t).into())
+    }
+
+    pub async fn update_target(&self, id: &str, inp: TargetInput) -> Result<TargetView> {
+        Self::validate_input(&inp)?;
+        let mut t = self.get_target(id).await?;
+        if !inp.secret_key.is_empty() {
+            t.secret_enc = self
+                .secrets()
+                .await?
+                .encrypt_string(&inp.secret_key)
+                .await?;
+        }
+        t.name = inp.name.trim().to_string();
+        t.endpoint = inp.endpoint.trim().trim_end_matches('/').to_string();
+        if let Some(r) = inp.region.filter(|r| !r.trim().is_empty()) {
+            t.region = r;
+        }
+        t.bucket = inp.bucket.trim().to_string();
+        t.prefix = norm_prefix(&inp.prefix)?;
+        if let Some(p) = inp.path_style {
+            t.path_style = p;
+        }
+        t.access_key = inp.access_key.trim().to_string();
+        t.bandwidth_kib_s = inp.bandwidth_kib_s;
+        t.last_test_at = None;
+        t.last_test_ok = None;
+        t.last_test_error = None;
+        self.store.put_target(&t).await?;
+        Ok((&t).into())
+    }
+
+    pub async fn get_target(&self, id: &str) -> Result<RemoteTarget> {
+        self.store
+            .get_target(id)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("backup target '{id}' not found")))
+    }
+
+    pub async fn list_targets(&self) -> Result<Vec<TargetView>> {
+        Ok(self
+            .store
+            .list_targets()
+            .await?
+            .iter()
+            .map(TargetView::from)
+            .collect())
+    }
+
+    pub async fn delete_target(&self, id: &str) -> Result<()> {
+        self.get_target(id).await?;
+        let users: Vec<String> = self
+            .store
+            .list_jobs()
+            .await?
+            .into_iter()
+            .filter(|j| j.copy_to.iter().any(|t| t == id))
+            .map(|j| j.id)
+            .collect();
+        if !users.is_empty() {
+            return Err(Error::Validation(format!(
+                "target '{id}' is used by backup job(s): {}",
+                users.join(", ")
+            )));
+        }
+        self.store.delete_target(id).await?;
+        // Its queue entries go with it; what is already stored at the
+        // target stays there (this never deletes offsite data).
+        for c in self.store.list_copies().await? {
+            if c.target_id == id {
+                self.store.delete_copy(&c.id()).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the connection: bucket reachable, credentials accepted, a
+    /// small object can be written, read back and removed.
+    pub async fn test_target(&self, id: &str) -> Result<TestResult> {
+        let mut t = self.get_target(id).await?;
+        let r = self.test_target_inner(&t).await;
+        t.last_test_at = Some(now());
+        t.last_test_ok = Some(r.ok);
+        t.last_test_error = r
+            .steps
+            .iter()
+            .find(|s| !s.ok)
+            .map(|s| format!("{}: {}", s.name, s.detail));
+        self.store.put_target(&t).await?;
+        Ok(r)
+    }
+
+    async fn test_target_inner(&self, t: &RemoteTarget) -> TestResult {
+        let mut steps = Vec::new();
+        macro_rules! step {
+            ($name:expr, $fut:expr) => {{
+                let s = std::time::Instant::now();
+                let r: Result<String> = $fut.await;
+                let ok = r.is_ok();
+                steps.push(TestStep {
+                    name: $name.into(),
+                    ok,
+                    ms: s.elapsed().as_millis() as u64,
+                    detail: match r {
+                        Ok(d) => d,
+                        Err(e) => e.to_string(),
+                    },
+                });
+                if !ok {
+                    return TestResult { ok: false, steps };
+                }
+            }};
+        }
+        let c = match self.client_of(t).await {
+            Ok(c) => c,
+            Err(e) => {
+                return TestResult {
+                    ok: false,
+                    steps: vec![TestStep {
+                        name: "credentials".into(),
+                        ok: false,
+                        ms: 0,
+                        detail: e.to_string(),
+                    }],
+                }
+            }
+        };
+        step!("connect", async {
+            c.check_bucket()
+                .await
+                .map(|_| format!("bucket {} reachable", t.bucket))
+        });
+        let key = format!("{}.horcrux-test/{}", t.prefix, uuid::Uuid::new_v4());
+        let payload = format!("horcrux target test {}", now()).into_bytes();
+        step!("write", async {
+            c.put(&key, payload.clone(), &Throttle::unlimited())
+                .await
+                .map(|_| format!("{} bytes", payload.len()))
+        });
+        step!("read back", async {
+            let got = c.get(&key, None).await?;
+            if got == payload {
+                Ok("content matches".to_string())
+            } else {
+                Err(Error::System("content differs".into()))
+            }
+        });
+        // A target with object lock / append-only refuses deletes: that is
+        // wanted, so the probe object staying is no failure.
+        let s = std::time::Instant::now();
+        let del = c.delete(&key).await;
+        steps.push(TestStep {
+            name: "delete".into(),
+            ok: true,
+            ms: s.elapsed().as_millis() as u64,
+            detail: match del {
+                Ok(()) => "probe object removed".into(),
+                Err(e) => format!("probe object kept (the target may forbid deletes): {e}"),
+            },
+        });
+        TestResult { ok: true, steps }
+    }
+
+    // ------------------------------------------------------------------
+    // Copy queue
+    // ------------------------------------------------------------------
+
+    /// Queue (or re-queue) the copy of a backup to a target. Cheap: the
+    /// upload is done by `run_pending_copies`.
+    pub async fn enqueue_copy(&self, backup_id: &str, target_id: &str) -> Result<CopyTask> {
+        let b = self.get_backup(backup_id).await?;
+        self.get_target(target_id).await?;
+        if b.compression == super::Compression::Dedup {
+            return Err(Error::Validation(
+                "space-saving (dedup) backups cannot be copied to a target yet".into(),
+            ));
+        }
+        let id = copy_id(backup_id, target_id);
+        if let Some(t) = self.store.get_copy(&id).await? {
+            if t.state == "pending" || t.state == "running" || t.state == "done" {
+                return Ok(t);
+            }
+        }
+        let prev = self.store.get_copy(&id).await?;
+        let task = CopyTask {
+            backup_id: backup_id.into(),
+            target_id: target_id.into(),
+            state: "pending".into(),
+            size: b.size,
+            bytes_done: 0,
+            // a failed task keeps its upload id: the retry resumes
+            upload_id: prev.as_ref().and_then(|p| p.upload_id.clone()),
+            part_size: prev.as_ref().map(|p| p.part_size).unwrap_or(0),
+            parts: prev.map(|p| p.parts).unwrap_or_default(),
+            attempts: 0,
+            sent_parts: 0,
+            error: None,
+            queued_at: now(),
+            finished_at: None,
+            remote_key: None,
+        };
+        self.store.put_copy(&task).await?;
+        Ok(task)
+    }
+
+    pub async fn list_copies(&self, backup_id: Option<&str>) -> Result<Vec<CopyTask>> {
+        let mut v = self.store.list_copies().await?;
+        if let Some(b) = backup_id {
+            v.retain(|c| c.backup_id == b);
+        }
+        Ok(v)
+    }
+
+    /// Run every pending copy (and a failed one that has not used up its
+    /// attempts), one after the other. A task found "running" at startup
+    /// belongs to a dead process and is resumed.
+    pub async fn run_pending_copies(&self) -> usize {
+        let Ok(_one_at_a_time) = self.copy_lock.try_lock() else {
+            return 0;
+        };
+        let mut ran = 0;
+        let Ok(tasks) = self.store.list_copies().await else {
+            return 0;
+        };
+        for t in tasks {
+            let retry = t.state == "failed"
+                && t.attempts < 5
+                && now() - t.finished_at.unwrap_or(0) > 60 * (1 << t.attempts.min(6));
+            if t.state == "pending" || t.state == "running" || retry {
+                ran += 1;
+                if let Err(e) = self.run_copy_locked(&t.backup_id, &t.target_id).await {
+                    tracing::warn!("copy of {} to {} failed: {e}", t.backup_id, t.target_id);
+                }
+            }
+        }
+        ran
+    }
+
+    /// Run one copy now (manual "copy now" / `horcrux backup copy`).
+    pub async fn run_copy(&self, backup_id: &str, target_id: &str) -> Result<CopyTask> {
+        self.enqueue_copy(backup_id, target_id).await?;
+        let _g = self.copy_lock.lock().await;
+        self.run_copy_locked(backup_id, target_id).await
+    }
+
+    async fn run_copy_locked(&self, backup_id: &str, target_id: &str) -> Result<CopyTask> {
+        let id = copy_id(backup_id, target_id);
+        let mut task = self
+            .store
+            .get_copy(&id)
+            .await?
+            .ok_or_else(|| Error::NotFound("copy task not found".into()))?;
+        if task.state == "done" {
+            return Ok(task);
+        }
+        task.state = "running".into();
+        task.attempts += 1;
+        task.error = None;
+        self.store.put_copy(&task).await?;
+        let r = self.copy_once(&mut task).await;
+        match &r {
+            Ok(()) => {
+                task.state = "done".into();
+                task.error = None;
+                task.upload_id = None;
+                task.parts.clear();
+            }
+            Err(e) => {
+                task.state = "failed".into();
+                task.error = Some(e.to_string());
+            }
+        }
+        task.finished_at = Some(now());
+        self.store.put_copy(&task).await?;
+        r.map(|_| task)
+    }
+
+    async fn copy_once(&self, task: &mut CopyTask) -> Result<()> {
+        let b = self.get_backup(&task.backup_id).await?;
+        let t = self.get_target(&task.target_id).await?;
+        let c = self.client_of(&t).await?;
+        let throttle = Throttle::new(t.bandwidth_kib_s.saturating_mul(1024));
+        let meta_len = tokio::fs::metadata(&b.path)
+            .await
+            .map_err(|e| Error::System(format!("local archive {}: {e}", b.path.display())))?
+            .len();
+        let file_name = b
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| Error::System("archive has no file name".into()))?
+            .to_string();
+        let dir = backup_dir(&t, &b.id);
+        let key = format!("{dir}{file_name}");
+        // The checksum of what we send; computed once if the catalog has none.
+        let sha = if b.sha256.is_empty() {
+            super::archive::sha256_file_async(b.path.clone()).await?.0
+        } else {
+            b.sha256.clone()
+        };
+        if task.size != meta_len {
+            // the local file is not what was queued: start over
+            task.size = meta_len;
+            task.upload_id = None;
+            task.parts.clear();
+        }
+        task.bytes_done = 0;
+        task.sent_parts = 0;
+
+        let part_size = if task.part_size > 0 {
+            task.part_size
+        } else {
+            MIN_PART.max(meta_len.div_ceil(9000))
+        };
+        task.part_size = part_size;
+
+        if meta_len <= part_size {
+            let data = tokio::fs::read(&b.path).await?;
+            c.put(&key, data, &throttle).await?;
+            task.sent_parts = 1;
+            task.bytes_done = meta_len;
+        } else {
+            // Resume: does the store still hold the upload we started?
+            let mut done: Vec<(u32, String)> = Vec::new();
+            let mut upload_id = None;
+            if let Some(uid) = task.upload_id.clone() {
+                if let Some(parts) = c.list_parts(&key, &uid).await? {
+                    for (n, etag, size) in parts {
+                        let off = (n as u64 - 1) * part_size;
+                        let want = part_size.min(meta_len.saturating_sub(off));
+                        if size == want {
+                            done.push((n, etag));
+                        }
+                    }
+                    upload_id = Some(uid);
+                }
+            }
+            let upload_id = match upload_id {
+                Some(u) => u,
+                None => {
+                    done.clear();
+                    c.create_multipart(&key).await?
+                }
+            };
+            task.upload_id = Some(upload_id.clone());
+            task.parts = done.clone();
+            self.store.put_copy(task).await?;
+
+            let total_parts = meta_len.div_ceil(part_size) as u32;
+            let mut f = tokio::fs::File::open(&b.path).await?;
+            for n in 1..=total_parts {
+                if done.iter().any(|(p, _)| *p == n) {
+                    task.bytes_done += part_size.min(meta_len - (n as u64 - 1) * part_size);
+                    continue;
+                }
+                let off = (n as u64 - 1) * part_size;
+                let len = part_size.min(meta_len - off) as usize;
+                let mut buf = vec![0u8; len];
+                f.seek(std::io::SeekFrom::Start(off)).await?;
+                f.read_exact(&mut buf).await?;
+                let etag = c.upload_part(&key, &upload_id, n, buf, &throttle).await?;
+                done.push((n, etag));
+                task.sent_parts += 1;
+                task.parts = done.clone();
+                task.bytes_done += len as u64;
+                self.store.put_copy(task).await?;
+            }
+            done.sort();
+            c.complete_multipart(&key, &upload_id, &done).await?;
+        }
+
+        // The object must really be there with the right size.
+        match c.head(&key).await? {
+            Some((sz, _)) if sz == meta_len => {}
+            Some((sz, _)) => {
+                return Err(Error::System(format!(
+                    "after upload the object has {sz} bytes, expected {meta_len}"
+                )))
+            }
+            None => return Err(Error::System("after upload the object is missing".into())),
+        }
+
+        // The index goes last: only now does the copy exist as a backup.
+        let mut meta_backup = b.clone();
+        meta_backup.path = std::path::PathBuf::from(&file_name);
+        meta_backup.sha256 = sha.clone();
+        let meta = RemoteMeta {
+            format: 1,
+            backup: meta_backup,
+            archive: file_name,
+            sha256: sha,
+            size: meta_len,
+            copied_at: now(),
+            source_node: hostname(),
+        };
+        let body = serde_json::to_vec_pretty(&meta).map_err(|e| Error::System(e.to_string()))?;
+        c.put(&format!("{dir}{META}"), body, &Throttle::unlimited())
+            .await?;
+        task.remote_key = Some(key);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Read back from a target
+    // ------------------------------------------------------------------
+
+    /// Complete backups at a target (those with a `meta.json`), newest first.
+    pub async fn list_remote_backups(&self, target_id: &str) -> Result<Vec<RemoteBackup>> {
+        let t = self.get_target(target_id).await?;
+        let c = self.client_of(&t).await?;
+        let listing = c.list(&format!("{}backups/", t.prefix), Some("/")).await?;
+        let mut out = Vec::new();
+        for p in listing.prefixes {
+            let Ok(raw) = c.get(&format!("{p}{META}"), None).await else {
+                continue;
+            };
+            let Ok(m) = serde_json::from_slice::<RemoteMeta>(&raw) else {
+                continue;
+            };
+            out.push(RemoteBackup {
+                id: m.backup.id.clone(),
+                target_type: m.backup.target_type.clone(),
+                target_id: m.backup.target_id.clone(),
+                target_name: m.backup.target_name.clone(),
+                timestamp: m.backup.timestamp,
+                size: m.size,
+                sha256: m.sha256,
+                source_node: m.source_node,
+            });
+        }
+        out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
+        Ok(out)
+    }
+
+    /// Download one backup from a target into a local directory and check it
+    /// against the checksum recorded with it. A partial download is
+    /// continued. Returns a catalog entry (not stored) pointing at the file.
+    pub async fn download_backup(
+        &self,
+        t: &RemoteTarget,
+        backup_id: &str,
+        dest: &Path,
+    ) -> Result<Backup> {
+        if !super::valid_guest_id(backup_id) {
+            return Err(Error::Validation("invalid backup id".into()));
+        }
+        let c = self.client_of(t).await?;
+        let dir = backup_dir(t, backup_id);
+        let raw = c.get(&format!("{dir}{META}"), None).await.map_err(|e| {
+            Error::NotFound(format!(
+                "backup '{backup_id}' is not (completely) at target '{}': {e}",
+                t.id
+            ))
+        })?;
+        let meta: RemoteMeta = serde_json::from_slice(&raw)
+            .map_err(|e| Error::System(format!("meta.json at the target is unreadable: {e}")))?;
+        // The file name comes from the target: never let it leave `dest`.
+        if meta.archive.is_empty()
+            || meta.archive.contains('/')
+            || meta.archive.contains('\\')
+            || meta.archive.starts_with('.')
+        {
+            return Err(Error::System(
+                "meta.json names an unsafe archive file".into(),
+            ));
+        }
+        tokio::fs::create_dir_all(dest).await?;
+        let part = dest.join(format!("{}.part", meta.archive));
+        let final_path = dest.join(&meta.archive);
+        let key = format!("{dir}{}", meta.archive);
+        let mut have = tokio::fs::metadata(&part)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
+        if have > meta.size {
+            tokio::fs::remove_file(&part).await.ok();
+            have = 0;
+        }
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&part)
+            .await?;
+        const CHUNK: u64 = 16 * 1024 * 1024;
+        while have < meta.size {
+            let end = (have + CHUNK).min(meta.size) - 1;
+            let data = c.get(&key, Some((have, end))).await?;
+            if data.len() as u64 != end - have + 1 {
+                return Err(Error::System(format!(
+                    "short read from the target at byte {have}"
+                )));
+            }
+            f.write_all(&data).await?;
+            have += data.len() as u64;
+        }
+        f.flush().await?;
+        drop(f);
+        let (sum, _) = super::archive::sha256_file_async(part.clone()).await?;
+        if sum != meta.sha256 {
+            tokio::fs::remove_file(&part).await.ok();
+            return Err(Error::System(format!(
+                "downloaded archive does not match its checksum (expected {}, got {sum}): the copy at the target is damaged",
+                meta.sha256
+            )));
+        }
+        tokio::fs::rename(&part, &final_path).await?;
+        let mut b = meta.backup;
+        b.path = final_path;
+        b.sha256 = meta.sha256;
+        b.size = meta.size;
+        Ok(b)
+    }
+
+    /// Restore a guest straight from a target. Works on a node whose
+    /// catalog has never seen the backup: only the target settings are
+    /// needed. The archive is downloaded, verified, restored and (unless
+    /// `keep_download`) removed again.
+    pub async fn restore_from_target(
+        &self,
+        target_id: &str,
+        backup_id: &str,
+        req: RestoreRequest,
+        keep_download: bool,
+    ) -> Result<RestoreResult> {
+        let t = self.get_target(target_id).await?;
+        let dest = self
+            .work_dir
+            .join("remote")
+            .join(format!("{}-{}", t.id, uuid::Uuid::new_v4()));
+        let result = async {
+            let mut b = self.download_backup(&t, backup_id, &dest).await?;
+            // A private catalog entry: the node's own catalog is not touched.
+            let temp_id = format!("remote-{}", uuid::Uuid::new_v4().simple());
+            b.id = temp_id.clone();
+            b.protected = false;
+            b.storage = format!("remote:{}", t.id);
+            self.store.put_backup(&b).await?;
+            let r = self.restore_backup(&temp_id, req).await;
+            let _ = self.store.delete_backup(&temp_id).await;
+            let mut r = r?;
+            r.backup_id = backup_id.to_string();
+            Ok::<_, Error>(r)
+        }
+        .await;
+        if !keep_download {
+            let _ = tokio::fs::remove_dir_all(&dest).await;
+        }
+        result
+    }
+}
+
+fn hostname() -> String {
+    std::fs::read_to_string("/etc/hostname")
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefix_rules() {
+        assert_eq!(norm_prefix("").unwrap(), "");
+        assert_eq!(norm_prefix("/a/b/").unwrap(), "a/b/");
+        assert!(norm_prefix("a/../b").is_err());
+        assert!(norm_prefix("a//b").is_err());
+    }
+
+    #[tokio::test]
+    async fn secret_is_encrypted_and_not_in_view() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = BackupManager::with_restore_dir(dir.path().to_path_buf());
+        let v = m
+            .add_target(TargetInput {
+                name: "Wasabi EU".into(),
+                bucket: "b".into(),
+                access_key: "AK".into(),
+                secret_key: "SUPERSECRET".into(),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(v.id, "wasabi-eu");
+        assert!(v.has_secret);
+        let stored = m.get_target("wasabi-eu").await.unwrap();
+        assert!(!stored.secret_enc.contains("SUPERSECRET"));
+        assert!(!serde_json::to_string(&v).unwrap().contains("SUPERSECRET"));
+        assert_eq!(m.conn_of(&stored).await.unwrap().secret_key, "SUPERSECRET");
+    }
+}

@@ -1,0 +1,27 @@
+{
+  "commands": {
+    "horcrux backup target backups": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List the backups stored at a target"
+    }
+  },
+  "feature": "GET /api/backup-targets/:id/backups",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-targets/:id/backups",
+  "web": {
+    "ui2/pages/backups/offsite.rs#list_target_backups": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -291,12 +291,28 @@ PUT /api/backups/verify-schedule     (only the fields sent change; a storage set
 { "enabled": true, "window_start": "02:00", "window_end": "05:00", "byte_budget_gb": 200,
   "after_job_check": true, "repeat_alarm_days": 0,
   "storages": {"nas": {"enabled": true, "byte_budget_gb": 500}} }
+
+### Offsite Backup Targets
+S3-compatible buckets backups are copied to. The secret key is write-only: it is stored
+encrypted and never returned. Privileges: `Sys.Audit` / `Sys.Modify` on `/`; restore needs
+`VM.Allocate` on `/vms`.
+```http
+GET    /api/backup-targets                    -> [Target]
+POST   /api/backup-targets                    {id?, name, endpoint?, region?, bucket, prefix?, path_style?,
+                                               access_key, secret_key, bandwidth_kib_s?} -> 201 Target
+PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the stored one)
+POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}
+GET    /api/backup-targets/:id/backups        -> complete backups stored at the target
+POST   /api/backup-targets/:id/restore        {backup_id, target_id?, name?, force?, start?} -> RestoreResult
+POST   /api/backups/:id/copy                  {target_id} -> 202 CopyTask (runs in the background)
+GET    /api/backup-copies[?backup_id=]        -> [CopyTask] (pending|running|done|failed)
 ```
+A backup job takes `"copy_to": [target ids]`.
 
 The same on the command line: `horcrux backup verify-schedule` and `horcrux backup verify-status`. Prometheus: `horcrux_backup_oldest_verified_age_seconds`,
 `horcrux_backup_verify_failed`, `horcrux_backup_never_verified`, `horcrux_backup_verify_last_run_timestamp_seconds`.
 
-Offsite or cloud backups (S3 and others) do not exist yet: there is no provider API. See `docs/BACKUP-VERIFY.md`.
+Offsite copies to S3-compatible storage are in the next section (Offsite Backup Targets); the nightly check does not cover those copies yet. See `docs/BACKUP-VERIFY.md`.
 
 ---
 

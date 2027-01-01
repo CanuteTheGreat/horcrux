@@ -215,6 +215,25 @@ pub fn Overview() -> impl IntoView {
         }
     });
 
+    // ---- offsite copies: one menu entry per target
+    let offsite = create_rw_signal(Vec::<bk::Target>::new());
+    spawn_local(async move {
+        if let Ok(t) = crate::api::backup::list_backup_targets().await {
+            offsite.try_set(t);
+        }
+    });
+    let copy_to = move |b: bk::Backup, target: String| {
+        let who = b.target_name.clone();
+        spawn_local(async move {
+            match crate::api::backup::copy_backup(&b.id, &target).await {
+                Ok(_) => ui.info(format!(
+                    "Copying the backup of {who} to {target} in the background. Progress is on the Offsite page."
+                )),
+                Err(e) => ui.bad(format!("Could not start the copy: {}", e.message)),
+            }
+        });
+    };
+
     // ---- actions on one archive
     let verify = move |b: bk::Backup| {
         let id = b.id.clone();
@@ -362,12 +381,17 @@ pub fn Overview() -> impl IntoView {
             <Btn sm=true icon="back" testid="backup-restore" on_click=Callback::new(move |_| restore(r.clone()))>"Restore…"</Btn>
             <MenuButton icon_only=true icon="dots" label="More" right=true testid="backup-menu" items=Callback::new(move |_| {
                 let (v, p, d) = (a.clone(), a.clone(), bb.clone());
-                vec![
+                let mut entries = vec![
                     MenuEntry::Item(MenuItem::new("Check it now", move || verify(v.clone())).icon("shield")),
                     MenuEntry::Item(MenuItem::new(if p.protected { "Remove protection" } else { "Protect from deletion" }, { let p = p.clone(); move || protect(p.clone()) }).icon("lock")),
                     MenuEntry::Sep,
                     MenuEntry::Item(MenuItem::new("Delete…", move || delete(d.clone())).icon("trash").danger().disabled(p.protected).hint(if p.protected { "protected" } else { "" })),
-                ]
+                ];
+                for t in offsite.get_untracked() {
+                    let (bk2, id) = (a.clone(), t.id.clone());
+                    entries.insert(2, MenuEntry::Item(MenuItem::new(format!("Copy to {}", t.name), move || copy_to(bk2.clone(), id.clone())).icon("backup")));
+                }
+                entries
             })/>
         }
         .into_view()

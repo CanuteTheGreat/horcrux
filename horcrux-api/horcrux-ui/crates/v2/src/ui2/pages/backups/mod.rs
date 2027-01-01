@@ -6,6 +6,7 @@ use leptos::*;
 
 pub mod common;
 pub mod jobs;
+pub mod offsite;
 pub mod overview;
 pub mod retention;
 pub mod snapshots;
@@ -24,6 +25,9 @@ pub static ROUTES: &[Route] = &[
     }),
     Route::new("/backup/verify", "Verify backups", || {
         view! { <verify::Verify/> }.into_view()
+    }),
+    Route::new("/backup/offsite", "Offsite copies", || {
+        view! { <offsite::Offsite/> }.into_view()
     }),
     Route::new("/backup/snapshots", "Snapshots", || {
         view! { <snapshots::Snapshots/> }.into_view()

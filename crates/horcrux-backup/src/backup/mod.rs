@@ -19,8 +19,9 @@
 pub mod archive;
 pub mod dedup;
 pub(crate) mod helper;
-pub mod providers;
+pub mod remote;
 pub mod retention;
+pub mod s3;
 pub mod scheduler;
 mod store;
 pub mod verify_sched;
@@ -149,6 +150,11 @@ pub struct BackupJob {
     /// channels: "always", "failure" or "never" (default).
     #[serde(default)]
     pub notify: Option<String>,
+    /// Offsite targets (ids) every backup of this job is copied to after
+    /// the local backup finished. The copy runs in the background: it never
+    /// delays the local backup and its failure never fails it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub copy_to: Vec<String>,
     /// Unix time of the last run (set by the server).
     #[serde(default)]
     pub last_run: Option<i64>,
@@ -443,6 +449,11 @@ pub struct BackupManager {
     /// Serialize prune decisions and removal with edits and verification commits.
     /// Archive reads run outside this lock.
     catalog_lock: tokio::sync::Mutex<()>,
+    /// Key file for the encrypted offsite target credentials.
+    targets_key: PathBuf,
+    secrets: tokio::sync::OnceCell<Arc<crate::encryption::EncryptionManager>>,
+    /// One offsite copy at a time.
+    copy_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for BackupManager {
@@ -459,6 +470,7 @@ impl BackupManager {
 
     /// In-memory catalog with a custom restore work directory.
     pub fn with_restore_dir(restore_dir: PathBuf) -> Self {
+        let restore_dir_key = restore_dir.join("backup-targets.key");
         Self {
             store: Store::memory(),
             runtime: OnceLock::new(),
@@ -471,6 +483,9 @@ impl BackupManager {
             verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
             catalog_lock: tokio::sync::Mutex::new(()),
+            targets_key: restore_dir_key,
+            secrets: tokio::sync::OnceCell::new(),
+            copy_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -484,7 +499,14 @@ impl BackupManager {
         restore_dir: PathBuf,
     ) -> Result<Self> {
         let store = Store::load(crate::db::config_store::ConfigStore::new(&db)).await?;
+        let targets_key = backup_dir
+            .parent()
+            .unwrap_or(&backup_dir)
+            .join("backup-targets.key");
         Ok(Self {
+            targets_key,
+            secrets: tokio::sync::OnceCell::new(),
+            copy_lock: tokio::sync::Mutex::new(()),
             store,
             runtime: OnceLock::new(),
             default_storage: backup_dir,
@@ -1959,6 +1981,7 @@ impl BackupManager {
     pub async fn create_job(&self, mut job: BackupJob) -> Result<BackupJob> {
         let schedule = Self::validate_job(&mut job)?;
         self.resolve_storage(&job.storage).await?;
+        self.check_copy_targets(&job).await?;
         let _lock = self.job_lock.lock().await;
         if self.store.get_job(&job.id).await?.is_some() {
             return Err(Error::Conflict(format!(
@@ -1983,6 +2006,7 @@ impl BackupManager {
         job.id = id.to_string();
         let schedule = Self::validate_job(&mut job)?;
         self.resolve_storage(&job.storage).await?;
+        self.check_copy_targets(&job).await?;
         let _lock = self.job_lock.lock().await;
         let old = self.get_job(id).await?;
         job.last_run = old.last_run;
@@ -1995,6 +2019,19 @@ impl BackupManager {
         };
         self.store.put_job(&job).await?;
         Ok(job)
+    }
+
+    async fn check_copy_targets(&self, job: &BackupJob) -> Result<()> {
+        for t in &job.copy_to {
+            self.get_target(t).await?;
+        }
+        if job.compression == Compression::Dedup && !job.copy_to.is_empty() {
+            return Err(Error::Validation(
+                "copy to an offsite target is not available for space-saving (dedup) backups yet"
+                    .into(),
+            ));
+        }
+        Ok(())
     }
 
     pub async fn get_job(&self, id: &str) -> Result<BackupJob> {
@@ -2070,6 +2107,14 @@ impl BackupManager {
                     r.backup_id = Some(b.id.clone());
                     if let Some(bad) = self.check_after_job(&b).await {
                         r.error = Some(bad);
+                    }
+                    // Queue the offsite copies; the worker does the upload
+                    // later, so the local backup is finished and recorded
+                    // no matter what the network does.
+                    for t in &job.copy_to {
+                        if let Err(e) = self.enqueue_copy(&b.id, t).await {
+                            tracing::error!("backup job {}: cannot queue copy to {t}: {e}", job.id);
+                        }
                     }
                     if !job.retention.keeps_all() {
                         match self
@@ -2223,6 +2268,11 @@ impl BackupManager {
             loop {
                 interval.tick().await;
                 self.run_due_jobs(chrono::Local::now()).await;
+                // run_pending_copies does nothing while another pass runs.
+                let me = self.clone();
+                tokio::spawn(async move {
+                    me.run_pending_copies().await;
+                });
             }
         });
     }
@@ -2676,6 +2726,7 @@ mod tests {
             compression: Compression::Zstd,
             retention: RetentionPolicy::default(),
             notify: Some("failure".into()),
+            copy_to: Vec::new(),
             last_run: None,
             last_status: None,
             last_error: None,

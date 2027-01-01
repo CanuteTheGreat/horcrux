@@ -26,9 +26,9 @@
 - **Status:** `GET /api/backups/verify-status`, `GET|PUT /api/backups/verify-schedule`; Prometheus gauges `horcrux_backup_oldest_verified_age_seconds`,
   `horcrux_backup_verify_failed`, `horcrux_backup_never_verified`, `horcrux_backup_verify_last_run_timestamp_seconds`.
 
-## Offsite and cloud backups: not available, and what is missing
-The module `crates/horcrux-backup/src/backup/providers.rs` (S3 and HTTP provider types) is not used by anything: there is no route, no command, no web page,
-no stored provider or credential, and `create_backup`, jobs, retention and verify never call it. A pool of type `s3` cannot be a backup target
-(`resolve_storage` refuses it). Missing: (1) a DB table and encrypted credentials for a remote, (2) a copy-to-remote step after a backup job
-(archives; a chunk sync for dedup), (3) route, command and web page in one landing, (4) restore from the remote, (5) verification of the remote copy,
-(6) tests against MinIO. Until then, copy the backup directory with rsync or rclone.
+## Offsite copies (S3-compatible targets)
+A backup job can copy every backup to an S3-compatible bucket (`copy_to`); see the user manual, "Offsite copies". Archives (none, lzo, gzip,
+zstd) are copied in the background after the local backup, resumable, with an optional bandwidth limit; `meta.json` is written last, so a half copy is
+never listed. What exists: target test, copy, restore from a target on any node (checksum checked). What is missing: the nightly check does NOT cover the
+copies yet (no cheap remote check, no sampled download with hash), no retention at the target, no client-side encryption, no dedup copies, no second
+Horcrux node as a target. A pool of type `s3` still cannot be a local backup target (`resolve_storage` refuses it); use an offsite target instead.

@@ -20,16 +20,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-struct Env {
-    _dir: tempfile::TempDir,
-    root: PathBuf,
-    db: Arc<Database>,
-    vms: Arc<VmManager>,
-    containers: Arc<ContainerManager>,
+pub(crate) struct Env {
+    pub(crate) _dir: tempfile::TempDir,
+    pub(crate) root: PathBuf,
+    pub(crate) db: Arc<Database>,
+    pub(crate) vms: Arc<VmManager>,
+    pub(crate) containers: Arc<ContainerManager>,
 }
 
 impl Env {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().to_path_buf();
         let db = Arc::new(
@@ -53,7 +53,7 @@ impl Env {
 
     /// A BackupManager on this environment's database (call twice to
     /// simulate a server restart).
-    async fn manager(&self) -> Arc<BackupManager> {
+    pub(crate) async fn manager(&self) -> Arc<BackupManager> {
         let m = Arc::new(
             BackupManager::with_database(
                 self.db.clone(),
@@ -76,7 +76,7 @@ impl Env {
     }
 
     /// Create a VM whose disk holds 4 MiB of known, non-repeating data.
-    async fn vm_with_data(&self, id: &str) -> PathBuf {
+    pub(crate) async fn vm_with_data(&self, id: &str) -> PathBuf {
         let cfg = VmConfig {
             id: id.to_string(),
             name: format!("{id}-name"),
@@ -106,7 +106,7 @@ impl Env {
     }
 }
 
-fn sh(prog: &str, args: &[&str], paths: &[&Path]) -> String {
+pub(crate) fn sh(prog: &str, args: &[&str], paths: &[&Path]) -> String {
     let out = Command::new(prog)
         .args(args)
         .args(paths)
@@ -121,7 +121,7 @@ fn sh(prog: &str, args: &[&str], paths: &[&Path]) -> String {
 }
 
 /// SHA-256 of the guest-visible contents of a disk image.
-fn content_sha(disk: &Path, scratch: &Path) -> String {
+pub(crate) fn content_sha(disk: &Path, scratch: &Path) -> String {
     let raw = scratch.join("content-check.raw");
     let _ = std::fs::remove_file(&raw);
     sh("qemu-img", &["convert", "-O", "raw"], &[disk, &raw]);
@@ -130,7 +130,7 @@ fn content_sha(disk: &Path, scratch: &Path) -> String {
     s.split_whitespace().next().unwrap().to_string()
 }
 
-fn backup_req(target: &str, compression: Compression) -> BackupConfig {
+pub(crate) fn backup_req(target: &str, compression: Compression) -> BackupConfig {
     BackupConfig {
         target_id: target.to_string(),
         mode: BackupMode::Snapshot,

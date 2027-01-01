@@ -11,6 +11,11 @@
       },
       "leaf": true,
       "text": "List backups"
+    },
+    "horcrux backup target list": {
+      "args": {},
+      "leaf": true,
+      "text": "List offsite targets"
     }
   },
   "feature": "GET /api/backups",

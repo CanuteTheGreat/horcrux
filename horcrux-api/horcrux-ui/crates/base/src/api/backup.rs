@@ -272,6 +272,9 @@ pub struct BackupJob {
     pub retention: Retention,
     #[serde(default)]
     pub notify: Option<String>,
+    /// Offsite targets each backup of the job is copied to.
+    #[serde(default)]
+    pub copy_to: Vec<String>,
     #[serde(default, skip_serializing)]
     pub last_run: Option<i64>,
     #[serde(default, skip_serializing)]
@@ -350,6 +353,153 @@ pub async fn delete_backup_job(id: &str) -> Result<(), ApiError> {
 
 pub async fn run_backup_job(id: &str) -> Result<RunStarted, ApiError> {
     post_json(&format!("/backup-jobs/{}/run", id), &serde_json::json!({})).await
+}
+
+/// An offsite target (`/api/backup-targets`); the secret key never comes back.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub endpoint: String,
+    #[serde(default)]
+    pub region: String,
+    pub bucket: String,
+    #[serde(default)]
+    pub prefix: String,
+    #[serde(default)]
+    pub access_key: String,
+    #[serde(default = "yes")]
+    pub path_style: bool,
+    #[serde(default)]
+    pub bandwidth_kib_s: u64,
+    #[serde(default)]
+    pub last_test_at: Option<i64>,
+    #[serde(default)]
+    pub last_test_ok: Option<bool>,
+    #[serde(default)]
+    pub last_test_error: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// `POST /api/backup-targets`
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct TargetInput {
+    pub id: String,
+    pub name: String,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub path_style: bool,
+    pub access_key: String,
+    pub secret_key: String,
+    pub bandwidth_kib_s: u64,
+}
+
+impl TargetInput {
+    /// The same settings without the secret (an update keeps the stored one).
+    pub fn clone_for_update(&self) -> Self {
+        Self {
+            secret_key: String::new(),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TestStep {
+    pub name: String,
+    pub ok: bool,
+    pub ms: u64,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct TargetTest {
+    pub ok: bool,
+    pub steps: Vec<TestStep>,
+}
+
+/// A backup found at a target.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RemoteBackup {
+    pub id: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub target_name: String,
+    pub timestamp: i64,
+    pub size: u64,
+    #[serde(default)]
+    pub source_node: String,
+}
+
+/// State of one copy of a backup to a target.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct CopyTask {
+    pub backup_id: String,
+    pub target_id: String,
+    /// "pending" | "running" | "done" | "failed"
+    pub state: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub bytes_done: u64,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+pub async fn list_backup_targets() -> Result<Vec<Target>, ApiError> {
+    fetch_json("/backup-targets").await
+}
+
+pub async fn add_backup_target(t: &TargetInput) -> Result<Target, ApiError> {
+    post_json("/backup-targets", t).await
+}
+
+pub async fn update_backup_target(id: &str, t: &TargetInput) -> Result<Target, ApiError> {
+    put_json(&format!("/backup-targets/{}", id), t).await
+}
+
+pub async fn delete_backup_target(id: &str) -> Result<(), ApiError> {
+    delete_json(&format!("/backup-targets/{}", id)).await
+}
+
+pub async fn test_backup_target(id: &str) -> Result<TargetTest, ApiError> {
+    post_json(
+        &format!("/backup-targets/{id}/test"),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn list_target_backups(id: &str) -> Result<Vec<RemoteBackup>, ApiError> {
+    fetch_json(&format!("/backup-targets/{}/backups", id)).await
+}
+
+pub async fn restore_from_target(
+    target: &str,
+    backup_id: &str,
+    req: &RestoreRequest,
+) -> Result<RestoreResult, ApiError> {
+    let mut body = serde_json::to_value(req).unwrap_or_default();
+    body["backup_id"] = serde_json::json!(backup_id);
+    post_json(&format!("/backup-targets/{}/restore", target), &body).await
+}
+
+pub async fn list_copies() -> Result<Vec<CopyTask>, ApiError> {
+    fetch_json("/backup-copies").await
+}
+
+pub async fn copy_backup(id: &str, target: &str) -> Result<CopyTask, ApiError> {
+    post_json(
+        &format!("/backups/{id}/copy"),
+        &serde_json::json!({"target_id": target}),
+    )
+    .await
 }
 
 /// Human-readable byte count.

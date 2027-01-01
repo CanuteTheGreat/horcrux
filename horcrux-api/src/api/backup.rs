@@ -4,6 +4,7 @@
 //! storage managers, starts the backup job scheduler and returns the
 //! `/api/backups*`, `/api/backup-jobs*` and `/api/backup-storages` routes.
 use crate::alerts::{Alert, AlertSeverity, AlertStatus};
+use crate::backup::remote::{CopyTask, RemoteBackup, TargetInput, TargetView, TestResult};
 use crate::backup::retention::PruneDecision;
 use crate::backup::{
     Backup, BackupConfig, BackupJob, BackupRuntime, BackupUpdate, JobHook, JobRunReport,
@@ -14,7 +15,7 @@ use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -92,6 +93,128 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             get(get_job).put(update_job).delete(delete_job),
         )
         .route("/api/backup-jobs/:id/run", post(run_job))
+        .route("/api/backup-targets", get(list_targets).post(add_target))
+        .route(
+            "/api/backup-targets/:id",
+            put(update_target).delete(delete_target),
+        )
+        .route("/api/backup-targets/:id/test", post(test_target))
+        .route("/api/backup-targets/:id/backups", get(list_target_backups))
+        .route("/api/backup-targets/:id/restore", post(restore_from_target))
+        .route("/api/backup-copies", get(list_copies))
+        .route("/api/backups/:id/copy", post(copy_backup))
+}
+
+// ---- offsite targets ----
+
+async fn list_targets(State(state): St) -> Result<Json<Vec<TargetView>>, ApiError> {
+    Ok(Json(state.backup_manager.list_targets().await?))
+}
+
+async fn get_target(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<TargetView>, ApiError> {
+    Ok(Json((&state.backup_manager.get_target(&id).await?).into()))
+}
+
+async fn add_target(
+    State(state): St,
+    Json(inp): Json<TargetInput>,
+) -> Result<(StatusCode, Json<TargetView>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.backup_manager.add_target(inp).await?),
+    ))
+}
+
+async fn update_target(
+    State(state): St,
+    Path(id): Path<String>,
+    Json(inp): Json<TargetInput>,
+) -> Result<Json<TargetView>, ApiError> {
+    Ok(Json(state.backup_manager.update_target(&id, inp).await?))
+}
+
+async fn delete_target(State(state): St, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.backup_manager.delete_target(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The "Test" button and `horcrux backup target test`: 200 with the steps
+/// whether or not the target works (`ok`), so the page can show why.
+async fn test_target(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<TestResult>, ApiError> {
+    Ok(Json(state.backup_manager.test_target(&id).await?))
+}
+
+async fn list_target_backups(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<Vec<RemoteBackup>>, ApiError> {
+    Ok(Json(state.backup_manager.list_remote_backups(&id).await?))
+}
+
+#[derive(Deserialize)]
+struct RestoreFromTarget {
+    backup_id: String,
+    #[serde(flatten)]
+    req: RestoreRequest,
+}
+
+async fn restore_from_target(
+    State(state): St,
+    Path(id): Path<String>,
+    Json(body): Json<RestoreFromTarget>,
+) -> Result<Json<RestoreResult>, ApiError> {
+    Ok(Json(
+        state
+            .backup_manager
+            .restore_from_target(&id, &body.backup_id, body.req, false)
+            .await?,
+    ))
+}
+
+#[derive(Deserialize, Default)]
+struct CopyQuery {
+    backup_id: Option<String>,
+}
+
+async fn list_copies(
+    State(state): St,
+    Query(q): Query<CopyQuery>,
+) -> Result<Json<Vec<CopyTask>>, ApiError> {
+    Ok(Json(
+        state
+            .backup_manager
+            .list_copies(q.backup_id.as_deref())
+            .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct CopyBody {
+    target_id: String,
+}
+
+/// Queue the copy and start it in the background (202); poll
+/// `/api/backup-copies?backup_id=`.
+async fn copy_backup(
+    State(state): St,
+    Path(id): Path<String>,
+    Json(body): Json<CopyBody>,
+) -> Result<(StatusCode, Json<CopyTask>), ApiError> {
+    let task = state
+        .backup_manager
+        .enqueue_copy(&id, &body.target_id)
+        .await?;
+    let mgr = state.backup_manager.clone();
+    tokio::spawn(async move {
+        mgr.run_pending_copies().await;
+    });
+    Ok((StatusCode::ACCEPTED, Json(task)))
 }
 
 /// Send the job result to the configured notification channels (per the

@@ -10,6 +10,12 @@
           "text": "Compression type (none, lzo, gzip, zstd)",
           "values": []
         },
+        "copy-to": {
+          "defaults": [],
+          "required": false,
+          "text": "Offsite target IDs every backup of the job is copied to (comma-separated)",
+          "values": []
+        },
         "keep-daily": {
           "defaults": [],
           "required": false,

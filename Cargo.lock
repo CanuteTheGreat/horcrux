@@ -3323,6 +3323,7 @@ dependencies = [
  "flate2",
  "futures",
  "hex",
+ "hmac 0.12.1",
  "horcrux-cluster",
  "horcrux-common",
  "horcrux-container",

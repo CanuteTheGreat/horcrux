@@ -1,0 +1,405 @@
+//! Offsite backup targets against a real S3 server (MinIO, or Silo, the
+//! community fork CI installs with ci/install-s3-gateway.sh): copy after a
+//! backup, resume of an interrupted upload, half copies are invisible, and
+//! the test that counts: a NEW node that knows nothing but the target
+//! settings restores the guest, byte for byte.
+//!
+//! The server is started here on a free port. Without `minio`/`silo` on
+//! PATH the tests skip locally; in CI (`CI` set) that is a failure.
+#![cfg(feature = "backup")]
+
+use super::backup_tests::{backup_req, content_sha, Env};
+use horcrux_api::backup::remote::{RemoteMeta, TargetInput};
+use horcrux_api::backup::s3::{S3Client, S3Conn, Throttle};
+use horcrux_api::backup::{Compression, RestoreRequest};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+
+struct S3Server {
+    child: Child,
+    _dir: tempfile::TempDir,
+    endpoint: String,
+}
+
+impl Drop for S3Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const ACCESS: &str = "horcrux-test-access";
+const SECRET: &str = "horcrux-test-secret-0123456789";
+
+fn find(bin: &str) -> Option<PathBuf> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    path.split(':')
+        .map(|d| PathBuf::from(d).join(bin))
+        .find(|p| p.is_file())
+}
+
+async fn s3_server() -> Option<S3Server> {
+    let Some(bin) = find("minio").or_else(|| find("silo")) else {
+        assert!(
+            std::env::var("CI").is_err(),
+            "CI must have minio or silo (ci/install-s3-gateway.sh)"
+        );
+        eprintln!("SKIP: no minio/silo on PATH");
+        return None;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let console = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let child = Command::new(bin)
+        .args(["server", "--address", &format!("127.0.0.1:{port}")])
+        .args(["--console-address", &format!("127.0.0.1:{console}")])
+        .arg(dir.path())
+        .env("MINIO_ROOT_USER", ACCESS)
+        .env("MINIO_ROOT_PASSWORD", SECRET)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start s3 server");
+    let endpoint = format!("http://127.0.0.1:{port}");
+    let srv = S3Server {
+        child,
+        _dir: dir,
+        endpoint,
+    };
+    let http = reqwest::Client::new();
+    for _ in 0..100 {
+        if let Ok(r) = http
+            .get(format!("{}/minio/health/live", srv.endpoint))
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                return Some(srv);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("s3 server did not come up");
+}
+
+fn client(srv: &S3Server, bucket: &str) -> S3Client {
+    S3Client::new(S3Conn {
+        endpoint: srv.endpoint.clone(),
+        region: "us-east-1".into(),
+        bucket: bucket.into(),
+        access_key: ACCESS.into(),
+        secret_key: SECRET.into(),
+        path_style: true,
+    })
+    .unwrap()
+}
+
+fn target(srv: &S3Server, bucket: &str) -> TargetInput {
+    TargetInput {
+        name: "minio".into(),
+        endpoint: srv.endpoint.clone(),
+        bucket: bucket.into(),
+        prefix: "node-a".into(),
+        access_key: ACCESS.into(),
+        secret_key: SECRET.into(),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn target_test_reports_each_step_and_bad_credentials() {
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "targettest").create_bucket().await.unwrap();
+    let env = Env::new().await;
+    let mgr = env.manager().await;
+    mgr.add_target(target(&srv, "targettest")).await.unwrap();
+    let r = mgr.test_target("minio").await.unwrap();
+    assert!(r.ok, "{:?}", r.steps);
+    let names: Vec<_> = r.steps.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["connect", "write", "read back", "delete"]);
+    assert_eq!(
+        mgr.list_targets().await.unwrap()[0].last_test_ok,
+        Some(true)
+    );
+
+    // Wrong secret: the test fails at "connect" and says why.
+    let mut bad = target(&srv, "targettest");
+    bad.secret_key = "wrong-secret-wrong-secret".into();
+    mgr.update_target("minio", bad).await.unwrap();
+    let r = mgr.test_target("minio").await.unwrap();
+    assert!(!r.ok);
+    assert_eq!(r.steps.len(), 1);
+    assert!(
+        r.steps[0].detail.contains("403") || r.steps[0].detail.contains("Signature"),
+        "{}",
+        r.steps[0].detail
+    );
+    let v = mgr.list_targets().await.unwrap();
+    assert_eq!(v[0].last_test_ok, Some(false));
+    // nothing secret in what the API returns
+    assert!(!serde_json::to_string(&v).unwrap().contains("wrong-secret"));
+}
+
+#[tokio::test]
+async fn copy_after_backup_resumes_and_new_node_restores() {
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "offsite").create_bucket().await.unwrap();
+
+    // ---- node A: a guest, a backup, a copy ----
+    let a = Env::new().await;
+    let mgr_a = a.manager().await;
+    let disk = a.vm_with_data("vm-off").await;
+    // A guest disk of 40 MiB of incompressible data, archive uncompressed:
+    // more than two upload parts (16 MiB each), so the multipart path and
+    // the resume are really used.
+    let raw = a.root.join("big.raw");
+    let data: Vec<u8> = (0..40 * 1024 * 1024u32)
+        .map(|i| (i.wrapping_mul(2246822519) >> 11) as u8)
+        .collect();
+    std::fs::write(&raw, data).unwrap();
+    super::backup_tests::sh(
+        "qemu-img",
+        &["convert", "-f", "raw", "-O", "qcow2"],
+        &[&raw, &disk],
+    );
+    let original = content_sha(&disk, &a.root);
+    let b = mgr_a
+        .create_backup(backup_req("vm-off", Compression::None))
+        .await
+        .unwrap();
+    let (sha, size) = (b.sha256.clone(), b.size);
+    assert!(size > 40 * 1024 * 1024);
+
+    // Throttled, so the copy can be killed between two parts.
+    let mut t = target(&srv, "offsite");
+    t.bandwidth_kib_s = 8 * 1024;
+    mgr_a.add_target(t).await.unwrap();
+    let c = client(&srv, "offsite");
+    let name = b.path.file_name().unwrap().to_str().unwrap().to_string();
+    let key = format!("node-a/backups/{}/{}", b.id, name);
+
+    // An interrupted upload, like a crash of the API process: the copy runs
+    // in a task that is aborted once part 1 is at the store.
+    let m2 = mgr_a.clone();
+    let bid = b.id.clone();
+    let h = tokio::spawn(async move { m2.run_copy(&bid, "minio").await });
+    let mut waited = 0;
+    loop {
+        let c = mgr_a.list_copies(Some(&b.id)).await.unwrap();
+        if c.first().map(|t| !t.parts.is_empty()).unwrap_or(false) {
+            break;
+        }
+        waited += 1;
+        assert!(waited < 300, "first part never arrived");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    h.abort();
+    let _ = h.await;
+    let mid = mgr_a.list_copies(Some(&b.id)).await.unwrap().remove(0);
+    assert_eq!(
+        mid.state, "running",
+        "an aborted copy stays 'running' in the queue"
+    );
+    assert!(mid.upload_id.is_some());
+    // the limit is lifted for the second attempt
+    let mut t = target(&srv, "offsite");
+    t.bandwidth_kib_s = 0;
+    mgr_a.update_target("minio", t).await.unwrap();
+
+    // Half copy: no meta.json yet -> not a backup.
+    assert!(mgr_a.list_remote_backups("minio").await.unwrap().is_empty());
+
+    let task = mgr_a.run_copy(&b.id, "minio").await.unwrap();
+    assert_eq!(task.state, "done", "{:?}", task.error);
+    let total = size.div_ceil(16 * 1024 * 1024) as u32;
+    assert!(total >= 3);
+    assert!(
+        task.sent_parts < total,
+        "the parts already at the store were not sent again ({} of {total})",
+        task.sent_parts
+    );
+    assert!(task.sent_parts >= 1);
+
+    let listed = mgr_a.list_remote_backups("minio").await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, b.id);
+    assert_eq!(listed[0].sha256, sha);
+    let meta: RemoteMeta = serde_json::from_slice(
+        &c.get(&format!("node-a/backups/{}/meta.json", b.id), None)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(meta.size, size);
+
+    // The local backup is untouched.
+    assert!(b.path.exists());
+    assert_eq!(
+        horcrux_api::backup::archive::sha256_file_async(b.path.clone())
+            .await
+            .unwrap()
+            .0,
+        sha
+    );
+
+    // ---- node B: brand new, knows only the target settings ----
+    drop(mgr_a);
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    assert!(
+        mgr_b.list_backups(None).await.unwrap().is_empty(),
+        "node B has no catalog"
+    );
+    mgr_b.add_target(target(&srv, "offsite")).await.unwrap();
+    let found = mgr_b.list_remote_backups("minio").await.unwrap();
+    assert_eq!(found.len(), 1);
+    let r = mgr_b
+        .restore_from_target("minio", &found[0].id, RestoreRequest::default(), false)
+        .await
+        .unwrap();
+    assert_eq!(r.target_id, "vm-off");
+    assert!(!r.replaced);
+    let vm = nb.vms.get_vm("vm-off").await.unwrap();
+    assert_eq!(vm.memory, 128);
+    assert_eq!(
+        content_sha(std::path::Path::new(&vm.disks[0].path), &nb.root),
+        original,
+        "the restored disk is byte-identical to the original"
+    );
+    // nothing left behind: no transient catalog entry, no download
+    assert!(mgr_b.list_backups(None).await.unwrap().is_empty());
+    assert!(!nb
+        .root
+        .join("restore/remote")
+        .read_dir()
+        .map(|mut d| d.next().is_some())
+        .unwrap_or(false));
+
+    // A damaged copy at the target is refused, not restored.
+    let mut obj = c.get(&key, Some((0, 99))).await.unwrap();
+    obj[50] ^= 0xff;
+    // rewrite the first 100 bytes via a fresh single put is not possible on
+    // a multipart object: replace the whole object with a short bad one
+    c.put(&key, obj, &Throttle::unlimited()).await.unwrap();
+    let e = mgr_b
+        .restore_from_target(
+            "minio",
+            &b.id,
+            RestoreRequest {
+                target_id: Some("vm-bad".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("short read") || e.contains("checksum"), "{e}");
+    assert!(nb.vms.get_vm("vm-bad").await.is_err());
+}
+
+/// Every file under `root` that contains `needle` (also inside sqlite WAL files).
+fn files_containing(root: &std::path::Path, needle: &str) -> Vec<String> {
+    let mut hits = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if let Ok(b) = std::fs::read(&p) {
+                if b.windows(needle.len()).any(|w| w == needle.as_bytes()) {
+                    hits.push(p.display().to_string());
+                }
+            }
+        }
+    }
+    hits
+}
+
+/// The real binary over HTTP: the secret is write-only and encrypted on
+/// disk, the test button works against a real S3 server, jobs and copies
+/// only accept existing targets, and the target survives a restart.
+#[tokio::test]
+async fn target_api_over_http_keeps_the_secret_and_survives_restart() {
+    use serde_json::json;
+    let Some(s3) = s3_server().await else { return };
+    client(&s3, "apibucket").create_bucket().await.unwrap();
+    let dir = crate::support::scratch("offsite-api");
+    let mut srv = crate::support::Server::new(&dir);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+
+    let (st, v) = api
+        .post(
+            "/backup-targets",
+            json!({"id": "s3a", "name": "S3 A", "endpoint": s3.endpoint, "bucket": "apibucket",
+                   "prefix": "n1", "access_key": ACCESS, "secret_key": SECRET, "bandwidth_kib_s": 1024}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(v["has_secret"], true);
+    assert!(!v.to_string().contains(SECRET));
+    let (_, list) = api.get("/backup-targets").await;
+    assert!(!list.to_string().contains(SECRET), "{list}");
+
+    // encrypted at rest: nowhere on disk in clear, key file 0600
+    srv.term();
+    assert_eq!(files_containing(&srv.data(), SECRET), Vec::<String>::new());
+    use std::os::unix::fs::PermissionsExt;
+    let key = srv.data().join("backup-targets.key");
+    assert!(key.exists(), "key file {} missing", key.display());
+    assert_eq!(
+        std::fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+
+    // survived the restart, and the stored secret still decrypts: the test works
+    let (_, list) = api.get("/backup-targets").await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let (st, t) = api.post("/backup-targets/s3a/test", json!({})).await;
+    assert_eq!(st, 200, "{t}");
+    assert_eq!(t["ok"], true, "{t}");
+    assert_eq!(t["steps"].as_array().unwrap().len(), 4);
+
+    // jobs and copies only take existing targets / backups
+    let (st, _) = api
+        .post(
+            "/backup-jobs",
+            json!({"id": "j", "schedule": "daily", "targets": ["vm-1"], "copy_to": ["nope"]}),
+        )
+        .await;
+    assert_eq!(st, 404);
+    let (st, _) = api
+        .post("/backups/missing/copy", json!({"target_id": "s3a"}))
+        .await;
+    assert_eq!(st, 404);
+    let (st, _) = api.post("/backup-targets/nope/test", json!({})).await;
+    assert_eq!(st, 404);
+    // a target in use by a job cannot be removed
+    let (st, v) = api
+        .post(
+            "/backup-jobs",
+            json!({"id": "j2", "schedule": "daily", "targets": ["vm-1"], "copy_to": ["s3a"]}),
+        )
+        .await;
+    assert_eq!(st, 201, "{v}");
+    assert_eq!(api.delete("/backup-targets/s3a").await, 422);
+    assert_eq!(api.delete("/backup-jobs/j2").await, 204);
+    assert_eq!(api.delete("/backup-targets/s3a").await, 204);
+    let (_, list) = api.get("/backup-targets").await;
+    assert!(list.as_array().unwrap().is_empty());
+}

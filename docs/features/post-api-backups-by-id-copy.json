@@ -1,0 +1,40 @@
+{
+  "commands": {
+    "horcrux backup copy": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Backup ID",
+          "values": []
+        },
+        "to": {
+          "defaults": [],
+          "required": true,
+          "text": "Target ID (see `backup target list`)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Copy a backup to an offsite target now"
+    }
+  },
+  "feature": "POST /api/backups/:id/copy",
+  "privilege": "Privilege { privilege: DatastoreAllocateSpace, path: \"/storage\" }",
+  "route": "POST /api/backups/:id/copy",
+  "web": {
+    "ui2/pages/backups/overview.rs#copy_backup": [
+      "<option value=\"\"",
+      "<option value=\"\"",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(true)"
+    ]
+  }
+}

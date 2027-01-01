@@ -39,6 +39,52 @@
       },
       "leaf": true,
       "text": "Restore a backup (to the original guest, or a new id)"
+    },
+    "horcrux backup target restore": {
+      "args": {
+        "backup_id": {
+          "defaults": [],
+          "required": true,
+          "text": "Backup ID at the target (see `backup target backups`)",
+          "values": []
+        },
+        "force": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Overwrite a different existing guest",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Target ID",
+          "values": []
+        },
+        "name": {
+          "defaults": [],
+          "required": false,
+          "text": "Name of the restored guest",
+          "values": []
+        },
+        "start": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Start the guest after restoring",
+          "values": []
+        },
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Guest VM/container ID to restore to (default: the original)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Restore a guest straight from a target (works on a node that has never seen the backup)"
     }
   },
   "feature": "POST /api/backups/:id/restore",
