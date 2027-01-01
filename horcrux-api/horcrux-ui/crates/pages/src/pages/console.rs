@@ -709,18 +709,15 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
     let (silent, set_silent) = create_signal(0u32);
     let path = format!("/vms/{}/console/guest-tools", urlencoding::encode(&vm_id));
     // Answers can arrive out of order: only the newest request may land.
-    let seq = store_value(0u64);
+    let seq = horcrux_ui_base::LoadSeq::default();
     let load = {
         let path = path.clone();
         move || {
             let path = path.clone();
-            let mine = {
-                seq.update_value(|n| *n += 1);
-                seq.get_value()
-            };
+            let mine = seq.start();
             spawn_local(async move {
                 let r = api::fetch_json::<GuestToolsStatus>(&path).await;
-                if seq.get_value() != mine {
+                if !mine.is_current() {
                     return;
                 }
                 match r {
@@ -736,10 +733,12 @@ fn GuestToolsBar(vm_id: String) -> impl IntoView {
                         set_note.set(None);
                     }
                     // a failed poll keeps what was shown: no scary text for one lost request
-                    Err(e) if st.get_untracked().is_none() => set_note.set(Some(format!(
-                        "Guest tools state unavailable: {}",
-                        e.message
-                    ))),
+                    Err(e) if horcrux_ui_base::while_mounted!(st.try_get_untracked()).is_none() => {
+                        set_note.set(Some(format!(
+                            "Guest tools state unavailable: {}",
+                            e.message
+                        )))
+                    }
                     Err(_) => {}
                 }
             });
@@ -925,7 +924,7 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
     let (ws_handle, set_ws_handle) = create_signal(None::<WebSocket>);
 
     let connect = move |vm: String| {
-        if let Some(old) = ws_handle.get_untracked() {
+        if let Some(old) = ws_handle.try_get_untracked().flatten() {
             let _ = old.close();
         }
         set_status.set("Connecting...".to_string());
@@ -984,7 +983,7 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
     connect(vm_id.clone());
 
     let send_line = move || {
-        if let Some(ws) = ws_handle.get_untracked() {
+        if let Some(ws) = ws_handle.try_get_untracked().flatten() {
             let mut line = input.get_untracked();
             line.push('\r');
             let _ = ws.send_with_str(&line);
@@ -993,7 +992,7 @@ fn SerialConsole(vm_id: String) -> impl IntoView {
     };
 
     on_cleanup(move || {
-        if let Some(ws) = ws_handle.get_untracked() {
+        if let Some(ws) = ws_handle.try_get_untracked().flatten() {
             let _ = ws.close();
         }
     });

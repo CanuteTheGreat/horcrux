@@ -31,12 +31,12 @@ pub fn Summary(id: String) -> impl IntoView {
     let guest = use_guest(move || gid.get_value());
     let cfg = create_local_resource(
         move || live.kick.get(),
-        move |_| async move { api::get_vm(&gid.get_value()).await.ok() },
+        move |_| async move { api::get_vm(&gid.try_get_value()?).await.ok() },
     );
     let last_exit = create_local_resource(
         move || guest.get().map(|g| g.state),
         move |_| async move {
-            api::get_vm_last_exit(&gid.get_value())
+            api::get_vm_last_exit(&gid.try_get_value()?)
                 .await
                 .ok()
                 .and_then(|r| r.last_exit)
@@ -93,7 +93,7 @@ pub fn Summary(id: String) -> impl IntoView {
     let tags_text = create_rw_signal(String::new());
     let tag_state = create_rw_signal("");
     let tag_load = move || {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             if let Ok(r) = api::search_resources(&id_now.clone(), "vm", "", "").await {
                 if let Some(me) = r.into_iter().find(|x| x.id == id_now.clone()) {
@@ -109,7 +109,7 @@ pub fn Summary(id: String) -> impl IntoView {
             .filter(|t| !t.is_empty())
             .map(str::to_string)
             .collect();
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::put_guest_tags("vm", &id_now.clone(), &tags).await {
                 Ok(t) => {

@@ -151,7 +151,7 @@ jobs:
         # touched in 133e8a0 -- it still hardcodes ws://localhost:8006 and
         # lacks every UI fix since, so releases must not package it.
         working-directory: horcrux-api/horcrux-ui
-        run: trunk build --release --offline
+        run: trunk build --release --offline && bash ../../ci/optimize-ui.sh
 
       - name: Create archive
         run: |

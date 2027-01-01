@@ -15,7 +15,7 @@ pub fn ImagesPage() -> impl IntoView {
     let (pull_tag, set_pull_tag) = create_signal("latest".to_string());
 
     let reload = move || {
-        let rt = runtime.get();
+        let rt = horcrux_ui_base::while_mounted!(runtime.try_get());
         if rt.is_empty() {
             return;
         }

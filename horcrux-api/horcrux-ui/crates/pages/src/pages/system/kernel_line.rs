@@ -12,13 +12,12 @@ pub fn KernelLineCard() -> impl IntoView {
     let (msg, set_msg) = create_signal(None::<(bool, String)>);
     let (task, set_task) = create_signal(None::<String>);
     let line = create_rw_signal(String::new());
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
     let load = move || {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let r = p::kernel_line().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match r {
@@ -49,7 +48,7 @@ pub fn KernelLineCard() -> impl IntoView {
                 }
                 Err(e) => {
                     // put the radio back on the saved value
-                    if let Some(s) = st.get_untracked() {
+                    if let Some(s) = horcrux_ui_base::while_mounted!(st.try_get_untracked()) {
                         line.set(s.line);
                     }
                     fail(e)
@@ -70,8 +69,8 @@ pub fn KernelLineCard() -> impl IntoView {
     };
     let handled = store_value(String::new());
     let task_done = Callback::new(move |s: String| {
-        let u = task.get_untracked().unwrap_or_default();
-        if handled.get_value() == u {
+        let u = horcrux_ui_base::while_mounted!(task.try_get_untracked()).unwrap_or_default();
+        if horcrux_ui_base::while_mounted!(handled.try_get_value()) == u {
             return;
         }
         handled.set_value(u);

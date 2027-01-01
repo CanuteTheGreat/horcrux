@@ -58,12 +58,12 @@ pub fn GamingVmWizard() -> impl IntoView {
                         .find(|i| !i.downloading && i.name.to_lowercase().contains(needle))
                         .map(|i| i.path.clone())
                 };
-                if virtio_iso.get_untracked().is_empty() {
+                if horcrux_ui_base::while_mounted!(virtio_iso.try_get_untracked()).is_empty() {
                     if let Some(p) = find("virtio") {
                         virtio_iso.set(p);
                     }
                 }
-                if windows_iso.get_untracked().is_empty() {
+                if horcrux_ui_base::while_mounted!(windows_iso.try_get_untracked()).is_empty() {
                     if let Some(p) = find("win").filter(|p| !p.to_lowercase().contains("virtio")) {
                         windows_iso.set(p);
                     }
@@ -97,7 +97,7 @@ pub fn GamingVmWizard() -> impl IntoView {
                 timezone.set(s.timezone.clone());
                 // the wizard always sends its choice, so it applies the
                 // node's VBS defaults itself
-                if let Some(g) = report.get_untracked() {
+                if let Some(g) = horcrux_ui_base::while_mounted!(report.try_get_untracked()) {
                     vbs.set(g.nested_virt && s.vbs && (!g.host_is_vm || s.vbs_on_virtual_host));
                 }
                 edit_settings.set(s.clone());

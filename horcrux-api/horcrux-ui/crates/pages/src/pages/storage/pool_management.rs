@@ -578,7 +578,9 @@ fn PoolVolumes(pool_id: String) -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            match api::list_pool_volumes(&pool_id.get_value()).await {
+            match api::list_pool_volumes(&horcrux_ui_base::while_mounted!(pool_id.try_get_value()))
+                .await
+            {
                 Ok(v) => set_volumes.set(Some(v)),
                 Err(e) => {
                     set_volumes.set(Some(Vec::new()));
@@ -605,9 +607,13 @@ fn PoolVolumes(pool_id: String) -> impl IntoView {
         let n = name.get_untracked().trim().to_string();
         let gb = size.get_untracked();
         spawn_local(async move {
-            let r = api::create_pool_volume(&pool_id.get_value(), &n, gb)
-                .await
-                .map(|v| format!("Created {} ({})", v.name, human_size(v.size_bytes)));
+            let r = api::create_pool_volume(
+                &horcrux_ui_base::while_mounted!(pool_id.try_get_value()),
+                &n,
+                gb,
+            )
+            .await
+            .map(|v| format!("Created {} ({})", v.name, human_size(v.size_bytes)));
             if r.is_ok() {
                 name.set(String::new());
             }
@@ -635,7 +641,7 @@ fn PoolVolumes(pool_id: String) -> impl IntoView {
                                     let n = n_resize.clone();
                                     let gb = grow_to.get_untracked();
                                     spawn_local(async move {
-                                        report(api::resize_pool_volume(&pool_id.get_value(), &n, gb)
+                                        report(api::resize_pool_volume(&horcrux_ui_base::while_mounted!(pool_id.try_get_value()), &n, gb)
                                             .await
                                             .map(|v| format!("{} is now {}", v.name, human_size(v.size_bytes))));
                                     });
@@ -649,7 +655,7 @@ fn PoolVolumes(pool_id: String) -> impl IntoView {
                                         return;
                                     }
                                     spawn_local(async move {
-                                        report(api::delete_pool_volume(&pool_id.get_value(), &n)
+                                        report(api::delete_pool_volume(&horcrux_ui_base::while_mounted!(pool_id.try_get_value()), &n)
                                             .await
                                             .map(|_| format!("Deleted {n}")));
                                     });

@@ -121,7 +121,7 @@ pub fn SnapshotManagerPage() -> impl IntoView {
     };
 
     let load_snapshots = move || {
-        if let Some(vm_id) = selected_vm_id.get() {
+        if let Some(vm_id) = horcrux_ui_base::while_mounted!(selected_vm_id.try_get()) {
             set_loading.set(true);
             spawn_local(async move {
                 match get_vm_snapshots(&vm_id).await {
@@ -134,7 +134,7 @@ pub fn SnapshotManagerPage() -> impl IntoView {
     };
 
     let load_snapshot_tree = move || {
-        if let Some(vm_id) = selected_vm_id.get() {
+        if let Some(vm_id) = horcrux_ui_base::while_mounted!(selected_vm_id.try_get()) {
             spawn_local(async move {
                 match get_vm_snapshot_tree(&vm_id).await {
                     Ok(tree) => set_snapshot_tree.set(tree),
@@ -171,7 +171,7 @@ pub fn SnapshotManagerPage() -> impl IntoView {
         load_vms();
         load_schedules();
         load_quotas();
-        if selected_vm_id.get().is_some() {
+        if horcrux_ui_base::while_mounted!(selected_vm_id.try_get()).is_some() {
             load_snapshots();
         }
     };

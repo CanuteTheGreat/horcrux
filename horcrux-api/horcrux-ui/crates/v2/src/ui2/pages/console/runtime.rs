@@ -34,7 +34,7 @@ fn use_rt() -> Rt {
             .unwrap_or_default();
         let pick = crate::components::oci_runtime::pick_default(&list);
         let _ = rt.probes.try_set(list);
-        if rt.runtime.get_untracked().is_empty() {
+        if horcrux_ui_base::while_mounted!(rt.runtime.try_get_untracked()).is_empty() {
             let _ = rt.runtime.try_set(pick);
         }
     });
@@ -130,7 +130,7 @@ fn use_list<
     let error = create_rw_signal(None::<api::ApiError>);
     let loaded = create_rw_signal(false);
     let reload = create_rw_signal(0u32);
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
     let f = Rc::new(f);
     create_effect(move |_| {
         let name = rt.runtime.get();
@@ -138,12 +138,11 @@ fn use_list<
         if name.is_empty() {
             return;
         }
-        let n = seq.get_value() + 1;
-        seq.set_value(n);
+        let n = seq.start();
         let f = f.clone();
         spawn_local(async move {
             let r = f(name).await;
-            if seq.get_value() != n {
+            if !n.is_current() {
                 return;
             }
             match r {
@@ -162,8 +161,13 @@ fn use_list<
     (rows, error, loaded, reload)
 }
 
-fn ask_remove(what: String, body: &'static str, run: impl Fn() + Clone + 'static) {
-    use_ui().confirm(DialogSpec {
+fn ask_remove(
+    ui: crate::ui2::ui::Ui,
+    what: String,
+    body: &'static str,
+    run: impl Fn() + Clone + 'static,
+) {
+    ui.confirm(DialogSpec {
         title: format!("Remove {what}?"),
         body: body.into(),
         confirm: "Remove".into(),
@@ -239,7 +243,7 @@ pub fn ImagesPage() -> impl IntoView {
             view! {
             <Btn sm=true kind="danger" icon="trash" testid="images-remove" on_click=Callback::new(move |_| {
                 let (id, label2) = (id.clone(), label.clone());
-                ask_remove(label.clone(), "The image is deleted from this node. Containers made from it must be removed first. You can pull it again later.", move || {
+                ask_remove(ui, label.clone(), "The image is deleted from this node. Containers made from it must be removed first. You can pull it again later.", move || {
                     let (id, label) = (id.clone(), label2.clone());
                     let r = rt.runtime.get_untracked();
                     spawn_local(async move {
@@ -340,7 +344,7 @@ pub fn VolumesPage() -> impl IntoView {
             view! {
             <Btn sm=true kind="danger" icon="trash" testid="volumes-remove" on_click=Callback::new(move |_| {
                 let n = n.clone();
-                ask_remove(format!("volume {n}"), "The volume and the data in it are deleted. This cannot be undone. A volume a container uses cannot be removed.", {
+                ask_remove(ui, format!("volume {n}"), "The volume and the data in it are deleted. This cannot be undone. A volume a container uses cannot be removed.", {
                     let n = n.clone();
                     move || {
                         let (n, r) = (n.clone(), rt.runtime.get_untracked());
@@ -436,7 +440,7 @@ pub fn NetworksPage() -> impl IntoView {
             view! {
             <Btn sm=true kind="danger" icon="trash" testid="networks-remove" on_click=Callback::new(move |_| {
                 let (id, nm) = (id.clone(), nm.clone());
-                ask_remove(format!("network {nm}"), "Containers on this network lose it. A network that containers still use cannot be removed.", {
+                ask_remove(ui, format!("network {nm}"), "Containers on this network lose it. A network that containers still use cannot be removed.", {
                     let (id, nm) = (id.clone(), nm.clone());
                     move || {
                         let (id, nm, r) = (id.clone(), nm.clone(), rt.runtime.get_untracked());
@@ -499,14 +503,13 @@ pub fn StacksPage() -> impl IntoView {
     let error = create_rw_signal(None::<api::ApiError>);
     let loaded = create_rw_signal(false);
     let reload = create_rw_signal(0u32);
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
     create_effect(move |_| {
         let _ = reload.get();
-        let n = seq.get_value() + 1;
-        seq.set_value(n);
+        let n = seq.start();
         spawn_local(async move {
             let r = api::get_stacks().await;
-            if seq.get_value() != n {
+            if !n.is_current() {
                 return;
             }
             match r {
@@ -654,7 +657,7 @@ pub fn StacksPage() -> impl IntoView {
             <Btn sm=true icon="pen" testid="stacks-edit" on_click=Callback::new(move |_| edit(c.clone()))>"Edit"</Btn>
             <Btn sm=true kind="danger" icon="trash" testid="stacks-remove" on_click=Callback::new(move |_| {
                 let (id, nm) = (d.clone(), nm.clone());
-                ask_remove(format!("stack {nm}"), "Every container in the stack is stopped and deleted. Volumes are kept.", move || {
+                ask_remove(ui, format!("stack {nm}"), "Every container in the stack is stopped and deleted. Volumes are kept.", move || {
                     let id = id.clone();
                     spawn_local(async move {
                         match api::remove_stack(&id).await { Ok(()) => ui.ok("Removed"), Err(e) => ui.bad(format!("Remove failed: {}", plain_error(&e.message))) }
@@ -786,7 +789,7 @@ pub fn EventsPage() -> impl IntoView {
     let again = create_rw_signal(1u32);
     let ws_handle = store_value(None::<WebSocket>);
     let close = move || {
-        if let Some(ws) = ws_handle.get_value() {
+        if let Some(ws) = ws_handle.try_get_value().flatten() {
             ws.set_onclose(None);
             ws.set_onmessage(None);
             ws.set_onopen(None);

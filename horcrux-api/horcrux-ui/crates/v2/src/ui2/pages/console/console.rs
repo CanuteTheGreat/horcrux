@@ -182,7 +182,7 @@ pub fn Terminal(
     let input = create_node_ref::<html::Input>();
 
     let close = move || {
-        if let Some(old) = ws_handle.get_value() {
+        if let Some(old) = ws_handle.try_get_value().flatten() {
             old.set_onclose(None);
             old.set_onmessage(None);
             old.set_onopen(None);
@@ -205,6 +205,7 @@ pub fn Terminal(
         output.set(String::new());
         ctl.status.set(TermStatus::Connecting);
         ctl.note.set(None);
+        let focus_input = input.get_untracked();
         spawn_local(async move {
             let ticket = match mode {
                 Mode::Logs => api::get_container_logs_ticket(&id, &rt).await,
@@ -231,6 +232,9 @@ pub fn Terminal(
                     return;
                 }
             };
+            if ws_handle.try_get_value().is_none() {
+                return;
+            }
             let ws = match WebSocket::new(&api::resolve_ws_url(&ticket.ws_path)) {
                 Ok(ws) => ws,
                 Err(_) => {
@@ -244,7 +248,7 @@ pub fn Terminal(
             ws.set_binary_type(BinaryType::Arraybuffer);
             let onopen = Closure::wrap(Box::new(move |_: JsValue| {
                 let _ = ctl.status.try_set(TermStatus::Connected);
-                if let Some(i) = input.get_untracked() {
+                if let Some(i) = &focus_input {
                     let _ = i.focus();
                 }
             }) as Box<dyn FnMut(JsValue)>);
@@ -291,7 +295,8 @@ pub fn Terminal(
 
     let send = move |s: String| {
         let open = ws_handle
-            .get_value()
+            .try_get_value()
+            .flatten()
             .filter(|ws| ws.ready_state() == WebSocket::OPEN);
         match open {
             Some(ws) => {
@@ -543,14 +548,17 @@ pub fn VmConsolePage() -> impl IntoView {
     let connects = create_memo(move |_| running.get() || paused.get());
 
     let load = move || {
-        let want = id.get_untracked();
+        let Some(want) = id.try_get_untracked() else {
+            return;
+        };
         if want.is_empty() {
             return;
         }
         spawn_local(async move {
             match api::get_vm(&want).await {
                 Ok(cfg) => {
-                    let first = vm.with_untracked(|v| v.is_none());
+                    let first =
+                        horcrux_ui_base::while_mounted!(vm.try_with_untracked(|v| v.is_none()));
                     if first {
                         kind.set(default_kind(&cfg));
                         set_title(&format!("{} · Console · Horcrux", cfg.name));
@@ -588,7 +596,7 @@ pub fn VmConsolePage() -> impl IntoView {
                         }
                         return;
                     }
-                    if vm.with_untracked(|v| v.is_none()) {
+                    if horcrux_ui_base::while_mounted!(vm.try_with_untracked(|v| v.is_none())) {
                         let _ = missing.try_set(Some(plain_error(&e.message)));
                     }
                 }
@@ -1049,7 +1057,8 @@ fn GuestTools(vm_id: String) -> impl IntoView {
     if let Ok(h) = set_interval_with_handle(
         move || {
             let busy = st
-                .get_untracked()
+                .try_get_untracked()
+                .flatten()
                 .and_then(|s| s.last_install)
                 .is_some_and(|l| l.state == "installing");
             if busy {
@@ -1342,7 +1351,9 @@ pub fn CtConsolePage() -> impl IntoView {
     });
     let ready = create_memo(move |_| ct.with(|c| c.is_some()));
     let load = move || {
-        let want = id.get_untracked();
+        let Some(want) = id.try_get_untracked() else {
+            return;
+        };
         spawn_local(async move {
             match super::shared::find_container(&want).await {
                 Ok(Some(c)) => {
@@ -1370,7 +1381,9 @@ pub fn CtConsolePage() -> impl IntoView {
         now
     });
     let start = move || {
-        let want = id.get_untracked();
+        let Some(want) = id.try_get_untracked() else {
+            return;
+        };
         spawn_local(async move {
             match api::start_container(&want).await {
                 Ok(()) => ui.ok("Starting"),

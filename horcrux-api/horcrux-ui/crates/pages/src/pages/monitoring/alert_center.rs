@@ -115,6 +115,7 @@ pub fn AlertCenterPage() -> impl IntoView {
         },
     };
 
+    let load_data_owner = store_value(());
     let load_data = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
@@ -147,7 +148,7 @@ pub fn AlertCenterPage() -> impl IntoView {
     });
 
     let save_rule = create_action(move |_: &()| async move {
-        let Some(mode) = form_open.get_untracked() else {
+        let Some(mode) = horcrux_ui_base::while_mounted!(form_open.try_get_untracked()) else {
             return;
         };
         set_loading.set(true);
@@ -165,7 +166,9 @@ pub fn AlertCenterPage() -> impl IntoView {
                 set_form_open.set(None);
                 clear_form();
                 set_notice.set(Some(msg));
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!("Failed to save alert rule: {}", e))),
         }
@@ -178,7 +181,9 @@ pub fn AlertCenterPage() -> impl IntoView {
             match delete_alert_rule(rule_id).await {
                 Ok(_) => {
                     set_notice.set(Some("Alert rule deleted".into()));
-                    load_data.dispatch(())
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
                 }
                 Err(e) => {
                     set_error_message.set(Some(format!("Failed to delete alert rule: {}", e)))
@@ -197,7 +202,9 @@ pub fn AlertCenterPage() -> impl IntoView {
                         r.name,
                         if r.enabled { "enabled" } else { "disabled" }
                     )));
-                    load_data.dispatch(())
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
                 }
                 Err(e) => {
                     set_error_message.set(Some(format!("Failed to update alert rule: {}", e)))
@@ -223,7 +230,9 @@ pub fn AlertCenterPage() -> impl IntoView {
                             r.channels, r.delivered, r.failed
                         )
                     }));
-                    load_data.dispatch(());
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    };
                 }
                 Err(e) => set_error_message.set(Some(format!("Failed to test alert rule: {}", e))),
             }
@@ -241,7 +250,9 @@ pub fn AlertCenterPage() -> impl IntoView {
             match acknowledge_alert(&alert, &user).await {
                 Ok(_) => {
                     set_notice.set(Some(format!("Alert '{}' acknowledged", alert.rule_name)));
-                    load_data.dispatch(())
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
                 }
                 Err(e) => {
                     set_error_message.set(Some(format!("Failed to acknowledge alert: {}", e)))
@@ -253,14 +264,18 @@ pub fn AlertCenterPage() -> impl IntoView {
     let silence = create_action(move |alert: &ActiveAlert| {
         let alert = alert.clone();
         async move {
-            let minutes = silence_minutes.get_untracked().parse().unwrap_or(60);
+            let minutes = horcrux_ui_base::while_mounted!(silence_minutes.try_get_untracked())
+                .parse()
+                .unwrap_or(60);
             match silence_alert(&alert.id, minutes, "").await {
                 Ok(_) => {
                     set_notice.set(Some(format!(
                         "Alert '{}' on {} silenced for {} min",
                         alert.rule_name, alert.target, minutes
                     )));
-                    load_data.dispatch(())
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
                 }
                 Err(e) => set_error_message.set(Some(format!("Failed to silence alert: {}", e))),
             }
@@ -272,7 +287,9 @@ pub fn AlertCenterPage() -> impl IntoView {
             match unsilence_alert(&alert.id).await {
                 Ok(()) => {
                     set_notice.set(Some(format!("Silence of '{}' lifted", alert.rule_name)));
-                    load_data.dispatch(())
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
                 }
                 Err(e) => set_error_message.set(Some(format!("Failed to lift silence: {}", e))),
             }
@@ -280,11 +297,11 @@ pub fn AlertCenterPage() -> impl IntoView {
     });
     let run_preview = create_action(move |_: &()| async move {
         let cond = AlertCondition {
-            metric_type: form_metric.get_untracked(),
-            operator: form_operator.get_untracked(),
-            threshold: form_threshold.get_untracked(),
-            target_pattern: form_target.get_untracked(),
-            duration_seconds: form_duration.get_untracked(),
+            metric_type: horcrux_ui_base::while_mounted!(form_metric.try_get_untracked()),
+            operator: horcrux_ui_base::while_mounted!(form_operator.try_get_untracked()),
+            threshold: horcrux_ui_base::while_mounted!(form_threshold.try_get_untracked()),
+            target_pattern: horcrux_ui_base::while_mounted!(form_target.try_get_untracked()),
+            duration_seconds: horcrux_ui_base::while_mounted!(form_duration.try_get_untracked()),
         };
         match preview_alert_condition(&cond).await {
             Ok(p) => {

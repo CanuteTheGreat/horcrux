@@ -122,7 +122,7 @@ pub fn S3Page() -> impl IntoView {
     // request was aborted by the browser still ends up Running/Stopped on the page.
     let poll = set_interval_with_handle(
         move || {
-            if !busy.get_untracked() {
+            if busy.try_get_untracked() == Some(false) {
                 reload();
             }
         },
@@ -150,7 +150,7 @@ pub fn S3Page() -> impl IntoView {
             }
             set_busy.set(false);
             reload();
-            if let Some(b) = browsing.get_untracked() {
+            if let Some(b) = horcrux_ui_base::while_mounted!(browsing.try_get_untracked()) {
                 load_objects(b);
             }
         });

@@ -47,7 +47,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
     let up = Signal::derive(move || guest.get().is_some_and(|g| is_up(&g)));
     let list = create_rw_signal(None::<Result<Vec<VmSnapshot>, String>>);
     let load = move || {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             list.put(Some(
                 api::get_vm_snapshots(&id_now.clone())
@@ -82,7 +82,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
         problem.set(None);
         let d = Some(descr.get_untracked()).filter(|d| !d.trim().is_empty());
         let m = mem.get_untracked() && up.get_untracked();
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::create_snapshot(&id_now.clone(), n.trim(), d, m).await {
                 Ok(s) => {
@@ -114,7 +114,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
             danger: true,
             on_confirm: Callback::new(move |_| {
                 let sid = sid.clone();
-                let id_now = gid.get_value();
+                let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
                 spawn_local(async move {
                     match api::restore_snapshot_with(&id_now.clone(), &sid, has_mem).await {
                         // the server says what was really rolled back (disks only, or disks and settings)
@@ -144,7 +144,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
             danger: true,
             on_confirm: Callback::new(move |_| {
                 let sid = sid.clone();
-                let id_now = gid.get_value();
+                let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
                 spawn_local(async move {
                     match api::delete_snapshot(&id_now.clone(), &sid).await {
                         Ok(()) => ui.ok("Snapshot deleted"),
@@ -212,7 +212,7 @@ pub fn Snapshots(id: String) -> impl IntoView {
                             if n.trim().is_empty() { cprob.set(Some("Give the clone a name.".into())); return; }
                             let sid = sid.clone();
                             cbusy.set(true);
-                            let id_now = gid.get_value();
+                            let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
                             spawn_local(async move {
                                 match api::clone_vm_to(&id_now.clone(), n.trim(), "full", false, None, Some(&sid), None).await {
                                     Ok(v) => { clone_from.put(None); cbusy.put(false); ui.ok(format!("A new VM {} was made from the snapshot", v.name)); live.refresh(); links::go(&format!("/vms/{}", v.id)); }

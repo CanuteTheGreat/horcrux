@@ -42,9 +42,9 @@ pub fn SanPage() -> impl IntoView {
     let alive = store_value(true);
     on_cleanup(move || alive.set_value(false));
     spawn_local(async move {
-        while alive.get_value() {
+        while alive.try_get_value() == Some(true) {
             gloo_timers::future::TimeoutFuture::new(10_000).await;
-            if alive.get_value() {
+            if alive.try_get_value() == Some(true) {
                 tick.update(|t| *t += 1);
             }
         }
@@ -328,7 +328,7 @@ pub fn SanWizard() -> impl IntoView {
         }
         busy.set(true);
         spawn_local(async move {
-            match kind.get_untracked() {
+            match horcrux_ui_base::while_mounted!(kind.try_get_untracked()) {
                 Kind::Iscsi => match s::discover_iscsi(a).await {
                     Ok(r) => {
                         busy.set(false);
@@ -371,10 +371,13 @@ pub fn SanWizard() -> impl IntoView {
         busy.set(true);
         let a = split_addresses(&addrs.get_untracked());
         spawn_local(async move {
-            let r = match kind.get_untracked() {
+            let r = match horcrux_ui_base::while_mounted!(kind.try_get_untracked()) {
                 Kind::Iscsi => {
-                    let u = chap_user.get_untracked();
-                    let chap = (!u.trim().is_empty()).then(|| (u, chap_secret.get_untracked()));
+                    let u = horcrux_ui_base::while_mounted!(chap_user.try_get_untracked());
+                    let Some(secret) = chap_secret.try_get_untracked() else {
+                        return;
+                    };
+                    let chap = (!u.trim().is_empty()).then_some((u, secret));
                     s::create_iscsi_target(&id, &name, a, chap).await
                 }
                 Kind::Nvme => s::create_nvme_target(&id, &name, a).await,

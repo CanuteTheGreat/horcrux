@@ -151,11 +151,10 @@ pub fn ProtectionPage() -> impl IntoView {
     let (error, set_error) = create_signal(None::<String>);
     let (loaded, set_loaded) = create_signal(false);
     // two quick actions put two list requests in flight: only the newest answer counts
-    let load_seq = store_value(0u32);
+    let load_seq = horcrux_ui_base::LoadSeq::default();
 
     let reload = move || {
-        load_seq.update_value(|n| *n += 1);
-        let mine = load_seq.get_value();
+        let mine = load_seq.start();
         spawn_local(async move {
             let mut err = None;
             let p = crate::api::authed::get("/api/nas/snapshot-policies")
@@ -164,12 +163,15 @@ pub fn ProtectionPage() -> impl IntoView {
             let t = crate::api::authed::get("/api/nas/replication/tasks")
                 .send()
                 .await;
-            if load_seq.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match p {
                 Ok(r) if r.ok() => {
                     if let Ok(v) = r.json::<Vec<Policy>>().await {
+                        if !mine.is_current() {
+                            return;
+                        }
                         set_policies.set(v);
                     }
                 }
@@ -186,6 +188,9 @@ pub fn ProtectionPage() -> impl IntoView {
             match t {
                 Ok(r) if r.ok() => {
                     if let Ok(v) = r.json::<Vec<Task>>().await {
+                        if !mine.is_current() {
+                            return;
+                        }
                         set_tasks.set(v);
                     }
                 }
@@ -199,7 +204,7 @@ pub fn ProtectionPage() -> impl IntoView {
                 }
                 Err(e) => err = Some(format!("Network error: {}", e)),
             }
-            if load_seq.get_value() == mine {
+            if mine.is_current() {
                 set_error.set(err);
                 set_loaded.set(true);
             }
@@ -207,7 +212,7 @@ pub fn ProtectionPage() -> impl IntoView {
     };
     reload();
     // runs finish in the background: look again every few seconds
-    let _ = set_interval_with_handle(reload, Duration::from_secs(5));
+    crate::poll::poll_every(Duration::from_secs(5), reload);
 
     // an action: do it, show a refusal, reload
     let act = move |method: &'static str, url: String| {

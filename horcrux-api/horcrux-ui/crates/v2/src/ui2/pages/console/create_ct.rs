@@ -98,7 +98,7 @@ pub fn CreateContainerPage() -> impl IntoView {
 
     let load_runtimes = move |refresh: bool| {
         checking.set(true);
-        let wanted = wanted.get_value();
+        let wanted = horcrux_ui_base::while_mounted!(wanted.try_get_value());
         spawn_local(async move {
             match api::get_container_runtimes(refresh).await {
                 Ok(r) => {

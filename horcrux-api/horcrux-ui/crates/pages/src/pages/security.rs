@@ -352,13 +352,13 @@ pub fn SecurityVulnsPage() -> impl IntoView {
     let (ok, set_ok) = create_signal(None::<String>);
     let (unavailable, set_unavailable) = create_signal(None::<Unavailable>);
     let (search, set_search) = create_signal(String::new());
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
+    let load_owner = store_value(());
     let load = create_action(move |_: &()| async move {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         let t = get_scan_targets().await;
         let s = list_security_scans().await;
-        if mine != seq.get_value() {
+        if !mine.is_current() {
             return; // a newer load answered first
         }
         match t {
@@ -379,7 +379,7 @@ pub fn SecurityVulnsPage() -> impl IntoView {
     // Poll while scans run (reads the memo only, so form state survives).
     let poll = set_interval_with_handle(
         move || {
-            if running.get_untracked() {
+            if running.try_get_untracked() == Some(true) {
                 load.dispatch(());
             }
         },
@@ -414,7 +414,9 @@ pub fn SecurityVulnsPage() -> impl IntoView {
                     None => set_err.set(Some(format!("Scan failed to start: {e}"))),
                 },
             }
-            load.dispatch(());
+            if load_owner.try_get_value().is_some() {
+                load.dispatch(())
+            };
         }
     });
     let remove = create_action(move |id: &String| {
@@ -697,6 +699,7 @@ pub fn SecurityHardeningPage() -> impl IntoView {
     let (err, set_err) = create_signal(None::<String>);
     let (ok, set_ok) = create_signal(None::<String>);
     let (busy, set_busy) = create_signal(false);
+    let load_owner = store_value(());
     let load = create_action(move |_: &()| async move {
         match get_hardening().await {
             Ok(r) => set_rep.set(Some(r)),
@@ -772,7 +775,9 @@ pub fn SecurityHardeningPage() -> impl IntoView {
                 }
             }
             set_busy.set(false);
-            load.dispatch(());
+            if load_owner.try_get_value().is_some() {
+                load.dispatch(())
+            };
         }
     });
     let report = create_action(move |fmt: &&'static str| {
@@ -780,8 +785,7 @@ pub fn SecurityHardeningPage() -> impl IntoView {
         async move {
             match hardening_report_text(fmt).await {
                 Ok(t) => {
-                    let node = rep
-                        .get_untracked()
+                    let node = horcrux_ui_base::while_mounted!(rep.try_get_untracked())
                         .map(|r| r.node)
                         .unwrap_or_else(|| "node".into());
                     let (ext, mime) = match fmt {
@@ -930,7 +934,7 @@ pub fn SecurityRuntimePage() -> impl IntoView {
     let toggle = create_action(move |on: &bool| {
         let on = *on;
         async move {
-            if let Some(mut s) = settings.get_untracked() {
+            if let Some(mut s) = horcrux_ui_base::while_mounted!(settings.try_get_untracked()) {
                 s.runtime.enabled = on;
                 match put_security_settings(&s).await {
                     Ok(v) => set_settings.set(Some(v)),
@@ -1731,6 +1735,7 @@ pub fn SecuritySecretsPage() -> impl IntoView {
     let (kind, set_kind) = create_signal(SecretKind::Password);
     let (desc, set_desc) = create_signal(String::new());
     let (value, set_value) = create_signal(String::new());
+    let reload_owner = store_value(());
     let reload = create_action(move |_: &()| async move {
         match list_guest_secrets().await {
             Ok(v) => set_list.set(Some(v)),
@@ -1749,10 +1754,11 @@ pub fn SecuritySecretsPage() -> impl IntoView {
     let save = create_action(move |_: &()| async move {
         set_err.set(None);
         set_ok.set(None);
-        let n = name.get_untracked().trim().to_string();
-        let v = value.get_untracked();
-        let exists = list
-            .get_untracked()
+        let n = horcrux_ui_base::while_mounted!(name.try_get_untracked())
+            .trim()
+            .to_string();
+        let v = horcrux_ui_base::while_mounted!(value.try_get_untracked());
+        let exists = horcrux_ui_base::while_mounted!(list.try_get_untracked())
             .map(|l| l.iter().any(|m| m.name == n))
             .unwrap_or(false);
         if n.is_empty() || (!exists && v.is_empty()) {
@@ -1761,8 +1767,8 @@ pub fn SecuritySecretsPage() -> impl IntoView {
         }
         let req = GuestSecretPut {
             name: Some(n.clone()),
-            kind: Some(kind.get_untracked()),
-            description: Some(desc.get_untracked()),
+            kind: Some(horcrux_ui_base::while_mounted!(kind.try_get_untracked())),
+            description: Some(horcrux_ui_base::while_mounted!(desc.try_get_untracked())),
             value: (!v.is_empty()).then_some(v),
         };
         match save_guest_secret(exists, &req).await {
@@ -1775,7 +1781,9 @@ pub fn SecuritySecretsPage() -> impl IntoView {
                 } else {
                     format!("Created {n}.")
                 }));
-                reload.dispatch(());
+                if reload_owner.try_get_value().is_some() {
+                    reload.dispatch(())
+                };
             }
             Err(e) => set_err.set(Some(format!("Not saved: {e}"))),
         }
@@ -1788,7 +1796,9 @@ pub fn SecuritySecretsPage() -> impl IntoView {
             match delete_guest_secret(&n).await {
                 Ok(()) => {
                     set_ok.set(Some(format!("Deleted {n}.")));
-                    reload.dispatch(());
+                    if reload_owner.try_get_value().is_some() {
+                        reload.dispatch(())
+                    };
                 }
                 Err(e) => set_err.set(Some(format!("Not deleted: {e}"))),
             }
@@ -1929,7 +1939,7 @@ pub fn SecurityEventsPage() -> impl IntoView {
     let (search, set_search) = create_signal(qp("q"));
     let offset = create_rw_signal(0usize);
     const PAGE: usize = 50;
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
     let api_query = move || {
         let mut parts = Vec::new();
         for k in ["source", "kind", "severity", "user"] {
@@ -1948,13 +1958,16 @@ pub fn SecurityEventsPage() -> impl IntoView {
         parts.push(format!("limit={PAGE}&offset={}", offset.get_untracked()));
         parts.join("&")
     };
+    let load_owner = store_value(());
     let load = create_action(move |_: &()| async move {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
+        if !mine.is_current() {
+            return;
+        }
         let q = api_query();
         let st = get_ids_status().await;
         let ev = list_security_events(&q).await;
-        if mine != seq.get_value() {
+        if !mine.is_current() {
             return; // a newer load answered first
         }
         if let Ok(s) = st {
@@ -1978,7 +1991,7 @@ pub fn SecurityEventsPage() -> impl IntoView {
         create_memo(move |_| ids.with(|i| i.as_ref().and_then(|i| i.integrity_running.clone())));
     let poll = set_interval_with_handle(
         move || {
-            if running.get_untracked().is_some() {
+            if running.try_get_untracked().flatten().is_some() {
                 load.dispatch(());
             }
         },
@@ -2016,7 +2029,9 @@ pub fn SecurityEventsPage() -> impl IntoView {
                     None => set_err.set(Some(format!("{e}"))),
                 },
             }
-            load.dispatch(());
+            if load_owner.try_get_value().is_some() {
+                load.dispatch(())
+            };
         }
     });
     // Filter links keep the other filters.

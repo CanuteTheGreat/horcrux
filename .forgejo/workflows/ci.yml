@@ -348,6 +348,7 @@ jobs:
           python3 site/check.py
           python3 ci/ux-qa/check_site_claims.py site/dist
       - run: python3 ci/ux-qa/check_ascii_icons.py
+      - run: python3 ci/ux-qa/check_async_reads.py
       - run: python3 ci/ux-qa/check_owner_findings.py
       - name: "Shared map component (ui-kit/map: budget, scoped classes, layout + Mermaid tests)"
         run: python3 ui-kit/map/check.py
@@ -1869,6 +1870,7 @@ jobs:
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Build UI"
           bash "$GITHUB_WORKSPACE/ci/build-retry-on-stall.sh" trunk build --release --offline
+          bash ../../ci/optimize-ui.sh
 
       - name: Memory probe report
         if: always()
@@ -2320,7 +2322,7 @@ jobs:
           # The browsers load the RELEASE wasm (the one that ships, ~10 MB). The dev build is 140 MB: Firefox's Web Content process
           # reached 4.7 GiB on it while loading the dashboard pages and the UX crawl's two Firefoxes took the 7 GiB job container
           # (kernel kills of "Web Content" 2.7 GiB and chrome-headless, 2026-12-23/24); the same pages on the release wasm: 1.1 GiB.
-          (cd horcrux-api/horcrux-ui && trunk build --release --offline)
+          (cd horcrux-api/horcrux-ui && trunk build --release --offline && bash ../../ci/optimize-ui.sh)
           cargo build --all-features -p horcrux-api --bin horcrux-api
 
       - name: Wait for Playwright + Chromium
@@ -2387,6 +2389,7 @@ jobs:
           HORCRUX_CA_FILE: /tmp/horcrux-ca.pem
         run: |
           bash "$GITHUB_WORKSPACE/ci/mem-probe.sh" mark "Run browser E2E"
+          /tmp/pw/bin/python ci/ux-qa/leave_loading.py
           /tmp/pw/bin/python horcrux-api/horcrux-ui/e2e/ui_e2e.py
 
       - name: Everyday bugs (times in the browser zone, no Migrate on one node, package Remove, failed start next to its VM)

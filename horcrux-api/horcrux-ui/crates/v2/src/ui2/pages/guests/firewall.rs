@@ -13,7 +13,7 @@ pub fn Firewall(id: String) -> impl IntoView {
     let gid = store_value(id);
     let rules = create_rw_signal(None::<Result<Vec<GuestFirewallRule>, String>>);
     let load = move || {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             rules.put(Some(
                 api::list_vm_firewall(&id_now.clone())
@@ -64,7 +64,7 @@ pub fn Firewall(id: String) -> impl IntoView {
             log: false,
             position: n as u32,
         };
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::add_vm_firewall(&id_now.clone(), &rule).await {
                 Ok(_) => {
@@ -79,7 +79,7 @@ pub fn Firewall(id: String) -> impl IntoView {
         });
     };
     let remove = move |rid: String| {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::delete_vm_firewall(&id_now.clone(), &rid).await {
                 Ok(()) => ui.ok("Rule removed"),

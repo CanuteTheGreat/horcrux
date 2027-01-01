@@ -60,6 +60,7 @@ pub fn verify_chip(b: &bk::Backup) -> View {
 
 #[component]
 pub fn Overview() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let live = use_live();
     let backups = create_rw_signal(Vec::<bk::Backup>::new());
@@ -71,7 +72,7 @@ pub fn Overview() -> impl IntoView {
     let running = create_rw_signal(Vec::<String>::new());
     let filter = create_rw_signal(String::new());
     let sort = create_rw_signal(("when", false));
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
 
     // `?guest=<id>` (from a guest's Backup tab) filters the list and preselects "Back up now".
     let query = leptos_router::use_query_map();
@@ -85,12 +86,11 @@ pub fn Overview() -> impl IntoView {
     }
 
     let reload = Callback::new(move |_: ()| {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let b = bk::list_backups().await;
             let j = bk::list_backup_jobs().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match b {
@@ -117,8 +117,15 @@ pub fn Overview() -> impl IntoView {
             }
         });
     });
-    let h =
-        set_interval_with_handle(move || reload.call(()), std::time::Duration::from_secs(8)).ok();
+    let h = set_interval_with_handle(
+        move || {
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            }
+        },
+        std::time::Duration::from_secs(8),
+    )
+    .ok();
     on_cleanup(move || {
         if let Some(h) = h {
             h.clear()
@@ -228,7 +235,9 @@ pub fn Overview() -> impl IntoView {
                     e.message
                 )),
             }
-            reload.call(());
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            };
         });
     };
     let protect = move |b: bk::Backup| {
@@ -247,7 +256,9 @@ pub fn Overview() -> impl IntoView {
                 }),
                 Err(e) => ui.bad(format!("Could not change protection: {}", e.message)),
             }
-            reload.call(());
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            };
         });
     };
     let delete = move |b: bk::Backup| {
@@ -271,7 +282,9 @@ pub fn Overview() -> impl IntoView {
                         Ok(()) => ui.ok("Backup deleted."),
                         Err(e) => ui.bad(format!("Not deleted: {}", e.message)),
                     }
-                    reload.call(());
+                    if mounted.try_get_value().is_some() {
+                        reload.call(())
+                    };
                 });
             }),
         });
@@ -382,7 +395,7 @@ pub fn Overview() -> impl IntoView {
                     let n = f.len();
                     view! {
                         <Banner kind="crit" actions=cf(move || { let id = id.clone(); view! {
-                            <Btn sm=true on_click=Callback::new(move |_| run_job(ui, id.clone(), reload))>"Run it again"</Btn>
+                            <Btn sm=true on_click=Callback::new(move |_| run_job(mounted, ui, id.clone(), reload))>"Run it again"</Btn>
                             <a class="btn sm" href="/backup/jobs?status=failed">"Open jobs"</a>
                         } })>
                             <b data-testid="backup-failed-banner">{if n == 1 { format!("The last run of \"{}\" failed.", first.comment.clone().unwrap_or(first.id.clone())) } else { format!("The last run of {n} jobs failed.") }}</b>
@@ -426,7 +439,7 @@ pub fn Overview() -> impl IntoView {
                                         <div class="muted small">{format!("{} · keeps {}", schedule_words(&job.schedule), job.retention.summary())}</div>
                                         <div class="muted small">{next}</div>
                                     </div>
-                                    <Btn sm=true icon="play" label="Run now" title="Run now" icon_only=true on_click=Callback::new(move |_| run_job(ui, id.clone(), reload))/>
+                                    <Btn sm=true icon="play" label="Run now" title="Run now" icon_only=true on_click=Callback::new(move |_| run_job(mounted, ui, id.clone(), reload))/>
                                     <Btn sm=true icon="pen" label="Edit" title="Edit" icon_only=true on_click=Callback::new(move |_| { job_edit.set(Some(e1.clone())); job_open.set(true) })/>
                                 </div>
                             }
@@ -525,6 +538,7 @@ fn BackupNowDrawer(
     running: RwSignal<Vec<String>>,
     on_done: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let target = create_rw_signal(preselect.clone().unwrap_or_default());
     let storage = create_rw_signal("local".to_string());
@@ -591,7 +605,9 @@ fn BackupNowDrawer(
                     e.message
                 )),
             }
-            on_done.call(());
+            if mounted.try_get_value().is_some() {
+                on_done.call(())
+            };
         });
     };
     view! {
@@ -653,6 +669,7 @@ fn RestoreDrawer(
     #[prop(into)] pools: Signal<Vec<crate::api::StoragePoolInfo>>,
     on_done: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let live = use_live();
     let as_copy = create_rw_signal(true);
@@ -724,7 +741,9 @@ fn RestoreDrawer(
                         }
                     ));
                     live.refresh();
-                    on_done.call(());
+                    if mounted.try_get_value().is_some() {
+                        on_done.call(())
+                    };
                 }
                 Err(e) => {
                     busy.set(false);

@@ -98,7 +98,7 @@ pub fn DashboardsPage() -> impl IntoView {
     // Auto-refresh of the dashboard being viewed.
     let interval_handle = store_value(None::<leptos::leptos_dom::helpers::IntervalHandle>);
     create_effect(move |_| {
-        if let Some(h) = interval_handle.get_value() {
+        if let Some(h) = interval_handle.try_get_value().flatten() {
             h.clear();
         }
         let secs = selected().map(|d| d.refresh_secs).unwrap_or(0);
@@ -115,7 +115,7 @@ pub fn DashboardsPage() -> impl IntoView {
         }
     });
     on_cleanup(move || {
-        if let Some(h) = interval_handle.get_value() {
+        if let Some(h) = interval_handle.try_get_value().flatten() {
             h.clear();
         }
     });

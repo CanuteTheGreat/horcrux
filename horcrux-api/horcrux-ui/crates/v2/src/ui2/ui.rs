@@ -160,7 +160,10 @@ pub struct Ui {
 
 impl Ui {
     pub fn toast(&self, text: impl Into<String>, kind: &'static str) {
-        let id = self.next_id.get_untracked() + 1;
+        let Some(id) = self.next_id.try_get_untracked() else {
+            return;
+        };
+        let id = id + 1;
         self.next_id.set(id);
         self.toasts.update(|t| {
             t.push(Toast {

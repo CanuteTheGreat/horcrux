@@ -63,7 +63,7 @@ pub fn Verify() -> impl IntoView {
         spawn_local(async move {
             let (mut ok, mut bad, mut done) = (0usize, 0usize, 0usize);
             for id in ids {
-                if stop.get_untracked() {
+                if horcrux_ui_base::while_mounted!(stop.try_get_untracked()) {
                     break;
                 }
                 progress.set(Some((done, n)));
@@ -80,7 +80,7 @@ pub fn Verify() -> impl IntoView {
             summary.set(Some((
                 format!(
                     "Checked {done} of {n}: {ok} intact, {bad} failed.{}",
-                    if stop.get_untracked() {
+                    if horcrux_ui_base::while_mounted!(stop.try_get_untracked()) {
                         " Stopped early."
                     } else {
                         ""

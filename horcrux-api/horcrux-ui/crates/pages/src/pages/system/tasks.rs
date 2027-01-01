@@ -61,7 +61,9 @@ pub fn TasksPage() -> impl IntoView {
     let (log, set_log) = create_signal(Vec::<String>::new());
 
     let reload = move || {
-        let target = target.get_value();
+        let Some(target) = target.try_get_value() else {
+            return;
+        };
         spawn_local(async move {
             let Some(status) = filter.try_get_untracked() else {
                 return; // the page is already gone

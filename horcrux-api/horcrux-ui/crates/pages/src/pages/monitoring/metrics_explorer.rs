@@ -134,7 +134,10 @@ pub fn MetricsExplorerPage() -> impl IntoView {
         match query_metrics(query_request).await {
             Ok(results) => {
                 set_query_results.set(vec![results]);
-                save_query_to_history(query, time_range.get());
+                save_query_to_history(
+                    query,
+                    horcrux_ui_base::while_mounted!(time_range.try_get_untracked()),
+                );
             }
             Err(e) => set_error_message.set(Some(format!("Query failed: {}", e))),
         }

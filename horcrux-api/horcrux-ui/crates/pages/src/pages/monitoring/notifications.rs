@@ -101,6 +101,7 @@ pub fn NotificationsPage() -> impl IntoView {
     };
 
     // Load data
+    let load_data_owner = store_value(());
     let load_data = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
@@ -186,7 +187,9 @@ pub fn NotificationsPage() -> impl IntoView {
             Ok(_) => {
                 set_show_create_modal.set(false);
                 clear_form();
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!(
                 "Failed to create notification channel: {}",
@@ -276,7 +279,9 @@ pub fn NotificationsPage() -> impl IntoView {
                     set_show_edit_modal.set(false);
                     set_selected_channel.set(None);
                     clear_form();
-                    load_data.dispatch(());
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    };
                 }
                 Err(e) => set_error_message.set(Some(format!(
                     "Failed to update notification channel: {}",
@@ -296,7 +301,11 @@ pub fn NotificationsPage() -> impl IntoView {
             set_error_message.set(None);
 
             match delete_notification_channel(channel_id).await {
-                Ok(_) => load_data.dispatch(()),
+                Ok(_) => {
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
+                }
                 Err(e) => set_error_message.set(Some(format!(
                     "Failed to delete notification channel: {}",
                     e
@@ -314,8 +323,7 @@ pub fn NotificationsPage() -> impl IntoView {
             set_loading.set(true);
             set_error_message.set(None);
 
-            let name = selected_channel
-                .get_untracked()
+            let name = horcrux_ui_base::while_mounted!(selected_channel.try_get_untracked())
                 .map(|c| c.name)
                 .unwrap_or_default();
             match test_notification_channel(channel_id).await {
@@ -333,7 +341,9 @@ pub fn NotificationsPage() -> impl IntoView {
 
             set_loading.set(false);
             // The card's success/failure counters and last-used time changed.
-            load_data.dispatch(());
+            if load_data_owner.try_get_value().is_some() {
+                load_data.dispatch(())
+            };
         }
     });
 

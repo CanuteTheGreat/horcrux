@@ -28,6 +28,7 @@ pub fn zone_kind(t: &str) -> &'static str {
 
 #[component]
 pub fn Sdn() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let part = create_rw_signal("zones");
     let zones = create_rw_signal(Load::<Vec<Zone>>::Loading);
@@ -70,7 +71,7 @@ pub fn Sdn() -> impl IntoView {
             if let Ok(s) = sdn::sdn_status().await {
                 status.set(s);
             }
-            if let Some(id) = open_subnet.get_untracked() {
+            if let Some(id) = horcrux_ui_base::while_mounted!(open_subnet.try_get_untracked()) {
                 ipam.set(sdn::get_ipam(&id).await.ok());
             }
         });
@@ -242,7 +243,9 @@ pub fn Sdn() -> impl IntoView {
                 Err(e) => ui.bad(format!("Not applied: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let allocate = move |_| {
@@ -264,7 +267,9 @@ pub fn Sdn() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("Nothing reserved: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
 

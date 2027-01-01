@@ -59,6 +59,7 @@ pub fn MigrationCenterPage() -> impl IntoView {
     // `true` = user-visible load (spinner); the 5 s auto-refresh passes
     // `false` so the job list doesn't flash "Loading..." and every button
     // isn't disabled for a moment every 5 seconds.
+    let load_data_owner = store_value(());
     let load_data = create_action(move |show_loading: &bool| {
         let show_loading = *show_loading;
         async move {
@@ -77,7 +78,9 @@ pub fn MigrationCenterPage() -> impl IntoView {
             if let Ok(nodes) = get_cluster_nodes().await {
                 set_cluster_nodes.set(nodes)
             }
-            let local = local_node_name(&cluster_nodes.get_untracked());
+            let local = local_node_name(&horcrux_ui_base::while_mounted!(
+                cluster_nodes.try_get_untracked()
+            ));
 
             if let Ok(mut vm_list) = get_virtual_machines().await {
                 for v in vm_list.iter_mut() {
@@ -96,7 +99,7 @@ pub fn MigrationCenterPage() -> impl IntoView {
             }
             // A container move runs in the background: show the last one.
             let mut moves = Vec::new();
-            for c in containers.get_untracked() {
+            for c in horcrux_ui_base::while_mounted!(containers.try_get_untracked()) {
                 if let Ok(Some(m)) = container_migration(&c.id).await {
                     moves.push(m);
                 }
@@ -120,7 +123,9 @@ pub fn MigrationCenterPage() -> impl IntoView {
                         set_show_migration_modal.set(false);
                         set_selected_resource.set(None);
                         set_target_node.set(String::new());
-                        load_data.dispatch(true);
+                        if load_data_owner.try_get_value().is_some() {
+                            load_data.dispatch(true)
+                        };
                     }
                     Err(e) => {
                         set_error_message.set(Some(format!("Could not move the container: {}", e)))
@@ -156,7 +161,9 @@ pub fn MigrationCenterPage() -> impl IntoView {
                     set_show_migration_modal.set(false);
                     set_selected_resource.set(None);
                     clear_migration_form();
-                    load_data.dispatch(true);
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(true)
+                    };
                 }
                 Err(e) => set_error_message.set(Some(format!("Failed to create migration: {}", e))),
             }
@@ -177,14 +184,12 @@ pub fn MigrationCenterPage() -> impl IntoView {
             max_workers: bulk_max_workers.get(),
             // Live/online needs every selected VM running; otherwise offline.
             migration_type: {
-                let running: Vec<String> = vms
-                    .get_untracked()
+                let running: Vec<String> = horcrux_ui_base::while_mounted!(vms.try_get_untracked())
                     .into_iter()
                     .filter(|v| v.status == "running")
                     .map(|v| v.vmid)
                     .collect();
-                if selected_resources
-                    .get_untracked()
+                if horcrux_ui_base::while_mounted!(selected_resources.try_get_untracked())
                     .iter()
                     .all(|(_, id)| running.contains(id))
                 {
@@ -205,7 +210,9 @@ pub fn MigrationCenterPage() -> impl IntoView {
             Ok(_) => {
                 set_show_bulk_modal.set(false);
                 set_selected_resources.set(Vec::new());
-                load_data.dispatch(true);
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(true)
+                };
             }
             Err(e) => {
                 set_error_message.set(Some(format!("Failed to create bulk migration: {}", e)))
@@ -223,7 +230,11 @@ pub fn MigrationCenterPage() -> impl IntoView {
             set_error_message.set(None);
 
             match cancel_migration_job(job_id).await {
-                Ok(_) => load_data.dispatch(true),
+                Ok(_) => {
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(true)
+                    }
+                }
                 Err(e) => set_error_message.set(Some(format!("Failed to cancel migration: {}", e))),
             }
 
@@ -310,7 +321,11 @@ pub fn MigrationCenterPage() -> impl IntoView {
     let interval = refresh_interval.0.get_untracked();
     if interval > 0 {
         if let Ok(handle) = set_interval_with_handle(
-            move || load_data.dispatch(false),
+            move || {
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(false)
+                }
+            },
             std::time::Duration::from_millis(interval as u64),
         ) {
             on_cleanup(move || handle.clear());

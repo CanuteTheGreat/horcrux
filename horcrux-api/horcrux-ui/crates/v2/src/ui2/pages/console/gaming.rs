@@ -93,12 +93,12 @@ pub fn GamingVmPage() -> impl IntoView {
                         .find(|i| !i.downloading && i.name.to_lowercase().contains(needle))
                         .map(|i| i.path.clone())
                 };
-                if virtio_iso.get_untracked().is_empty() {
+                if horcrux_ui_base::while_mounted!(virtio_iso.try_get_untracked()).is_empty() {
                     if let Some(p) = find("virtio") {
                         let _ = virtio_iso.try_set(p);
                     }
                 }
-                if windows_iso.get_untracked().is_empty() {
+                if horcrux_ui_base::while_mounted!(windows_iso.try_get_untracked()).is_empty() {
                     if let Some(p) = find("win").filter(|p| !p.to_lowercase().contains("virtio")) {
                         let _ = windows_iso.try_set(p);
                     }
@@ -135,7 +135,7 @@ pub fn GamingVmPage() -> impl IntoView {
                 let _ = disk.try_set(s.default_disk_gb.to_string());
                 let _ = hugepages.try_set(s.hugepages_kb != 0);
                 let _ = timezone.try_set(s.timezone.clone());
-                if let Some(g) = report.get_untracked() {
+                if let Some(g) = horcrux_ui_base::while_mounted!(report.try_get_untracked()) {
                     let _ = vbs.try_set(
                         g.nested_virt && s.vbs && (!g.host_is_vm || s.vbs_on_virtual_host),
                     );

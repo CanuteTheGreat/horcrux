@@ -236,8 +236,11 @@ pub fn provide() -> Live {
             }
         }
         if api::is_transport_error(&e.message) {
-            fails.update_value(|f| *f += 1);
-            if fails.get_value() >= 2 {
+            let count = fails.try_update_value(|f| {
+                *f += 1;
+                *f
+            });
+            if count.is_some_and(|n| n >= 2) {
                 live.online.set(false);
             }
         }
@@ -248,6 +251,9 @@ pub fn provide() -> Live {
     let vms = store_value(Vec::<horcrux_common::VmConfig>::new());
     let cts = store_value(Vec::<api::Container>::new());
     let rebuild = move || {
+        if vms.try_with_value(|_| ()).is_none() {
+            return;
+        }
         let g = vms.with_value(|v| {
             cts.with_value(|c| {
                 vm_use.with_value(|vu| {
@@ -333,7 +339,10 @@ pub fn provide() -> Live {
                 spawn_local(async move {
                     if let Ok(t) = api::fetch_json::<serde_json::Value>("/tasks").await {
                         let list = tasks::parse_list(&t);
-                        if live.tasks.with_untracked(|old| *old != list) {
+                        if horcrux_ui_base::while_mounted!(live
+                            .tasks
+                            .try_with_untracked(|old| *old != list))
+                        {
                             live.tasks.set(list);
                         }
                     }
@@ -358,6 +367,9 @@ pub fn provide() -> Live {
                     });
                     // why a stopped VM did not start (the node keeps QEMU's own error); at most 30 asks
                     spawn_local(async move {
+                        if vms.try_with_value(|_| ()).is_none() {
+                            return;
+                        }
                         let stopped: Vec<String> = vms.with_value(|v| {
                             v.iter()
                                 .filter(|x| matches!(x.status, VmStatus::Stopped))

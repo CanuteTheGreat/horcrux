@@ -46,13 +46,13 @@ pub fn TaskLogPanel(
     let pre = create_node_ref::<html::Pre>();
     let u = upid.clone();
     let poll = move || {
-        if finished.get_value() || busy.get_value() {
+        if finished.try_get_value() != Some(false) || busy.try_get_value() != Some(false) {
             return;
         }
         busy.set_value(true);
         let u = u.clone();
         spawn_local(async move {
-            match log_from(&u, next.get_value()).await {
+            match log_from(&u, crate::while_mounted!(next.try_get_value())).await {
                 Ok(l) => {
                     set_err.set(None);
                     if !l.lines.is_empty() {
@@ -66,6 +66,9 @@ pub fn TaskLogPanel(
                             .unwrap_or_else(|_| "ok".into());
                         finished.set_value(true);
                         set_status.set(st.clone());
+                        if finished.try_get_value().is_none() {
+                            return;
+                        }
                         if let Some(cb) = on_done {
                             cb.call(st);
                         }

@@ -179,6 +179,7 @@ pub fn next_bridge_name(taken: &[String]) -> String {
 
 #[component]
 pub fn Bridges() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let bridges = create_rw_signal(Load::<Vec<BridgeInfo>>::Loading);
     let ifaces = create_rw_signal(Load::<Vec<HostInterface>>::Loading);
@@ -214,11 +215,9 @@ pub fn Bridges() -> impl IntoView {
     let b_addr = create_rw_signal(String::new());
 
     // A poll already in flight when the change is kept or rolled back must not open the dialog again: keep/roll back bump this.
-    let epoch = std::rc::Rc::new(std::cell::Cell::new(0u32));
-    let epoch_l = epoch.clone();
+    let epoch = horcrux_ui_base::LoadSeq::default();
     let load = move || {
-        let epoch = epoch_l.clone();
-        let started = epoch.get();
+        let started = epoch.start();
         spawn_local(async move {
             bridges.set(Load::from(api::list_bridges().await));
             ifaces.set(Load::from(api::list_host_interfaces().await));
@@ -238,7 +237,9 @@ pub fn Bridges() -> impl IntoView {
             }
             if let Ok(p) = netapi::pending_bridges().await {
                 // A change another session made and nobody kept yet: show its countdown here too.
-                if roll.get_untracked().is_none() && epoch.get() == started {
+                if horcrux_ui_base::while_mounted!(roll.try_get_untracked()).is_none()
+                    && started.is_current()
+                {
                     if let Some(d) = p.iter().map(|x| x.revert_at).min() {
                         roll.set(Some(Roll {
                             prev: vec![],
@@ -259,7 +260,7 @@ pub fn Bridges() -> impl IntoView {
             if !alive.get() {
                 break;
             }
-            if roll.get_untracked().is_some() {
+            if horcrux_ui_base::while_mounted!(roll.try_get_untracked()).is_some() {
                 now.set(now_secs());
             }
         }
@@ -493,14 +494,15 @@ pub fn Bridges() -> impl IntoView {
                 now.set(now_secs());
                 roll.set(Some(Roll { prev, deadline: d }));
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     });
     let discard = Callback::new(move |_| staged.set(BTreeMap::new()));
 
-    let epoch_k = epoch.clone();
     let keep = Callback::new(move |_| {
-        epoch_k.set(epoch_k.get() + 1);
+        epoch.start();
         // The bridges just applied (known at once) plus whatever the node reports waiting (a change made elsewhere).
         let mut names: Vec<String> = roll
             .get_untracked()
@@ -523,12 +525,13 @@ pub fn Bridges() -> impl IntoView {
             if ok > 0 {
                 ui.ok("Kept. The bridge settings are now the saved ones.");
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     });
-    let epoch_b = epoch.clone();
     let back_out = Callback::new(move |_| {
-        epoch_b.set(epoch_b.get() + 1);
+        epoch.start();
         let r = roll.get_untracked();
         let Some(r) = r else { return };
         if r.prev.is_empty() {
@@ -547,7 +550,9 @@ pub fn Bridges() -> impl IntoView {
                 }
             }
             ui.ok("Rolled back to what it was.");
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     });
 
@@ -597,7 +602,9 @@ pub fn Bridges() -> impl IntoView {
                 Err(e) => ui.bad(format!("Bridge {name} was not created: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let create_vlan = move |_| {
@@ -629,7 +636,9 @@ pub fn Bridges() -> impl IntoView {
                 Err(e) => ui.bad(format!("The VLAN was not created: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let create_bond = move |_| {
@@ -662,7 +671,9 @@ pub fn Bridges() -> impl IntoView {
                 Err(e) => ui.bad(format!("The bond was not created: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let delete_bridge = move |r: BrRow| {
@@ -680,7 +691,9 @@ pub fn Bridges() -> impl IntoView {
                         Ok(()) => ui.ok(format!("Bridge {n} deleted.")),
                         Err(e) => ui.bad(format!("{n} was not deleted: {}", e.message)),
                     }
-                    refresh.call(());
+                    if mounted.try_get_value().is_some() {
+                        refresh.call(())
+                    };
                 });
             }),
         });
@@ -711,7 +724,9 @@ pub fn Bridges() -> impl IntoView {
                         Ok(()) => ui.ok(format!("{n} deleted.")),
                         Err(e) => ui.bad(format!("{n} was not deleted: {}", e.message)),
                     }
-                    refresh.call(());
+                    if mounted.try_get_value().is_some() {
+                        refresh.call(())
+                    };
                 });
             }),
         });

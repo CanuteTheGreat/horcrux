@@ -152,7 +152,7 @@ pub fn DomainRulesPage() -> impl IntoView {
             match api::fetch_json::<Status>("/occlumency/policy").await {
                 Ok(x) => {
                     set_unavail.set(None);
-                    if sel.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(sel.try_get_untracked()).is_empty() {
                         if let Some(d) = x.domains.first() {
                             set_sel.set(d.id.clone());
                         }
@@ -196,7 +196,7 @@ pub fn DomainRulesPage() -> impl IntoView {
                     }
                 }
             }
-            if sel.get_untracked() == from {
+            if horcrux_ui_base::while_mounted!(sel.try_get_untracked()) == from {
                 set_blocks.set(out);
             }
         });

@@ -402,7 +402,7 @@ pub fn CreateVmPage() -> impl IntoView {
     spawn_local(async move {
         if let Ok(vms) = api::get_vms().await {
             let ids: Vec<String> = vms.into_iter().map(|v| v.id).collect();
-            if !id_touched.get_untracked() {
+            if !horcrux_ui_base::while_mounted!(id_touched.try_get_untracked()) {
                 let _ = vm_id.try_set(next_free_vm_id(&ids));
             }
             let _ = existing.try_set(ids);
@@ -441,11 +441,13 @@ pub fn CreateVmPage() -> impl IntoView {
                         });
                     }
                     let cpu_max = o.host.cpus.max(1) as u64;
-                    if cpus.get_untracked() > cpu_max {
+                    if horcrux_ui_base::while_mounted!(cpus.try_get_untracked()) > cpu_max {
                         let _ = cpus.try_set(cpu_max);
                     }
                     let mem_max = o.host.max_vm_memory_mb;
-                    if mem_max >= 512 && memory.get_untracked() > mem_max {
+                    if mem_max >= 512
+                        && horcrux_ui_base::while_mounted!(memory.try_get_untracked()) > mem_max
+                    {
                         let _ = memory.try_set(
                             *crate::components::memory_steps(mem_max)
                                 .last()
@@ -453,7 +455,7 @@ pub fn CreateVmPage() -> impl IntoView {
                         );
                     }
                     // the first ISO of the library is the default install medium
-                    if iso.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(iso.try_get_untracked()).is_empty() {
                         if let Some(i) = o.isos.iter().find(|i| {
                             !i.downloading
                                 && i.error.is_none()

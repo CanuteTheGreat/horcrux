@@ -33,19 +33,18 @@ pub fn CephInstallCard() -> impl IntoView {
     let peer_pw = create_rw_signal(String::new());
     let up_target = create_rw_signal(String::new());
     // drop answers that a newer load superseded
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
 
     let load = move || {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let r = p::ceph_releases().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match r {
                 Ok(r) => {
-                    if choice.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(choice.try_get_untracked()).is_empty() {
                         if let Some(m) = r.installed_major.or(r.recommended) {
                             choice.set(m.to_string());
                         }
@@ -54,10 +53,12 @@ pub fn CephInstallCard() -> impl IntoView {
                     set_rel.set(Some(r));
                     if installed {
                         if let Ok(u) = p::ceph_upgrade_status().await {
-                            if gen.get_value() != mine {
+                            if !mine.is_current() {
                                 return;
                             }
-                            if up_target.get_untracked().is_empty() {
+                            if horcrux_ui_base::while_mounted!(up_target.try_get_untracked())
+                                .is_empty()
+                            {
                                 if let Some(t) = u.targets.first() {
                                     up_target.set(t.to_string());
                                 }
@@ -86,8 +87,10 @@ pub fn CephInstallCard() -> impl IntoView {
     // a re-rendered log panel reports the same finished task again: act once
     let handled = store_value(String::new());
     let task_done = Callback::new(move |st: String| {
-        let upid = task.get_untracked().map(|(u, _)| u).unwrap_or_default();
-        if handled.get_value() == upid {
+        let upid = horcrux_ui_base::while_mounted!(task.try_get_untracked())
+            .map(|(u, _)| u)
+            .unwrap_or_default();
+        if horcrux_ui_base::while_mounted!(handled.try_get_value()) == upid {
             return;
         }
         handled.set_value(upid);

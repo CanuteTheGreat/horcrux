@@ -44,6 +44,7 @@ pub fn SystemConfigurationPage() -> impl IntoView {
     let (form_ntp_timezone, set_form_ntp_timezone) = create_signal(String::new());
 
     // Load system configuration
+    let load_data_owner = store_value(());
     let load_data = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
@@ -127,7 +128,9 @@ pub fn SystemConfigurationPage() -> impl IntoView {
             Ok(_) => {
                 set_success_message
                     .set(Some("General configuration saved successfully".to_string()));
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!("Failed to save configuration: {}", e))),
         }
@@ -180,7 +183,9 @@ pub fn SystemConfigurationPage() -> impl IntoView {
                 set_success_message.set(Some("Network interface saved successfully".to_string()));
                 set_show_interface_modal.set(false);
                 clear_interface_form();
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!("Failed to save interface: {}", e))),
         }
@@ -209,7 +214,9 @@ pub fn SystemConfigurationPage() -> impl IntoView {
         match update_dns_configuration(dns).await {
             Ok(_) => {
                 set_success_message.set(Some("DNS configuration saved successfully".to_string()));
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => {
                 set_error_message.set(Some(format!("Failed to save DNS configuration: {}", e)))
@@ -236,7 +243,9 @@ pub fn SystemConfigurationPage() -> impl IntoView {
         match update_ntp_configuration(ntp).await {
             Ok(_) => {
                 set_success_message.set(Some("NTP configuration saved successfully".to_string()));
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => {
                 set_error_message.set(Some(format!("Failed to save NTP configuration: {}", e)))

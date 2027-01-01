@@ -208,7 +208,7 @@ pub fn ContainerCreate() -> impl IntoView {
                 Ok(r) => {
                     let host = r.host.clone();
                     cpus.update(|c| *c = (*c).clamp(1, host.cpus.max(1) as u64));
-                    let want = wanted.get_untracked();
+                    let want = horcrux_ui_base::while_mounted!(wanted.try_get_untracked());
                     let pick = choose_runtime(&r.runtimes, want.as_deref(), r.default.as_deref());
                     set_wanted_note.set(want.as_deref().and_then(|w| {
                         r.runtimes

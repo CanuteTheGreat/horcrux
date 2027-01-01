@@ -41,6 +41,7 @@ fn is_mac(s: &str) -> bool {
 
 #[component]
 pub fn Dhcp() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let nets = create_rw_signal(Load::<Vec<DhcpNetwork>>::Loading);
     let bridges = create_rw_signal(Vec::<BridgeInfo>::new());
@@ -174,7 +175,9 @@ pub fn Dhcp() -> impl IntoView {
                 Err(e) => ui.bad(format!("The DHCP network was not created: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let del_net = move |n: DhcpNetwork| {
@@ -186,7 +189,7 @@ pub fn Dhcp() -> impl IntoView {
                 let id = n.id.clone();
                 spawn_local(async move {
                     match api::delete_dhcp_network(&id).await { Ok(()) => { ui.ok(format!("DHCP network {id} deleted.")); open.set(None) }, Err(e) => ui.bad(format!("{id} was not deleted: {}", e.message)) }
-                    refresh.call(());
+                    if mounted.try_get_value().is_some() { refresh.call(()) };
                 });
             }),
         });
@@ -222,7 +225,9 @@ pub fn Dhcp() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("The address was not pinned: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let unpin = move |mac: String| {
@@ -234,7 +239,9 @@ pub fn Dhcp() -> impl IntoView {
                 Ok(()) => ui.ok(format!("{mac} is no longer pinned.")),
                 Err(e) => ui.bad(format!("Not removed: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
 

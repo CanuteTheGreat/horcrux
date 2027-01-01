@@ -227,10 +227,10 @@ pub fn ClusterDashboard() -> impl IntoView {
 
     // Auto-refresh every 30 seconds
     create_effect(move |_| {
-        if auto_refresh.get() {
+        if auto_refresh.try_get() == Some(true) {
             let timer = set_interval_with_handle(
                 move || {
-                    if auto_refresh.get() {
+                    if auto_refresh.try_get() == Some(true) {
                         load_data();
                     }
                 },

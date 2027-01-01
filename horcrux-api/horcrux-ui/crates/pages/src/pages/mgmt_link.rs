@@ -89,7 +89,7 @@ pub fn MgmtLinkPage() -> impl IntoView {
     let gateway = create_rw_signal(String::new());
     let dns = create_rw_signal(String::new());
     let apply_now = create_rw_signal(false);
-    let gen = store_value(0u32);
+    let gen = horcrux_ui_base::LoadSeq::default();
 
     let fill = move |r: &MgmtRecord| {
         ifaces.set(r.interfaces.join(" "));
@@ -112,12 +112,11 @@ pub fn MgmtLinkPage() -> impl IntoView {
     };
 
     let reload = move || {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         set_loading.set(true);
         spawn_local(async move {
             let r = get_mgmt_link().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return; // a newer load is in flight
             }
             set_loading.set(false);

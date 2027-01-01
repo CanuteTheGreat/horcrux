@@ -32,7 +32,7 @@ pub fn Login() -> impl IntoView {
             let target = if r.tfa_setup_required {
                 "/auth/mfa?setup=required".to_string()
             } else {
-                back_to.get_value()
+                horcrux_ui_base::while_mounted!(back_to.try_get_value())
             };
             // a new session: read the user's own choice of look before drawing anything (one page load)
             spawn_local(async move {

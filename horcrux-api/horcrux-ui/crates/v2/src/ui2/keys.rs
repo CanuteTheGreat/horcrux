@@ -67,17 +67,17 @@ pub fn install(ui: Ui, theme_sig: RwSignal<theme::Theme>, console_mode: Signal<b
     let _ = theme_sig;
     let chord = store_value(false);
     let _h = window_event_listener(ev::keydown, move |e| {
-        if console_mode.get_untracked() {
+        if console_mode.try_get_untracked().unwrap_or(true) {
             return;
         }
         let k = decode(
             &e.key(),
             e.ctrl_key(),
             e.meta_key(),
-            chord.get_value(),
+            chord.try_get_value().unwrap_or(false),
             typing_in(&e),
         );
-        let was_chord = chord.get_value();
+        let was_chord = chord.try_get_value().unwrap_or(false);
         chord.set_value(false);
         match k {
             Key::Palette => {

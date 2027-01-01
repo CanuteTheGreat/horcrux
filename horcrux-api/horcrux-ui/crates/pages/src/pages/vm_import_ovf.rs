@@ -38,7 +38,7 @@ pub fn VmImportOvfPage() -> impl IntoView {
         spawn_local(async move {
             match ovf::preview(src.trim()).await {
                 Ok(p) => {
-                    if name.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(name.try_get_untracked()).is_empty() {
                         name.set(p.plan.name.clone());
                     }
                     set_plan.set(Some(p));

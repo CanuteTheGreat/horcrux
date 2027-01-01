@@ -41,7 +41,10 @@ pub fn DiagnosticsPage() -> impl IntoView {
                     set_test_results.update(|results| {
                         results.insert(test_name.clone(), result);
                     });
-                    if test_results.get().get(&test_name).unwrap().passed {
+                    if test_results.try_with_untracked(|results| {
+                        results.get(&test_name).is_some_and(|r| r.passed)
+                    }) == Some(true)
+                    {
                         set_success_message.set(Some(format!("Test '{}' passed", test_name)));
                     }
                 }
@@ -156,14 +159,18 @@ pub fn DiagnosticsPage() -> impl IntoView {
             });
         }
 
-        let results_snapshot = test_results.get();
-        let passed_count = selected_tests
-            .get()
+        let Some(results_snapshot) = test_results.try_get_untracked() else {
+            return;
+        };
+        let Some(selected) = selected_tests.try_get_untracked() else {
+            return;
+        };
+        let passed_count = selected
             .iter()
             .filter_map(|name| results_snapshot.get(name))
             .filter(|result| result.passed)
             .count();
-        let total_count = selected_tests.get().len();
+        let total_count = selected.len();
 
         set_success_message.set(Some(format!(
             "Completed {} selected tests: {} passed, {} failed",

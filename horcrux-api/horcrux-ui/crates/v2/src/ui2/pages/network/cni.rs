@@ -22,6 +22,7 @@ fn opt(s: String) -> Option<String> {
 
 #[component]
 pub fn ContainerNets() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let part = create_rw_signal("networks");
     let nets = create_rw_signal(Load::<Vec<CniNetwork>>::Loading);
@@ -143,7 +144,9 @@ pub fn ContainerNets() -> impl IntoView {
                 )),
                 Err(e) => ui.bad(format!("Not attached: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let detach = move |a: CniAttachment| {
@@ -195,7 +198,9 @@ pub fn ContainerNets() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("The policy was not saved: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let del_policy = move |id: String, name: String| {

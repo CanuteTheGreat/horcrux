@@ -91,7 +91,9 @@ pub fn NodeMaintenancePanel(node: String) -> impl IntoView {
     let node = store_value(node);
 
     let reload_state = move || {
-        let n = node.get_value();
+        let Some(n) = node.try_get_value() else {
+            return;
+        };
         spawn_local(async move {
             match api::get_node_maintenance(&n).await {
                 Ok(m) => set_state.set(Some(m)),
@@ -102,8 +104,10 @@ pub fn NodeMaintenancePanel(node: String) -> impl IntoView {
     // The plan of the next action: the drain while active, the return while
     // in maintenance. Reloaded on demand, never by the poll.
     let reload_plan = move || {
-        let n = node.get_value();
-        let p = policy.get_untracked();
+        let Some(n) = node.try_get_value() else {
+            return;
+        };
+        let p = horcrux_ui_base::while_mounted!(policy.try_get_untracked());
         spawn_local(async move {
             let enabled = api::get_node_maintenance(&n)
                 .await
@@ -140,7 +144,9 @@ pub fn NodeMaintenancePanel(node: String) -> impl IntoView {
 
     let enter = move |_| {
         set_error.set(None);
-        let n = node.get_value();
+        let Some(n) = node.try_get_value() else {
+            return;
+        };
         let (p, f, nd) = (policy.get(), force.get(), no_drain.get());
         spawn_local(async move {
             match api::set_node_maintenance(&n, true, !nd, Some(&p), f).await {
@@ -159,7 +165,9 @@ pub fn NodeMaintenancePanel(node: String) -> impl IntoView {
     };
     let exit = move |_| {
         set_error.set(None);
-        let n = node.get_value();
+        let Some(n) = node.try_get_value() else {
+            return;
+        };
         let p = policy.get();
         spawn_local(async move {
             match api::set_node_maintenance(&n, false, false, Some(&p), false).await {

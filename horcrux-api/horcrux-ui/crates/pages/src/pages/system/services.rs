@@ -12,6 +12,7 @@ pub fn ServicesPage() -> impl IntoView {
     let (search_query, set_search_query) = create_signal(String::new());
 
     // Load services
+    let load_services_owner = store_value(());
     let load_services = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
@@ -53,7 +54,9 @@ pub fn ServicesPage() -> impl IntoView {
                         service_name
                     )));
                     // Reload services after action
-                    load_services.dispatch(());
+                    if load_services_owner.try_get_value().is_some() {
+                        load_services.dispatch(())
+                    };
                 }
                 Err(e) => set_error_message.set(Some(format!(
                     "Failed to {} service '{}': {}",

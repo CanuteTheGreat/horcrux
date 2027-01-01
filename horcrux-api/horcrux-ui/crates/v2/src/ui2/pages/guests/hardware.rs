@@ -267,6 +267,7 @@ fn opt_s(s: String) -> Option<String> {
 
 #[component]
 pub fn Hardware(id: String) -> impl IntoView {
+    let mounted = store_value(());
     let live = use_live();
     let ui = use_ui();
     let gid = store_value(id);
@@ -285,7 +286,9 @@ pub fn Hardware(id: String) -> impl IntoView {
     let form_gen = create_rw_signal(0u32);
 
     let load = move || {
-        let id_now = gid.get_value();
+        let Some(id_now) = gid.try_get_value() else {
+            return;
+        };
         spawn_local(async move {
             match api::get_vm(&id_now.clone()).await {
                 Ok(c) => {
@@ -335,10 +338,12 @@ pub fn Hardware(id: String) -> impl IntoView {
     };
     let apply_now = move |o: Draft, n: Draft, with_restart: bool| {
         busy.set(true);
-        let id = gid.get_value();
+        let id = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
+            let Some(was_running) = running.try_get_untracked() else {
+                return;
+            };
             let res: Result<String, String> = async {
-                let was_running = running.get_untracked();
                 if with_restart && was_running {
                     api::shutdown_vm(&id, 120, false).await.map_err(|e| {
                         format!(
@@ -387,7 +392,7 @@ pub fn Hardware(id: String) -> impl IntoView {
                 }
                 Ok(if with_restart && was_running {
                     "Saved. The VM was restarted with the new settings.".to_string()
-                } else if running.get_untracked() {
+                } else if running.try_get_untracked().unwrap_or(was_running) {
                     "Applied to the running VM.".to_string()
                 } else {
                     "Saved. It applies when the VM starts.".to_string()
@@ -419,7 +424,7 @@ pub fn Hardware(id: String) -> impl IntoView {
     let rollback = Callback::new(move |_| {
         rb_open.set(false);
         if let Some(o) = undo.get_untracked() {
-            let id = gid.get_value();
+            let id = horcrux_ui_base::while_mounted!(gid.try_get_value());
             busy.set(true);
             spawn_local(async move {
                 let upd = VmConfigUpdate {
@@ -454,7 +459,9 @@ pub fn Hardware(id: String) -> impl IntoView {
             if rb_open.try_get_untracked().unwrap_or(false) {
                 let n = rb_left.try_get_untracked().unwrap_or(0);
                 if n <= 1 {
-                    rollback.call(());
+                    if mounted.try_get_value().is_some() {
+                        rollback.call(())
+                    };
                 } else {
                     rb_left.put(n - 1);
                 }
@@ -668,7 +675,7 @@ fn TpmReset(id: String) -> impl IntoView {
                 confirm: "Reset TPM".into(),
                 danger: true,
                 on_confirm: Callback::new(move |_| { spawn_local(async move {
-                    match api::reset_vm_tpm(&id.get_value()).await { Ok(_) => ui.ok("TPM state reset"), Err(e) => ui.bad(format!("TPM not reset: {}", err_text(&e))) }
+                    match api::reset_vm_tpm(&horcrux_ui_base::while_mounted!(id.try_get_value())).await { Ok(_) => ui.ok("TPM state reset"), Err(e) => ui.bad(format!("TPM not reset: {}", err_text(&e))) }
                 }) }),
             });
         }>"Reset state"</button>
@@ -726,6 +733,7 @@ fn Disks(
     options: RwSignal<Option<api::VmHostOptions>>,
     reload: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let id = store_value(id);
     let size = create_rw_signal("10".to_string());
@@ -748,10 +756,14 @@ fn Disks(
         };
         adding.set(true);
         spawn_local(async move {
-            match api::add_vm_disk(&id.get_value(), &spec).await {
+            match api::add_vm_disk(&horcrux_ui_base::while_mounted!(id.try_get_value()), &spec)
+                .await
+            {
                 Ok(_) => {
                     ui.ok(format!("Added a {gb} GB disk"));
-                    reload.call(());
+                    if mounted.try_get_value().is_some() {
+                        reload.call(())
+                    };
                 }
                 Err(e) => ui.bad(format!("Disk not added: {}", err_text(&e))),
             }
@@ -778,7 +790,7 @@ fn Disks(
                                     let Ok(v) = grow.get_untracked().trim().parse::<u64>() else { return };
                                     spawn_local(async move {
                                         let u = api::VmDiskUpdate { size_gb: Some(v), ..Default::default() };
-                                        match api::update_vm_disk(&id.get_value(), i, &u).await { Ok(_) => { ui.ok(format!("disk{i} is now {v} GB. Grow the file system in the guest to use it.")); reload.call(()) } Err(e) => ui.bad(format!("Not resized: {}", err_text(&e))) }
+                                        match api::update_vm_disk(&horcrux_ui_base::while_mounted!(id.try_get_value()), i, &u).await { Ok(_) => { ui.ok(format!("disk{i} is now {v} GB. Grow the file system in the guest to use it.")); if mounted.try_get_value().is_some() { reload.call(()) } } Err(e) => ui.bad(format!("Not resized: {}", err_text(&e))) }
                                     });
                                 })>"Grow"</Btn></span></td>
                             <td>{d.disk_type.clone()}</td>
@@ -790,7 +802,7 @@ fn Disks(
                                     body: format!("{nm} is detached from the VM and its image file is deleted. Snapshots and backups of it stay. This cannot be undone."),
                                     confirm: "Remove and delete the image".into(), danger: true,
                                     on_confirm: Callback::new(move |_| { spawn_local(async move {
-                                        match api::remove_vm_disk(&id.get_value(), i, true).await { Ok(()) => { ui.ok(format!("disk{i} removed")); reload.call(()) } Err(e) => ui.bad(format!("Not removed: {}", err_text(&e))) }
+                                        match api::remove_vm_disk(&horcrux_ui_base::while_mounted!(id.try_get_value()), i, true).await { Ok(()) => { ui.ok(format!("disk{i} removed")); if mounted.try_get_value().is_some() { reload.call(()) } } Err(e) => ui.bad(format!("Not removed: {}", err_text(&e))) }
                                     }) }),
                                 });
                             })/></td>
@@ -887,6 +899,7 @@ fn LiveDevices(
     draft: RwSignal<Option<Draft>>,
     reload: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let id = store_value(id);
     let usb = create_rw_signal(Vec::<crate::api::vm_devices::HostUsbDevice>::new());
@@ -905,7 +918,7 @@ fn LiveDevices(
                     let (v, p) = (u.vendor_id.clone(), u.product_id.clone());
                     view! { <span class="tag" data-testid="hw-usb-dev">{format!("{}:{}", u.vendor_id, u.product_id)}
                         <button class="btn sm ghost" type="button" aria-label="Detach" on:click=move |_| { let (v, p) = (v.clone(), p.clone()); spawn_local(async move {
-                            match crate::api::vm_devices::detach_usb(&id.get_value(), &v, &p).await { Ok(()) => { ui.ok("USB device detached"); reload.call(()) } Err(e) => ui.bad(format!("Not detached: {}", err_text(&e))) } }) }>"×"</button></span> }
+                            match crate::api::vm_devices::detach_usb(&horcrux_ui_base::while_mounted!(id.try_get_value()), &v, &p).await { Ok(()) => { ui.ok("USB device detached"); if mounted.try_get_value().is_some() { reload.call(()) } } Err(e) => ui.bad(format!("Not detached: {}", err_text(&e))) } }) }>"×"</button></span> }
                 }).collect_view()}
                 <select class="in" aria-label="Host USB device" on:change=move |e| pick.set(event_target_value(&e))>
                     <option value="">"Attach a host USB device…"</option>
@@ -914,7 +927,7 @@ fn LiveDevices(
                 <Btn sm=true icon="plus" testid="hw-usb-attach" on_click=Callback::new(move |_| {
                     let p = pick.get_untracked();
                     let Some((v, pr)) = p.split_once(':').map(|(a, b)| (a.to_string(), b.to_string())) else { return };
-                    spawn_local(async move { match crate::api::vm_devices::attach_usb(&id.get_value(), &v, &pr).await { Ok(_) => { ui.ok("USB device attached"); reload.call(()) } Err(e) => ui.bad(format!("Not attached: {}", err_text(&e))) } });
+                    spawn_local(async move { match crate::api::vm_devices::attach_usb(&horcrux_ui_base::while_mounted!(id.try_get_value()), &v, &pr).await { Ok(_) => { ui.ok("USB device attached"); if mounted.try_get_value().is_some() { reload.call(()) } } Err(e) => ui.bad(format!("Not attached: {}", err_text(&e))) } });
                 })>"Attach"</Btn>
             </div>
             <div class="row" style="margin-top:10px;flex-wrap:wrap">
@@ -922,12 +935,12 @@ fn LiveDevices(
                 <input class="in" type="number" style="width:110px" placeholder="target MiB" aria-label="Balloon target in MiB" prop:value=move || balloon.get() on:input=move |e| balloon.set(event_target_value(&e))/>
                 <Btn sm=true disabled=Signal::derive(move || !running.get()) testid="hw-balloon-set" on_click=Callback::new(move |_| {
                     let Ok(v) = balloon.get_untracked().trim().parse::<u64>() else { ui.bad("Give the target in MiB."); return };
-                    spawn_local(async move { match crate::api::vm_devices::set_balloon(&id.get_value(), v).await { Ok(_) => ui.ok(format!("Balloon target set to {}", size(v))), Err(e) => ui.bad(format!("Balloon: {}", err_text(&e))) } });
+                    spawn_local(async move { match crate::api::vm_devices::set_balloon(&horcrux_ui_base::while_mounted!(id.try_get_value()), v).await { Ok(_) => ui.ok(format!("Balloon target set to {}", size(v))), Err(e) => ui.bad(format!("Balloon: {}", err_text(&e))) } });
                 })>"Set"</Btn>
                 <b style="margin-left:14px">"Guest agent"</b>
                 {["ping", "shutdown", "sync"].into_iter().map(|a| view! {
                     <Btn sm=true disabled=Signal::derive(move || !running.get()) on_click=Callback::new(move |_| {
-                        spawn_local(async move { match crate::api::vm_devices::agent_action(&id.get_value(), a).await { Ok(_) => ui.ok(format!("Guest agent: {a} sent")), Err(e) => ui.bad(format!("Guest agent: {}", err_text(&e))) } });
+                        spawn_local(async move { match crate::api::vm_devices::agent_action(&horcrux_ui_base::while_mounted!(id.try_get_value()), a).await { Ok(_) => ui.ok(format!("Guest agent: {a} sent")), Err(e) => ui.bad(format!("Guest agent: {}", err_text(&e))) } });
                     })>{a}</Btn>
                 }).collect_view()}
             </div>

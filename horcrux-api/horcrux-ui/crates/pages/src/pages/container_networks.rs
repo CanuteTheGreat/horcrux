@@ -18,7 +18,7 @@ pub fn ContainerNetworksPage() -> impl IntoView {
     let (new_name, set_new_name) = create_signal(String::new());
 
     let reload = move || {
-        let rt = runtime.get();
+        let rt = horcrux_ui_base::while_mounted!(runtime.try_get());
         if rt.is_empty() {
             return;
         }

@@ -109,6 +109,7 @@ pub fn JobDrawer(
     #[prop(into)] storages: Signal<Vec<bk::BackupStorage>>,
     on_saved: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let f_name = create_rw_signal(String::new());
     let f_enabled = create_rw_signal(true);
@@ -223,7 +224,9 @@ pub fn JobDrawer(
                         None => "Job saved.".to_string(),
                     });
                     open.set(false);
-                    on_saved.call(());
+                    if mounted.try_get_value().is_some() {
+                        on_saved.call(())
+                    };
                 }
                 Err(e) => err.set(Some(format!(
                     "The job was not saved. {} Nothing changed; fix the field and save again.",
@@ -347,7 +350,7 @@ pub fn JobDrawer(
 }
 
 /// Run a job now and say so; the job's own row shows the result when the run ends.
-pub fn run_job(ui: crate::ui2::ui::Ui, id: String, done: Callback<()>) {
+pub fn run_job(mounted: StoredValue<()>, ui: crate::ui2::ui::Ui, id: String, done: Callback<()>) {
     spawn_local(async move {
         match bk::run_backup_job(&id).await {
             Ok(_) => ui.info(format!(
@@ -355,11 +358,18 @@ pub fn run_job(ui: crate::ui2::ui::Ui, id: String, done: Callback<()>) {
             )),
             Err(e) => ui.bad(format!("Job {id} did not start: {}", e.message)),
         }
-        done.call(());
+        if mounted.try_get_value().is_some() {
+            done.call(())
+        };
     });
 }
 
-pub fn confirm_delete_job(ui: crate::ui2::ui::Ui, j: bk::BackupJob, done: Callback<()>) {
+pub fn confirm_delete_job(
+    mounted: StoredValue<()>,
+    ui: crate::ui2::ui::Ui,
+    j: bk::BackupJob,
+    done: Callback<()>,
+) {
     let id = j.id.clone();
     let name = j.comment.clone().unwrap_or_else(|| j.id.clone());
     ui.confirm(DialogSpec {
@@ -374,7 +384,9 @@ pub fn confirm_delete_job(ui: crate::ui2::ui::Ui, j: bk::BackupJob, done: Callba
                     Ok(()) => ui.ok("Job deleted. Its backups are kept."),
                     Err(e) => ui.bad(format!("Job {id} was not deleted: {}", e.message)),
                 }
-                done.call(());
+                if mounted.try_get_value().is_some() {
+                    done.call(())
+                };
             });
         }),
     });
@@ -382,6 +394,7 @@ pub fn confirm_delete_job(ui: crate::ui2::ui::Ui, j: bk::BackupJob, done: Callba
 
 #[component]
 pub fn JobsPage() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let live = use_live();
     let jobs = create_rw_signal(Vec::<bk::BackupJob>::new());
@@ -397,14 +410,13 @@ pub fn JobsPage() -> impl IntoView {
     let open = create_rw_signal(false);
     let editing = create_rw_signal(None::<bk::BackupJob>);
     let sort = create_rw_signal(("name", true));
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
 
     let reload = Callback::new(move |_: ()| {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let r = bk::list_backup_jobs().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match r {
@@ -426,8 +438,15 @@ pub fn JobsPage() -> impl IntoView {
         });
     });
     // A running job reports its result here: look again every 5 s while the page is open.
-    let h =
-        set_interval_with_handle(move || reload.call(()), std::time::Duration::from_secs(5)).ok();
+    let h = set_interval_with_handle(
+        move || {
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            }
+        },
+        std::time::Duration::from_secs(5),
+    )
+    .ok();
     on_cleanup(move || {
         if let Some(h) = h {
             h.clear()
@@ -517,7 +536,7 @@ pub fn JobsPage() -> impl IntoView {
                                 Ok(_) => ui.ok(if v { "Job turned on." } else { "Job turned off. It will not run until you turn it on." }),
                                 Err(e) => ui.bad(format!("Job {} was not changed: {}", j2.id, e.message)),
                             }
-                            reload.call(());
+                            if mounted.try_get_value().is_some() { reload.call(()) };
                         });
                     }><i></i></button>
             }
@@ -528,13 +547,13 @@ pub fn JobsPage() -> impl IntoView {
         super::common::visible({
             let (id, j1, j2) = (j.id.clone(), j.clone(), j.clone());
             view! {
-            <Btn sm=true icon="play" testid="job-run" on_click=Callback::new(move |_| run_job(ui, id.clone(), reload))>"Run now"</Btn>
+            <Btn sm=true icon="play" testid="job-run" on_click=Callback::new(move |_| run_job(mounted, ui, id.clone(), reload))>"Run now"</Btn>
             <MenuButton icon_only=true icon="dots" label="More" testid="job-menu" right=true items=Callback::new(move |_| {
                 let (a, b) = (j1.clone(), j2.clone());
                 vec![
                     MenuEntry::Item(MenuItem::new("Edit…", move || { editing.set(Some(a.clone())); open.set(true) }).icon("pen")),
                     MenuEntry::Sep,
-                    MenuEntry::Item(MenuItem::new("Delete…", move || confirm_delete_job(ui, b.clone(), reload)).icon("trash").danger()),
+                    MenuEntry::Item(MenuItem::new("Delete…", move || confirm_delete_job(mounted, ui, b.clone(), reload)).icon("trash").danger()),
                 ]
             })/>
         }

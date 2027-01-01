@@ -62,7 +62,7 @@ pub fn AuditLogPage() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            let mode = view_mode.get_untracked();
+            let mode = horcrux_ui_base::while_mounted!(view_mode.try_get_untracked());
             let r = match mode.as_str() {
                 "security" => get_audit_security_events().await.map(|e| (e.len(), e)),
                 "failed" => get_audit_failed_logins().await.map(|e| (e.len(), e)),

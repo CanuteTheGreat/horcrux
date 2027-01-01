@@ -97,7 +97,11 @@ fn ContainerConsole(mode: ContainerWsMode) -> impl IntoView {
                     .find(|c| c.id == id || c.vmid == id || c.name == id)
                 {
                     Some(c) => {
-                        if query.get_untracked().get("runtime").is_none() && !c.runtime.is_empty() {
+                        if horcrux_ui_base::while_mounted!(query.try_get_untracked())
+                            .get("runtime")
+                            .is_none()
+                            && !c.runtime.is_empty()
+                        {
                             set_runtime.set(c.runtime.to_lowercase());
                         }
                         set_ct_state.set(if c.status.eq_ignore_ascii_case("running") {

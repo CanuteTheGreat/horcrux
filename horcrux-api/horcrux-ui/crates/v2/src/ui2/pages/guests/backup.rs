@@ -23,7 +23,7 @@ pub fn Backup(id: String) -> impl IntoView {
     let comp = create_rw_signal("zstd".to_string());
     let busy = create_rw_signal(false);
     let load = move || {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             let r = bk::list_backups().await.map(|l| {
                 l.into_iter()
@@ -36,7 +36,7 @@ pub fn Backup(id: String) -> impl IntoView {
     load();
     spawn_local(async move {
         if let Ok(s) = bk::list_backup_storages().await {
-            if storage.get_untracked().is_empty() {
+            if horcrux_ui_base::while_mounted!(storage.try_get_untracked()).is_empty() {
                 if let Some(f) = s.first() {
                     storage.put(f.id.clone());
                 }

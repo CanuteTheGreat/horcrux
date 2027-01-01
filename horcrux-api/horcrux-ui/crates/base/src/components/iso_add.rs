@@ -42,6 +42,7 @@ pub fn IsoAddPanel(
     #[prop(into)] on_added: Callback<IsoFile>,
     #[prop(into, default = "iso".to_string())] prefix: String,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let id = |s: &str| format!("{prefix}-{s}");
     let (id_status, id_error) = (id("status"), id("error"));
     let (storage, set_storage) = create_signal(None::<String>);
@@ -76,10 +77,12 @@ pub fn IsoAddPanel(
             match api::upload_iso(&st, file, sum.as_deref()).await {
                 Ok(iso) => {
                     set_status.set(Some(format!("Uploaded {}", iso.name)));
-                    if let Some(i) = file_input.get() {
+                    if let Some(i) = mounted.try_with_value(|_| file_input.get()).flatten() {
                         i.set_value("");
                     }
-                    on_added.call(iso);
+                    if mounted.try_get_value().is_some() {
+                        on_added.call(iso)
+                    };
                 }
                 Err(e) => {
                     set_status.set(None);
@@ -123,7 +126,9 @@ pub fn IsoAddPanel(
                             set_filename.set(String::new());
                             set_sha256.set(String::new());
                             set_status.set(Some(format!("Downloaded {}", iso.name)));
-                            on_added.call(iso);
+                            if mounted.try_get_value().is_some() {
+                                on_added.call(iso)
+                            };
                         }
                         Err(e) => {
                             set_status.set(None);

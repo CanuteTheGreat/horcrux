@@ -24,14 +24,15 @@ pub fn health_chip(h: &str) -> (&'static str, String) {
 
 #[component]
 pub fn CephPage() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let tick = create_rw_signal(0u32);
     let alive = store_value(true);
     on_cleanup(move || alive.set_value(false));
     spawn_local(async move {
-        while alive.get_value() {
+        while alive.try_get_value() == Some(true) {
             gloo_timers::future::TimeoutFuture::new(10_000).await;
-            if alive.get_value() {
+            if alive.try_get_value() == Some(true) {
                 tick.update(|t| *t += 1);
             }
         }
@@ -108,7 +109,9 @@ pub fn CephPage() -> impl IntoView {
                 Ok(()) => ui.ok(format!("osd.{id} marked {action}")),
                 Err(e) => ui.bad(err_text(&e)),
             }
-            reload.call(());
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            };
         });
     };
     let set_flag = move |f: String, on: bool| {
@@ -117,7 +120,9 @@ pub fn CephPage() -> impl IntoView {
                 Ok(_) => ui.ok(format!("{f} {}", if on { "set" } else { "cleared" })),
                 Err(e) => ui.bad(err_text(&e)),
             }
-            reload.call(());
+            if mounted.try_get_value().is_some() {
+                reload.call(())
+            };
         });
     };
 
@@ -236,7 +241,7 @@ pub fn CephPage() -> impl IntoView {
                     expect=n.clone() button="Delete pool" on_close=Callback::new(move |_| del_pool.set(None))
                     on_confirm=Callback::new(move |_| { let n = n2.clone(); spawn_local(async move {
                         match c::ceph_delete_pool(&n).await { Ok(()) => ui.ok(format!("Pool {n} deleted")), Err(e) => ui.bad(err_text(&e)) }
-                        reload.call(());
+                        if mounted.try_get_value().is_some() { reload.call(()) };
                     }); })/> }
             })}
         </div>
@@ -249,6 +254,7 @@ fn NewPool(
     on_close: Callback<()>,
     done: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let name = create_rw_signal(String::new());
     let pg = create_rw_signal("32".to_string());
@@ -272,8 +278,10 @@ fn NewPool(
             match c::ceph_create_pool(&n, pg, sz, &a, &r).await {
                 Ok(()) => {
                     ui.ok(format!("Pool {n} created"));
-                    on_close.call(());
-                    done.call(());
+                    if mounted.try_get_value().is_some() {
+                        on_close.call(());
+                        done.call(());
+                    }
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }
@@ -305,6 +313,7 @@ fn NewPool(
 
 #[component]
 fn NewRule(on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let name = create_rw_signal(String::new());
     let class = create_rw_signal("nvme".to_string());
@@ -324,8 +333,10 @@ fn NewRule(on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
             match c::ceph_create_crush_rule(&n, &d, &k).await {
                 Ok(()) => {
                     ui.ok(format!("CRUSH rule {n} created"));
-                    on_close.call(());
-                    done.call(());
+                    if mounted.try_get_value().is_some() {
+                        on_close.call(());
+                        done.call(());
+                    }
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }
@@ -353,6 +364,7 @@ fn NewRule(on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
 
 #[component]
 fn NewOsd(on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let dev = create_rw_signal(String::new());
     let confirm = create_rw_signal(false);
@@ -364,7 +376,7 @@ fn NewOsd(on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
                 expect=d button="Erase and create OSD" on_close=on_close
                 on_confirm=Callback::new(move |_| { let d = d2.clone(); spawn_local(async move {
                     match c::ceph_create_osd(&d).await { Ok(()) => ui.ok(format!("OSD creation on {d} started")), Err(e) => ui.bad(err_text(&e)) }
-                    done.call(());
+                    if mounted.try_get_value().is_some() { done.call(()) };
                 }); })/> }
         }>
             <Modal title="Create an OSD" on_close=on_close testid="ceph-osd-dialog">
@@ -407,17 +419,16 @@ fn InstallCard() -> impl IntoView {
     let peer_user = create_rw_signal("root".to_string());
     let peer_pw = create_rw_signal(String::new());
     let up_target = create_rw_signal(String::new());
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
     let load = move || {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             match p::ceph_releases().await {
                 Ok(r) => {
-                    if gen.get_value() != mine {
+                    if !mine.is_current() {
                         return;
                     }
-                    if choice.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(choice.try_get_untracked()).is_empty() {
                         if let Some(m) = r.installed_major.or(r.recommended) {
                             choice.set(m.to_string());
                         }
@@ -426,7 +437,9 @@ fn InstallCard() -> impl IntoView {
                     rel.set(Some(r));
                     if installed {
                         if let Ok(u) = p::ceph_upgrade_status().await {
-                            if up_target.get_untracked().is_empty() {
+                            if horcrux_ui_base::while_mounted!(up_target.try_get_untracked())
+                                .is_empty()
+                            {
                                 if let Some(t) = u.targets.first() {
                                     up_target.set(t.to_string());
                                 }
@@ -449,8 +462,10 @@ fn InstallCard() -> impl IntoView {
     };
     let handled = store_value(String::new());
     let task_done = Callback::new(move |st: String| {
-        let upid = task.get_untracked().map(|(u, _)| u).unwrap_or_default();
-        if handled.get_value() == upid {
+        let upid = horcrux_ui_base::while_mounted!(task.try_get_untracked())
+            .map(|(u, _)| u)
+            .unwrap_or_default();
+        if horcrux_ui_base::while_mounted!(handled.try_get_value()) == upid {
             return;
         }
         handled.set_value(upid);

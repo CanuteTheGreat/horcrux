@@ -192,7 +192,7 @@ pub fn PackageManagerPage() -> impl IntoView {
 
     // Packages that are not installed only appear through a repository search.
     let search_repo_action = create_action(move |_: &()| async move {
-        let q = search_query.get_untracked();
+        let q = horcrux_ui_base::while_mounted!(search_query.try_get_untracked());
         if q.trim().len() < 2 {
             set_error_message.set(Some("Type at least 2 characters to search".to_string()));
             return;

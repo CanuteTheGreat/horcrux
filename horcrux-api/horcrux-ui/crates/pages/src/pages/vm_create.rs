@@ -70,7 +70,7 @@ pub fn VmCreate() -> impl IntoView {
     spawn_local(async move {
         if let Ok(vms) = api::get_vms().await {
             let ids: Vec<String> = vms.into_iter().map(|v| v.id).collect();
-            if !id_touched.get_untracked() {
+            if !horcrux_ui_base::while_mounted!(id_touched.try_get_untracked()) {
                 set_vm_id.set(next_free_vm_id(&ids));
             }
             set_existing_ids.set(ids);
@@ -143,11 +143,13 @@ pub fn VmCreate() -> impl IntoView {
                     // Default ISO is not preselected, but the sliders start
                     // inside what the host can give.
                     let cpu_max = o.host.cpus.max(1) as u64;
-                    if cpus.get_untracked() > cpu_max {
+                    if horcrux_ui_base::while_mounted!(cpus.try_get_untracked()) > cpu_max {
                         cpus.set(cpu_max);
                     }
                     let mem_max = o.host.max_vm_memory_mb;
-                    if mem_max >= 512 && memory.get_untracked() > mem_max {
+                    if mem_max >= 512
+                        && horcrux_ui_base::while_mounted!(memory.try_get_untracked()) > mem_max
+                    {
                         memory.set(
                             *crate::components::memory_steps(mem_max)
                                 .last()
@@ -275,7 +277,7 @@ pub fn VmCreate() -> impl IntoView {
             match created {
                 // Straight to the new VM's page (power controls, console), started if asked.
                 Ok(vm) => {
-                    if start_after.get_untracked() {
+                    if horcrux_ui_base::while_mounted!(start_after.try_get_untracked()) {
                         if let Err(e) = api::start_vm(&vm.id).await {
                             set_error.set(Some(format!(
                                 "VM {} was created, but starting it failed: {}",

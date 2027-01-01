@@ -218,6 +218,7 @@ pub fn ResourcePoolsPage() -> impl IntoView {
 
 #[component]
 fn NewPool(on_close: Callback<()>, done: Callback<String>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let id = create_rw_signal(String::new());
     let comment = create_rw_signal(String::new());
@@ -236,7 +237,9 @@ fn NewPool(on_close: Callback<()>, done: Callback<String>) -> impl IntoView {
             match api::create_resource_pool(&p).await {
                 Ok(p) => {
                     ui.ok(format!("Pool {} created", p.id));
-                    done.call(p.id)
+                    if mounted.try_get_value().is_some() {
+                        done.call(p.id)
+                    }
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }

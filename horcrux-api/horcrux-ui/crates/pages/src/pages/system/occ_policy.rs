@@ -141,7 +141,7 @@ pub fn DomainPolicyPage() -> impl IntoView {
             match api::fetch_json::<Status>("/occlumency/policy").await {
                 Ok(x) => {
                     set_unavail.set(None);
-                    if text.get_untracked().is_empty() {
+                    if horcrux_ui_base::while_mounted!(text.try_get_untracked()).is_empty() {
                         set_text.set(x.text.clone());
                     }
                     set_st.set(Some(x));

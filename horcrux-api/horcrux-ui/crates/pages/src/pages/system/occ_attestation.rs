@@ -87,14 +87,13 @@ pub fn MeasuredBootPage() -> impl IntoView {
     let (seal, set_seal) = create_signal(None::<Seal>);
     let (unavail, set_unavail) = create_signal(None::<api::Unavailable>);
     let (err, set_err) = create_signal(None::<String>);
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
     let load = move || {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let a = api::fetch_json::<Report>("/occlumency/attestation").await;
             let s = api::fetch_json::<Seal>("/occlumency/measured?check=1").await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return; // a newer load is in flight: drop this answer
             }
             match a {

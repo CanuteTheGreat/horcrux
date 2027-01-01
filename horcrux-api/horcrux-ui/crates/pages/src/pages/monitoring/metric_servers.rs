@@ -50,13 +50,12 @@ pub fn MetricServersPage() -> impl IntoView {
     // Every action reloads the list. Two quick actions (delete one row, then
     // the next) put two list requests in flight; only the newest answer may
     // land, otherwise an older list brings a deleted row back.
-    let load_seq = store_value(0u64);
+    let load_seq = horcrux_ui_base::LoadSeq::default();
     let reload = move || {
-        load_seq.update_value(|n| *n += 1);
-        let seq = load_seq.get_value();
+        let seq = load_seq.start();
         spawn_local(async move {
             let r = ms::list().await;
-            if load_seq.get_value() != seq {
+            if !seq.is_current() {
                 return;
             }
             match r {

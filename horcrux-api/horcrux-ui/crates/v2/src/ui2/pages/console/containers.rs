@@ -165,14 +165,13 @@ pub fn ContainersPage() -> impl IntoView {
             let _ = no_runtime.try_set(!r.runtimes.iter().any(|p| p.available));
         }
     });
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
 
     let load = move || {
-        let n = seq.get_value() + 1;
-        seq.set_value(n);
+        let n = seq.start();
         spawn_local(async move {
             let r = api::get_containers().await;
-            if seq.get_value() != n {
+            if !n.is_current() {
                 return; // an older answer must not bring back a deleted row
             }
             match r {
@@ -420,15 +419,14 @@ pub fn ContainerPage(tab: &'static str) -> impl IntoView {
     let error = create_rw_signal(None::<String>);
     let reload = create_rw_signal(0u32);
     let acts = Acts { ui, live, reload };
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
 
     let load = move || {
-        let want = id.get_untracked();
-        let n = seq.get_value() + 1;
-        seq.set_value(n);
+        let want = horcrux_ui_base::while_mounted!(id.try_get_untracked());
+        let n = seq.start();
         spawn_local(async move {
             let r = find_container(&want).await;
-            if seq.get_value() != n {
+            if !n.is_current() {
                 return;
             }
             match r {

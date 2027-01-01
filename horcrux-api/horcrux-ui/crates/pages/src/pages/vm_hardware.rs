@@ -382,7 +382,7 @@ pub fn SystemFields(
     let (tpm_status, set_tpm_status) = create_signal(None::<api::VmTpmStatus>);
     let (tpm_msg, set_tpm_msg) = create_signal(None::<String>);
     let load_tpm = move || {
-        if let Some(id) = vm_id.get() {
+        if let Some(id) = horcrux_ui_base::while_mounted!(vm_id.try_get()) {
             spawn_local(async move {
                 if let Ok(t) = api::get_vm_tpm(&id).await {
                     set_tpm_status.set(Some(t));
@@ -861,7 +861,12 @@ fn VmDisks(
 #[component]
 pub fn VmHardwarePage() -> impl IntoView {
     let params = use_params_map();
-    let vm_id = move || params.with(|p| p.get("id").cloned().unwrap_or_default());
+    let vm_id = move || {
+        params
+            .try_with(|p| p.get("id").cloned())
+            .flatten()
+            .unwrap_or_default()
+    };
     let (vm, set_vm) = create_signal(None::<VmConfig>);
     let (options, set_options) = create_signal(None::<VmHostOptions>);
     let (notice, set_notice) = create_signal(None::<String>);
@@ -967,7 +972,7 @@ pub fn VmHardwarePage() -> impl IntoView {
 
     // Before saving a running VM's edit: per field, now or after a restart.
     let preview = create_rw_signal(None::<Result<api::VmApply, String>>);
-    let preview_seq = create_rw_signal(0u32);
+    let preview_seq = horcrux_ui_base::LoadSeq::default();
     create_effect(move |_| {
         let upd = build_update();
         let is_running = running.get();
@@ -981,8 +986,7 @@ pub fn VmHardwarePage() -> impl IntoView {
             preview.set(None);
             return;
         };
-        let seq = preview_seq.get_untracked() + 1;
-        preview_seq.set(seq);
+        let seq = preview_seq.start();
         let id = vm_id();
         set_timeout(
             move || {
@@ -990,7 +994,7 @@ pub fn VmHardwarePage() -> impl IntoView {
                     let r = api::preview_vm_config(&id, &upd)
                         .await
                         .map_err(|e| e.message);
-                    if preview_seq.get_untracked() == seq {
+                    if seq.is_current() {
                         preview.set(Some(r));
                     }
                 });
@@ -1205,7 +1209,7 @@ pub fn GuestFirewall(
     let comment = create_rw_signal(String::new());
 
     let reload = move || {
-        let id = vm_id.get_untracked();
+        let id = horcrux_ui_base::while_mounted!(vm_id.try_get_untracked());
         spawn_local(async move {
             if container {
                 match api::get_container_firewall(&id).await {

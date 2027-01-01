@@ -80,16 +80,13 @@ pub fn DomainsPage() -> impl IntoView {
     let (t_name, set_t_name) = create_signal(String::new());
     let (t_src, set_t_src) = create_signal(String::new());
 
-    let load_n = store_value(0u32);
+    let load_n = horcrux_ui_base::LoadSeq::default();
     let reload = move || {
-        let n = {
-            load_n.update_value(|n| *n += 1);
-            load_n.get_value()
-        };
+        let n = load_n.start();
         spawn_local(async move {
             let d = api::fetch_json::<Vec<DomainView>>("/domains").await;
             let t = api::fetch_json::<Vec<Template>>("/domains/templates").await;
-            if load_n.get_value() != n {
+            if !n.is_current() {
                 return; // a newer load is in flight: never let an older answer land last
             }
             match (d, t) {

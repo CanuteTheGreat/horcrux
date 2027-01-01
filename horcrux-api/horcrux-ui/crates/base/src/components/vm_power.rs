@@ -167,6 +167,7 @@ pub fn PowerProgress(
     #[prop(into)]
     on_forced: Callback<String>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let force_off = move |_| {
         let (id, name) = (id.clone(), name.clone());
         if !ask(&confirm_text(PowerAction::Stop, &name).unwrap_or_default()) {
@@ -176,7 +177,11 @@ pub fn PowerProgress(
             // The waiting request ends as "cancelled" (shown as nothing); the
             // answer here comes only once the VM process is really gone.
             match api::stop_vm(&id).await {
-                Ok(()) => on_forced.call(format!("{name} is stopped (its process is gone)")),
+                Ok(()) => {
+                    if mounted.try_get_value().is_some() {
+                        on_forced.call(format!("{name} is stopped (its process is gone)"))
+                    }
+                }
                 Err(e) => {
                     if let Some(w) = web_sys::window() {
                         let _ = w.alert_with_message(&format!("Force off failed: {}", e.message));
@@ -276,6 +281,7 @@ pub fn VmPowerBar(
     #[prop(default = true)]
     console_link: bool,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let (busy, set_busy) = create_signal(None::<PowerAction>);
     let (notice, set_notice) = create_signal(None::<String>);
     let (error, set_error) = create_signal(None::<String>);
@@ -317,7 +323,9 @@ pub fn VmPowerBar(
                 }
             }
             set_busy.set(None);
-            on_changed.call(());
+            if mounted.try_get_value().is_some() {
+                on_changed.call(())
+            };
         });
     };
 

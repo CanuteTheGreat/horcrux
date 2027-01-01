@@ -57,6 +57,7 @@ fn policy_label(p: &str) -> &'static str {
 
 #[component]
 pub fn Firewall() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let part = create_rw_signal("rules");
     let rules = create_rw_signal(Load::<Vec<HostRule>>::Loading);
@@ -97,7 +98,7 @@ pub fn Firewall() -> impl IntoView {
             sets.set(Load::from(api::list_fw_ipsets().await));
             aliases.set(Load::from(api::list_fw_aliases().await));
             macros.set(Load::from(api::list_fw_macros().await));
-            if part.get_untracked() == "log" {
+            if horcrux_ui_base::while_mounted!(part.try_get_untracked()) == "log" {
                 log.set(Load::from(api::get_fw_log(200).await));
             }
         });
@@ -131,7 +132,9 @@ pub fn Firewall() -> impl IntoView {
                     e.message
                 )),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
 
@@ -276,7 +279,9 @@ pub fn Firewall() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("The IP set was not created: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let add_entry = move |set: String| {
@@ -292,7 +297,9 @@ pub fn Firewall() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("{c} was not added: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let del_entry = move |set: String, c: String| {
@@ -301,7 +308,9 @@ pub fn Firewall() -> impl IntoView {
                 Ok(()) => ui.ok(format!("{c} removed from {set}.")),
                 Err(e) => ui.bad(format!("{c} was not removed: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let del_set = move |n: String| {
@@ -317,7 +326,9 @@ pub fn Firewall() -> impl IntoView {
                         Ok(()) => ui.ok(format!("IP set {n} deleted.")),
                         Err(e) => ui.bad(format!("{n} was not deleted: {}", e.message)),
                     }
-                    refresh.call(());
+                    if mounted.try_get_value().is_some() {
+                        refresh.call(())
+                    };
                 });
             }),
         });
@@ -346,7 +357,9 @@ pub fn Firewall() -> impl IntoView {
                 }
                 Err(e) => ui.bad(format!("The alias was not created: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
     let del_alias = move |n: String| {
@@ -355,7 +368,9 @@ pub fn Firewall() -> impl IntoView {
                 Ok(()) => ui.ok(format!("Alias {n} deleted.")),
                 Err(e) => ui.bad(format!("{n} was not deleted: {}", e.message)),
             }
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
 

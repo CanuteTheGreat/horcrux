@@ -54,7 +54,7 @@ pub fn IsoLibraryPage() -> impl IntoView {
         }
     });
     on_cleanup(move || {
-        if let Some(h) = handle.get_value() {
+        if let Some(h) = handle.try_get_value().flatten() {
             h.clear();
         }
     });

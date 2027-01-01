@@ -89,14 +89,14 @@ pub fn SecurityTemplatesPage() -> impl IntoView {
     let (unavailable, set_unavailable) = create_signal(None::<Unavailable>);
     // Template whose create form is open (from ?create=<id> too).
     let open = create_rw_signal(query.with_untracked(|q| q.get("create").cloned()));
-    let seq = store_value(0u32);
+    let seq = horcrux_ui_base::LoadSeq::default();
+    let load_owner = store_value(());
     let load = create_action(move |_: &()| async move {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         let t = get_pentest_templates().await;
         let c = get_pentest_catalogue().await;
         let l = get_pentest_lab().await;
-        if mine != seq.get_value() {
+        if !mine.is_current() {
             return; // a newer load answered first
         }
         match t {
@@ -121,7 +121,7 @@ pub fn SecurityTemplatesPage() -> impl IntoView {
     });
     let poll = set_interval_with_handle(
         move || {
-            if downloading.get_untracked() {
+            if downloading.try_get_untracked() == Some(true) {
                 load.dispatch(());
             }
         },
@@ -153,7 +153,9 @@ pub fn SecurityTemplatesPage() -> impl IntoView {
                     None => set_err.set(Some(format!("{e}"))),
                 },
             }
-            load.dispatch(());
+            if load_owner.try_get_value().is_some() {
+                load.dispatch(())
+            };
         }
     });
     let refresh = create_action(move |_: &()| async move {
@@ -168,7 +170,9 @@ pub fn SecurityTemplatesPage() -> impl IntoView {
             Ok(c) => {
                 set_ok.set(Some(format!("Catalogue refreshed (serial {}).", c.serial)));
                 set_cat.set(Some(c));
-                load.dispatch(());
+                if load_owner.try_get_value().is_some() {
+                    load.dispatch(())
+                };
             }
             Err(e) => match e.unavailable() {
                 Some(u) => set_unavailable.set(Some(u)),
@@ -379,14 +383,23 @@ fn create_form_view(
         async move {
             set_err.set(None);
             let o = CreateOptions {
-                name: name.get_untracked(),
+                name: horcrux_ui_base::while_mounted!(name.try_get_untracked()),
                 id: String::new(),
-                network: network.get_untracked(),
-                cpus: cpus.get_untracked().trim().parse().unwrap_or(0),
-                memory_mb: mem.get_untracked().trim().parse().unwrap_or(0),
-                disk_gb: disk.get_untracked().trim().parse().unwrap_or(0),
+                network: horcrux_ui_base::while_mounted!(network.try_get_untracked()),
+                cpus: horcrux_ui_base::while_mounted!(cpus.try_get_untracked())
+                    .trim()
+                    .parse()
+                    .unwrap_or(0),
+                memory_mb: horcrux_ui_base::while_mounted!(mem.try_get_untracked())
+                    .trim()
+                    .parse()
+                    .unwrap_or(0),
+                disk_gb: horcrux_ui_base::while_mounted!(disk.try_get_untracked())
+                    .trim()
+                    .parse()
+                    .unwrap_or(0),
                 storage: String::new(),
-                start: start.get_untracked(),
+                start: horcrux_ui_base::while_mounted!(start.try_get_untracked()),
             };
             let r: Result<PentestCreated, ApiError> =
                 post_json(&format!("/security/pentest/templates/{id}/create"), &o).await;
@@ -397,7 +410,9 @@ fn create_form_view(
                 }
                 Err(e) => set_err.set(Some(format!("Could not create the VM: {e}"))),
             }
-            load.dispatch(());
+            if open.try_get_untracked().is_some() {
+                load.dispatch(())
+            };
         }
     });
     view! {

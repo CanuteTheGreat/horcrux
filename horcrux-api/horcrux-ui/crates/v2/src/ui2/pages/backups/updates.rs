@@ -42,15 +42,14 @@ pub fn Updates() -> impl IntoView {
     let picked = create_rw_signal(HashSet::<String>::new());
     let sort_u = create_rw_signal(("name", true));
     let sort_a = create_rw_signal(("name", true));
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
 
     let reload = Callback::new(move |_: ()| {
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let r = api::get_installed_packages().await;
             let rb = api::get_reboot_required().await;
-            if gen.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match r {
@@ -81,10 +80,11 @@ pub fn Updates() -> impl IntoView {
     // While a package task runs, look at the list again every few seconds and follow the task in the shared task list.
     let h = set_interval_with_handle(
         move || {
-            if let Some(r) = running.get_untracked() {
+            if let Some(r) = running.try_get_untracked().flatten() {
                 let t = live
                     .tasks
-                    .get_untracked()
+                    .try_get_untracked()
+                    .unwrap_or_default()
                     .into_iter()
                     .find(|t| t.id == r.upid);
                 let waited = clock::now() - r.since;

@@ -119,14 +119,14 @@ pub fn RoleMigratePage() -> impl IntoView {
     };
     create_effect(move |_| load());
     // a run in progress: look again every few seconds
-    set_interval(
-        move || {
-            if v.get_untracked().is_some_and(|x| x.active.is_some()) {
-                load();
-            }
-        },
-        std::time::Duration::from_secs(4),
-    );
+    crate::poll::poll_every(std::time::Duration::from_secs(4), move || {
+        if v.try_get_untracked()
+            .flatten()
+            .is_some_and(|x| x.active.is_some())
+        {
+            load();
+        }
+    });
     let start = move |_| {
         let c = choice.get();
         let guests = v.get().map(|x| x.report.guests).unwrap_or_default();

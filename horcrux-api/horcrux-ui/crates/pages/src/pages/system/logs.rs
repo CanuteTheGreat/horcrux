@@ -202,9 +202,14 @@ pub fn SystemLogsPage() -> impl IntoView {
     let settings = create_rw_signal(None::<horcrux_common::system_logs::LogSettings>);
     let (settings_msg, set_settings_msg) = create_signal(String::new());
 
-    let node_arg = move || Some(bar.get_untracked().node).filter(|n| !n.is_empty());
+    let node_arg = move || {
+        bar.try_get_untracked()
+            .map(|b| b.node)
+            .filter(|n| !n.is_empty())
+    };
 
     // The pickers that depend on the node: boots, units, what the source can do.
+    let load_side_owner = store_value(());
     let load_side = create_action(move |_: &()| async move {
         let n = node_arg();
         if let Ok(b) = api::get_log_boots(n.as_deref()).await {
@@ -216,10 +221,11 @@ pub fn SystemLogsPage() -> impl IntoView {
         set_info.set(api::get_log_info(n.as_deref()).await.ok());
     });
 
+    let load_logs_owner = store_value(());
     let load_logs = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
-        let filters = bar.get_untracked().filters(true);
+        let filters = horcrux_ui_base::while_mounted!(bar.try_get_untracked()).filters(true);
         match api::get_system_logs(filters).await {
             Ok(entries) => {
                 set_unavailable.set(None);
@@ -234,7 +240,7 @@ pub fn SystemLogsPage() -> impl IntoView {
     });
 
     let stop_live = move || {
-        if let Some(ws) = ws_handle.get_untracked() {
+        if let Some(ws) = ws_handle.try_get_untracked().flatten() {
             ws.set_onclose(None);
             ws.set_onmessage(None);
             let _ = ws.close();
@@ -244,7 +250,7 @@ pub fn SystemLogsPage() -> impl IntoView {
     };
 
     let start_live = move || {
-        if let Some(ws) = ws_handle.get_untracked() {
+        if let Some(ws) = ws_handle.try_get_untracked().flatten() {
             ws.set_onclose(None);
             ws.set_onmessage(None);
             let _ = ws.close();
@@ -261,7 +267,7 @@ pub fn SystemLogsPage() -> impl IntoView {
                 }
             };
             // the stream wants the filters, not the span or the line count
-            let mut f = bar.get_untracked().filters(false);
+            let mut f = horcrux_ui_base::while_mounted!(bar.try_get_untracked()).filters(false);
             f.since = None;
             f.until = None;
             f.limit = None;
@@ -326,7 +332,7 @@ pub fn SystemLogsPage() -> impl IntoView {
             ws.set_onmessage(Some(onmessage.as_ref().unchecked_ref()));
             onmessage.forget();
             let onclose = Closure::wrap(Box::new(move |_: JsValue| {
-                if live.get_untracked() {
+                if horcrux_ui_base::while_mounted!(live.try_get_untracked()) {
                     set_live_note.set("Live stopped: the connection closed.".into());
                     set_live.set(false);
                 }
@@ -337,7 +343,7 @@ pub fn SystemLogsPage() -> impl IntoView {
         });
     };
     on_cleanup(move || {
-        if let Some(ws) = ws_handle.get_untracked() {
+        if let Some(ws) = ws_handle.try_get_untracked().flatten() {
             ws.set_onclose(None);
             let _ = ws.close();
         }
@@ -378,7 +384,9 @@ pub fn SystemLogsPage() -> impl IntoView {
         match api::clear_system_logs().await {
             Ok(_) => {
                 set_logs.set(Vec::new());
-                load_logs.dispatch(());
+                if load_logs_owner.try_get_value().is_some() {
+                    load_logs.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!("Failed to clear logs: {}", e))),
         }
@@ -390,7 +398,7 @@ pub fn SystemLogsPage() -> impl IntoView {
         async move {
             set_loading.set(true);
             set_error_message.set(None);
-            let filters = bar.get_untracked().filters(false);
+            let filters = horcrux_ui_base::while_mounted!(bar.try_get_untracked()).filters(false);
             let ext = if format == "csv" { "csv" } else { "json" };
             match api::export_system_logs(filters, format).await {
                 Ok(data) => {
@@ -417,14 +425,16 @@ pub fn SystemLogsPage() -> impl IntoView {
     });
 
     let save_settings = create_action(move |_: &()| async move {
-        let Some(s) = settings.get_untracked() else {
+        let Some(s) = horcrux_ui_base::while_mounted!(settings.try_get_untracked()) else {
             return;
         };
         match api::put_log_settings(&s).await {
             Ok(saved) => {
                 settings.set(Some(saved));
                 set_settings_msg.set("Saved.".into());
-                load_side.dispatch(());
+                if load_side_owner.try_get_value().is_some() {
+                    load_side.dispatch(())
+                };
             }
             Err(e) => set_settings_msg.set(format!("Not saved: {}", e.message)),
         }

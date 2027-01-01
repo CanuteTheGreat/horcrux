@@ -63,7 +63,7 @@ pub fn VmLiveDevices(
     let usb_pick = create_rw_signal(String::new());
 
     let reload = move || {
-        let id = vm_id.get_untracked();
+        let id = horcrux_ui_base::while_mounted!(vm_id.try_get_untracked());
         spawn_local(async move {
             if let Ok(b) = dev::get_balloon(&id).await {
                 set_balloon.set(Some(b));

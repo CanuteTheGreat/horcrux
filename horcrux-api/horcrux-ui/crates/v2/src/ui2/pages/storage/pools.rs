@@ -307,6 +307,7 @@ pub fn PoolsPage() -> impl IntoView {
 /// The selected pool: its numbers, and rename / disable / remove.
 #[component]
 fn PoolSummary(pool: StoragePoolInfo, reload: Callback<()>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let editing = create_rw_signal(false);
     let (state, word, tone) = pool_state(&pool);
@@ -328,7 +329,7 @@ fn PoolSummary(pool: StoragePoolInfo, reload: Callback<()>) -> impl IntoView {
                             Ok(()) => { ui.ok(format!("{name} removed")); links::go("/storage"); }
                             Err(e) => ui.bad(format!("{name} was not removed: {}", err_text(&e))),
                         }
-                        reload.call(());
+                        if mounted.try_get_value().is_some() { reload.call(()) };
                     });
                 }),
             });
@@ -346,7 +347,9 @@ fn PoolSummary(pool: StoragePoolInfo, reload: Callback<()>) -> impl IntoView {
                     )),
                     Err(e) => ui.bad(err_text(&e)),
                 }
-                reload.call(());
+                if mounted.try_get_value().is_some() {
+                    reload.call(())
+                };
             });
         }
     };
@@ -382,6 +385,7 @@ fn PoolSummary(pool: StoragePoolInfo, reload: Callback<()>) -> impl IntoView {
 
 #[component]
 fn EditPool(pool: StoragePoolInfo, on_close: Callback<()>, reload: Callback<()>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let name = create_rw_signal(pool.name.clone());
     let enabled = create_rw_signal(pool.status != "disabled");
@@ -399,8 +403,10 @@ fn EditPool(pool: StoragePoolInfo, on_close: Callback<()>, reload: Callback<()>)
             match api::update_storage_pool(&id, n.trim(), en).await {
                 Ok(_) => {
                     ui.ok("Saved");
-                    on_close.call(());
-                    reload.call(());
+                    if mounted.try_get_value().is_some() {
+                        on_close.call(());
+                        reload.call(());
+                    }
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }
@@ -497,7 +503,13 @@ fn Volumes(pool: String) -> impl IntoView {
         let gb = size.get_untracked();
         busy.set(true);
         spawn_local(async move {
-            match api::create_pool_volume(&pid.get_value(), &n, gb).await {
+            match api::create_pool_volume(
+                &horcrux_ui_base::while_mounted!(pid.try_get_value()),
+                &n,
+                gb,
+            )
+            .await
+            {
                 Ok(v) => {
                     ui.ok(format!(
                         "Volume {} created ({})",
@@ -553,7 +565,7 @@ fn Volumes(pool: String) -> impl IntoView {
                     on_confirm: Callback::new(move |_| {
                         let n = n.clone();
                         spawn_local(async move {
-                            match api::delete_pool_volume(&pid.get_value(), &n).await {
+                            match api::delete_pool_volume(&horcrux_ui_base::while_mounted!(pid.try_get_value()), &n).await {
                                 Ok(()) => ui.ok(format!("{n} deleted")),
                                 Err(e) => ui.bad(err_text(&e)),
                             }
@@ -603,6 +615,7 @@ fn GrowVolume(
     on_close: Callback<()>,
     done: Callback<()>,
 ) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let cur_gb = vol.size_bytes.div_ceil(1024 * 1024 * 1024);
     let to = create_rw_signal(cur_gb + 1);
@@ -622,7 +635,9 @@ fn GrowVolume(
             match api::resize_pool_volume(&p, &n, gb).await {
                 Ok(v) => {
                     ui.ok(format!("{n} is now {}", fmt::bytes(v.size_bytes)));
-                    done.call(());
+                    if mounted.try_get_value().is_some() {
+                        done.call(())
+                    };
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }
@@ -657,6 +672,7 @@ fn item_by_mod(a: &ContentItem, b: &ContentItem) -> Ordering {
 
 #[component]
 fn Contents(pool: String) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let q = use_query_map();
     let tick = create_rw_signal(0u32);
@@ -706,10 +722,16 @@ fn Contents(pool: String) -> impl IntoView {
         let n = f.name();
         busy.set(Some(n.clone()));
         spawn_local(async move {
-            match api::upload_pool_content(&pid.get_value(), &c, f).await {
+            match api::upload_pool_content(
+                &horcrux_ui_base::while_mounted!(pid.try_get_value()),
+                &c,
+                f,
+            )
+            .await
+            {
                 Ok(i) => {
                     ui.ok(format!("{} uploaded ({})", i.name, fmt::bytes(i.size)));
-                    if let Some(i) = file.get() {
+                    if let Some(i) = mounted.try_with_value(|_| file.get()).flatten() {
                         i.set_value("");
                     }
                 }
@@ -754,7 +776,7 @@ fn Contents(pool: String) -> impl IntoView {
                     on_confirm: Callback::new(move |_| {
                         let (n, c) = (n.clone(), c.clone());
                         spawn_local(async move {
-                            match api::delete_pool_content(&pid.get_value(), &c, &n).await {
+                            match api::delete_pool_content(&horcrux_ui_base::while_mounted!(pid.try_get_value()), &c, &n).await {
                                 Ok(()) => ui.ok(format!("{n} deleted")),
                                 Err(e) => ui.bad(err_text(&e)),
                             }
@@ -807,6 +829,7 @@ fn Contents(pool: String) -> impl IntoView {
 
 #[component]
 fn AddStorage(on_close: Callback<()>, on_done: Callback<String>) -> impl IntoView {
+    let mounted = store_value(());
     let kind = create_rw_signal("Directory".to_string());
     let name = create_rw_signal(String::new());
     let (a, b) = (
@@ -841,7 +864,11 @@ fn AddStorage(on_close: Callback<()>, on_done: Callback<String>) -> impl IntoVie
         spawn_local(async move {
             let body = serde_json::json!({"name": n, "storage_type": k, "path": path});
             match api::post_json::<StoragePoolInfo, _>("/storage/pools", &body).await {
-                Ok(p) => on_done.call(p.id),
+                Ok(p) => {
+                    if mounted.try_get_value().is_some() {
+                        on_done.call(p.id)
+                    }
+                }
                 Err(e) => err.set(Some(err_text(&e))),
             }
             busy.set(false);

@@ -91,7 +91,13 @@ pub fn ImportCleanup(vm_id: String, domain: String) -> impl IntoView {
         set_busy.set(true);
         set_error.set(None);
         spawn_local(async move {
-            match libvirt::cleanup(&id, &dom, stale_ok.get_untracked()).await {
+            match libvirt::cleanup(
+                &id,
+                &dom,
+                horcrux_ui_base::while_mounted!(stale_ok.try_get_untracked()),
+            )
+            .await
+            {
                 Ok(d) => {
                     set_done.set(Some(d));
                     set_offer.set(None);

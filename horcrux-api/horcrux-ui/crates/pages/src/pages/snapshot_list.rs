@@ -84,7 +84,7 @@ pub fn SnapshotList() -> impl IntoView {
     let (snap_memory, set_snap_memory) = create_signal(false);
     let (creating, set_creating) = create_signal(false);
     let (create_error, set_create_error) = create_signal(None::<String>);
-    let load_seq = store_value(0u64);
+    let load_seq = horcrux_ui_base::LoadSeq::default();
 
     // `?vm=<id>` (VM detail page, links) preselects one VM.
     let query = use_query_map();
@@ -112,8 +112,7 @@ pub fn SnapshotList() -> impl IntoView {
         } else {
             vec![vm_id]
         };
-        load_seq.update_value(|n| *n += 1);
-        let seq = load_seq.get_value();
+        let seq = load_seq.start();
         set_loading.set(true);
         spawn_local(async move {
             let mut all = Vec::new();
@@ -124,7 +123,7 @@ pub fn SnapshotList() -> impl IntoView {
                     Err(e) => failed.push(format!("{id}: {}", e.message)),
                 }
             }
-            if load_seq.get_value() != seq {
+            if !seq.is_current() {
                 return; // a newer load (filter changed) owns the table
             }
             sort_snapshots(&mut all);
@@ -259,7 +258,7 @@ pub fn SnapshotList() -> impl IntoView {
                     }
                     // keep the new snapshot in view: a filter on another VM
                     // switches to the snapshotted one
-                    let f = selected_vm.get_untracked();
+                    let f = horcrux_ui_base::while_mounted!(selected_vm.try_get_untracked());
                     if !f.is_empty() && f != vm_id {
                         set_selected_vm.set(vm_id.clone());
                     }

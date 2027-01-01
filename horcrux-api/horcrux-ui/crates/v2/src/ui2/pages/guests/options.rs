@@ -21,7 +21,7 @@ pub fn Options(id: String) -> impl IntoView {
     let hib_sel = create_rw_signal(String::new());
     let protected = create_rw_signal(false);
     let load = move || {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             if let Ok(p) = api::guest_power_policy("vm", &id_now.clone()).await {
                 stop_sel.put(p.overrides.stop_action.clone().unwrap_or_default());
@@ -63,7 +63,7 @@ pub fn Options(id: String) -> impl IntoView {
             },
             ..pol.get_untracked().map(|p| p.overrides).unwrap_or_default()
         };
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::put_guest_power("vm", &id_now.clone(), &o).await {
                 Ok(_) => ui.ok("Saved"),
@@ -73,7 +73,7 @@ pub fn Options(id: String) -> impl IntoView {
         });
     };
     let set_protect = move |on: bool| {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             match api::put_json::<serde_json::Value, _>(
                 &format!("/vms/{}/protection", urlencoding::encode(&id_now.clone())),
@@ -94,7 +94,7 @@ pub fn Options(id: String) -> impl IntoView {
         });
     };
     let state_act = move |what: &'static str| {
-        let id_now = gid.get_value();
+        let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
         spawn_local(async move {
             let id = id_now.clone();
             let r = match what {
@@ -122,7 +122,7 @@ pub fn Options(id: String) -> impl IntoView {
             danger: true,
             on_confirm: Callback::new(move |_| {
                 ui.info("Asking the guest to hibernate…");
-                let id_now = gid.get_value();
+                let id_now = horcrux_ui_base::while_mounted!(gid.try_get_value());
                 spawn_local(async move {
                     match api::hibernate_vm(&id_now.clone()).await { Ok(_) => ui.ok("The guest hibernated. Start the VM to resume it."), Err(e) => ui.bad(format!("Hibernate failed: {}", err_text(&e))) }
                     live.refresh();

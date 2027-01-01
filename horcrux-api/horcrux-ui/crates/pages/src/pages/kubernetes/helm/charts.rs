@@ -14,7 +14,11 @@ use leptos_router::*;
 #[component]
 pub fn HelmChartsPage() -> impl IntoView {
     let params = use_params_map();
-    let cluster_id = move || params.with(|p| p.get("cluster_id").cloned().unwrap_or_default());
+    let cluster_id = move || {
+        params
+            .try_with(|p| p.get("cluster_id").cloned().unwrap_or_default())
+            .unwrap_or_default()
+    };
 
     let (charts, set_charts) = create_signal::<Vec<HelmChart>>(vec![]);
     let (releases, set_releases) = create_signal::<Vec<HelmRelease>>(vec![]);

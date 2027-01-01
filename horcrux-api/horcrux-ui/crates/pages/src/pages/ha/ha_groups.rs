@@ -42,6 +42,7 @@ pub fn HaGroupsPage() -> impl IntoView {
     };
 
     // Load data
+    let load_data_owner = store_value(());
     let load_data = create_action(move |_: &()| async move {
         set_loading.set(true);
         set_error_message.set(None);
@@ -95,7 +96,9 @@ pub fn HaGroupsPage() -> impl IntoView {
             Ok(_) => {
                 set_show_create_modal.set(false);
                 clear_form();
-                load_data.dispatch(());
+                if load_data_owner.try_get_value().is_some() {
+                    load_data.dispatch(())
+                };
             }
             Err(e) => set_error_message.set(Some(format!("Failed to create HA group: {}", e))),
         }
@@ -134,7 +137,9 @@ pub fn HaGroupsPage() -> impl IntoView {
                     set_show_edit_modal.set(false);
                     set_selected_group.set(None);
                     clear_form();
-                    load_data.dispatch(());
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    };
                 }
                 Err(e) => set_error_message.set(Some(format!("Failed to update HA group: {}", e))),
             }
@@ -181,7 +186,9 @@ pub fn HaGroupsPage() -> impl IntoView {
             set_show_assign_modal.set(false);
             set_selected_group.set(None);
             set_selected_resources.set(Vec::new());
-            load_data.dispatch(());
+            if load_data_owner.try_get_value().is_some() {
+                load_data.dispatch(())
+            };
             set_loading.set(false);
         }
     });
@@ -194,7 +201,11 @@ pub fn HaGroupsPage() -> impl IntoView {
             set_error_message.set(None);
 
             match delete_ha_group(group_id).await {
-                Ok(_) => load_data.dispatch(()),
+                Ok(_) => {
+                    if load_data_owner.try_get_value().is_some() {
+                        load_data.dispatch(())
+                    }
+                }
                 Err(e) => set_error_message.set(Some(format!("Failed to delete HA group: {}", e))),
             }
 

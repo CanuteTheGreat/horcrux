@@ -9,7 +9,15 @@ use std::time::Duration;
 
 /// Call `f` every `every` for as long as the current reactive owner (component or effect run) is alive.
 pub fn poll_every(every: Duration, f: impl Fn() + 'static) {
-    if let Ok(handle) = set_interval_with_handle(f, every) {
+    let owner = store_value(());
+    if let Ok(handle) = set_interval_with_handle(
+        move || {
+            if owner.try_get_value().is_some() {
+                f();
+            }
+        },
+        every,
+    ) {
         on_cleanup(move || handle.clear());
     }
 }

@@ -54,7 +54,7 @@ pub fn SdnZonesPage() -> impl IntoView {
             if let Ok(s) = sdn::sdn_status().await {
                 set_status.set(s);
             }
-            if let Some(cur) = ipam.get_untracked() {
+            if let Some(cur) = horcrux_ui_base::while_mounted!(ipam.try_get_untracked()) {
                 if let Ok(v) = sdn::get_ipam(&cur.subnet).await {
                     set_ipam.set(Some(v));
                 } else {

@@ -14,8 +14,16 @@ use leptos_router::*;
 #[component]
 pub fn HelmReleasesPage() -> impl IntoView {
     let params = use_params_map();
-    let cluster_id = move || params.with(|p| p.get("cluster_id").cloned().unwrap_or_default());
-    let namespace = move || params.with(|p| p.get("namespace").cloned().unwrap_or_default());
+    let cluster_id = move || {
+        params
+            .try_with(|p| p.get("cluster_id").cloned().unwrap_or_default())
+            .unwrap_or_default()
+    };
+    let namespace = move || {
+        params
+            .try_with(|p| p.get("namespace").cloned().unwrap_or_default())
+            .unwrap_or_default()
+    };
 
     let (releases, set_releases) = create_signal::<Vec<HelmRelease>>(vec![]);
     let (loading, set_loading) = create_signal(true);
@@ -69,10 +77,10 @@ pub fn HelmReleasesPage() -> impl IntoView {
 
     // Auto-refresh effect
     create_effect(move |_| {
-        if auto_refresh.get() {
+        if auto_refresh.try_get() == Some(true) {
             load_releases();
             crate::poll::poll_every(std::time::Duration::from_secs(15), move || {
-                if auto_refresh.get() {
+                if auto_refresh.try_get() == Some(true) {
                     load_releases();
                 }
             });

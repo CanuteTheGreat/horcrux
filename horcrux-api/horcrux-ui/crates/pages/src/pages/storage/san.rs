@@ -37,15 +37,14 @@ pub fn SanPage() -> impl IntoView {
     let (error, set_error) = create_signal(None::<String>);
     let (notice, set_notice) = create_signal(None::<String>);
     let (unavail, set_unavail) = create_signal(None::<Unavailable>);
-    let seq = store_value(0u64);
+    let seq = horcrux_ui_base::LoadSeq::default();
 
     let reload = move || {
-        seq.update_value(|n| *n += 1);
-        let mine = seq.get_value();
+        let mine = seq.start();
         let n = node();
         spawn_local(async move {
             let p = s::get_paths(n.as_deref()).await;
-            if seq.get_value() != mine {
+            if !mine.is_current() {
                 return;
             }
             match p {
@@ -418,7 +417,7 @@ pub fn SanWizard() -> impl IntoView {
         }
         busy.set(true);
         spawn_local(async move {
-            match kind.get_untracked() {
+            match horcrux_ui_base::while_mounted!(kind.try_get_untracked()) {
                 Kind::Iscsi => match s::discover_iscsi(a).await {
                     Ok(r) => {
                         busy.set(false);
@@ -458,10 +457,13 @@ pub fn SanWizard() -> impl IntoView {
         busy.set(true);
         let a = list();
         spawn_local(async move {
-            let r = match kind.get_untracked() {
+            let r = match horcrux_ui_base::while_mounted!(kind.try_get_untracked()) {
                 Kind::Iscsi => {
-                    let u = chap_user.get_untracked();
-                    let chap = (!u.trim().is_empty()).then(|| (u, chap_secret.get_untracked()));
+                    let u = horcrux_ui_base::while_mounted!(chap_user.try_get_untracked());
+                    let Some(secret) = chap_secret.try_get_untracked() else {
+                        return;
+                    };
+                    let chap = (!u.trim().is_empty()).then_some((u, secret));
                     s::create_iscsi_target(&id, &name, a, chap).await
                 }
                 Kind::Nvme => s::create_nvme_target(&id, &name, a).await,

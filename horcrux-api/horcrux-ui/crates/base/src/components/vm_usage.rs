@@ -78,7 +78,7 @@ pub fn VmUsageGraphs(
     let (window, set_window) = create_signal((0i64, 0i64));
     let (error, set_error) = create_signal(None::<String>);
     let load = move || {
-        let id = vm_id.get_untracked();
+        let id = crate::while_mounted!(vm_id.try_get_untracked());
         if id.is_empty() {
             return;
         }

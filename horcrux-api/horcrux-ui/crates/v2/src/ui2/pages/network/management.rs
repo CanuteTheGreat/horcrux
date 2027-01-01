@@ -117,6 +117,7 @@ pub fn check(r: &MgmtRecord) -> Result<(), String> {
 
 #[component]
 pub fn Management() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let view_ = create_rw_signal(Load::<MgmtViewX>::Loading);
     let ifaces = create_rw_signal(Vec::<HostInterface>::new());
@@ -157,7 +158,7 @@ pub fn Management() -> impl IntoView {
         spawn_local(async move {
             let l = Load::from(netapi::mgmt_view().await);
             if let Load::Ready(m) = &l {
-                if !dirty_loaded.get_untracked() {
+                if !horcrux_ui_base::while_mounted!(dirty_loaded.try_get_untracked()) {
                     fill(m);
                     dirty_loaded.set(true);
                 }
@@ -167,7 +168,7 @@ pub fn Management() -> impl IntoView {
                     .and_then(|p| p.get("deadline"))
                     .and_then(|d| d.as_i64());
                 if let Some(d) = dl {
-                    if roll.get_untracked().is_none() {
+                    if horcrux_ui_base::while_mounted!(roll.try_get_untracked()).is_none() {
                         roll.set(Some(d));
                     }
                 }
@@ -186,7 +187,7 @@ pub fn Management() -> impl IntoView {
             if !alive.get() {
                 break;
             }
-            if roll.get_untracked().is_some() {
+            if horcrux_ui_base::while_mounted!(roll.try_get_untracked()).is_some() {
                 now.set(now_secs());
             }
         }
@@ -330,7 +331,9 @@ pub fn Management() -> impl IntoView {
                 Err(e) => ui.bad(format!("Nothing was changed: {}", e.message)),
             }
             busy.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     });
     let discard = Callback::new(move |_| {
@@ -353,7 +356,9 @@ pub fn Management() -> impl IntoView {
                 Err(e) => ui.bad(format!("The node did not take the answer: {}", e.message)),
             }
             dirty_loaded.set(false);
-            refresh.call(());
+            if mounted.try_get_value().is_some() {
+                refresh.call(())
+            };
         });
     };
 

@@ -172,6 +172,7 @@ fn snap_cols_fn() -> Vec<Col<SnapRow>> {
 
 #[component]
 pub fn Snapshots() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let live = use_live();
     let section = create_rw_signal("snaps");
@@ -207,14 +208,13 @@ pub fn Snapshots() -> impl IntoView {
     let snaps = create_rw_signal(Vec::<SnapRow>::new());
     let snaps_loaded = create_rw_signal(false);
     let err = create_rw_signal(None::<String>);
-    let gen = store_value(0u64);
+    let gen = horcrux_ui_base::LoadSeq::default();
     let load_snaps = Callback::new(move |_: ()| {
         let id = vm.get_untracked();
         if id.is_empty() {
             return;
         }
-        gen.update_value(|g| *g += 1);
-        let mine = gen.get_value();
+        let mine = gen.start();
         spawn_local(async move {
             let tree = api::get_vm_snapshot_tree(&id).await;
             let mut rows = Vec::new();
@@ -228,14 +228,14 @@ pub fn Snapshots() -> impl IntoView {
                             .collect()
                     }
                     Err(e) => {
-                        if gen.get_value() == mine {
+                        if mine.is_current() {
                             err.set(Some(e.message));
                         }
                         return;
                     }
                 },
             }
-            if gen.get_value() == mine {
+            if mine.is_current() {
                 err.set(None);
                 snaps.set(rows);
                 snaps_loaded.set(true);
@@ -321,7 +321,9 @@ pub fn Snapshots() -> impl IntoView {
                 Ok(_) => {
                     ui.ok(format!("Snapshot \"{n}\" taken."));
                     snap_open.set(false);
-                    load_snaps.call(());
+                    if mounted.try_get_value().is_some() {
+                        load_snaps.call(())
+                    };
                 }
                 Err(e) => s_err.set(Some(format!("The snapshot was not taken: {}", e.message))),
             }
@@ -362,7 +364,7 @@ pub fn Snapshots() -> impl IntoView {
                         )),
                         Err(e) => ui.bad(format!("Not restored: {} The VM was not changed.", e.message)),
                     }
-                    load_snaps.call(());
+                    if mounted.try_get_value().is_some() { load_snaps.call(()) };
                     live.refresh();
                 });
             }),
@@ -383,7 +385,7 @@ pub fn Snapshots() -> impl IntoView {
                         Ok(()) => ui.ok("Snapshot deleted."),
                         Err(e) => ui.bad(format!("Not deleted: {}", e.message)),
                     }
-                    load_snaps.call(());
+                    if mounted.try_get_value().is_some() { load_snaps.call(()) };
                 });
             }),
         });
@@ -462,7 +464,9 @@ pub fn Snapshots() -> impl IntoView {
                 Ok(_) => {
                     ui.ok("Schedule created.");
                     sch_open.set(false);
-                    load_side.call(());
+                    if mounted.try_get_value().is_some() {
+                        load_side.call(())
+                    };
                 }
                 Err(e) => sc_err.set(Some(format!("The schedule was not saved: {}", e.message))),
             }
@@ -486,7 +490,9 @@ pub fn Snapshots() -> impl IntoView {
                 }),
                 Err(e) => ui.bad(format!("Not changed: {}", e.message)),
             }
-            load_side.call(());
+            if mounted.try_get_value().is_some() {
+                load_side.call(())
+            };
         });
     };
     let delete_schedule = move |s: Sched| {
@@ -503,7 +509,9 @@ pub fn Snapshots() -> impl IntoView {
                         Ok(()) => ui.ok("Schedule deleted."),
                         Err(e) => ui.bad(format!("Not deleted: {}", e.message)),
                     }
-                    load_side.call(());
+                    if mounted.try_get_value().is_some() {
+                        load_side.call(())
+                    };
                 });
             }),
         });
@@ -565,7 +573,9 @@ pub fn Snapshots() -> impl IntoView {
                 Ok(_) => {
                     ui.ok("Quota created.");
                     q_open.set(false);
-                    load_side.call(());
+                    if mounted.try_get_value().is_some() {
+                        load_side.call(())
+                    };
                 }
                 Err(e) => q_err.set(Some(format!("The quota was not saved: {}", e.message))),
             }
@@ -585,7 +595,9 @@ pub fn Snapshots() -> impl IntoView {
                         Ok(()) => ui.ok("Quota deleted."),
                         Err(e) => ui.bad(format!("Not deleted: {}", e.message)),
                     }
-                    load_side.call(());
+                    if mounted.try_get_value().is_some() {
+                        load_side.call(())
+                    };
                 });
             }),
         });

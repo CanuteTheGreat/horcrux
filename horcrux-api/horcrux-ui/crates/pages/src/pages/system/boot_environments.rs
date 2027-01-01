@@ -21,6 +21,7 @@ pub fn BootEnvironmentsPage() -> impl IntoView {
     let (ok_message, set_ok) = create_signal(None::<String>);
     let (unavailable, set_unavailable) = create_signal(None::<Unavailable>);
 
+    let load_owner = store_value(());
     let load = create_action(move |_: &()| async move {
         match get_boot_environments().await {
             Ok(i) => {
@@ -59,7 +60,9 @@ pub fn BootEnvironmentsPage() -> impl IntoView {
                     Err(e) => set_error.set(Some(format!("{label} failed: {e}"))),
                 }
                 set_busy.set(false);
-                load.dispatch(());
+                if load_owner.try_get_value().is_some() {
+                    load.dispatch(())
+                };
             }
         },
     );

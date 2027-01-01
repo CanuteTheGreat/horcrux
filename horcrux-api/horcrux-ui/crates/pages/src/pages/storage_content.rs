@@ -17,7 +17,10 @@ pub fn StorageContentPage() -> impl IntoView {
     let (busy, set_busy) = create_signal(false);
 
     let reload = move || {
-        let (p, c) = (pool.get_untracked(), ctype.get_untracked());
+        let (p, c) = (
+            horcrux_ui_base::while_mounted!(pool.try_get_untracked()),
+            horcrux_ui_base::while_mounted!(ctype.try_get_untracked()),
+        );
         if p.is_empty() {
             return;
         }

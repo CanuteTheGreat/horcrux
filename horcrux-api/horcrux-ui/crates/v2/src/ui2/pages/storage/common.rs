@@ -176,14 +176,17 @@ pub fn TaskLog(
     let pre = create_node_ref::<html::Pre>();
     let u = upid.clone();
     let poll = move || {
-        if finished.get_value() || busy.get_value() {
+        if finished.try_get_value() != Some(false) || busy.try_get_value() != Some(false) {
             return;
         }
         busy.set_value(true);
         let u = u.clone();
         spawn_local(async move {
-            if let Ok(l) =
-                fetch_json::<Log>(&format!("/tasks/{u}/log?start={}", next.get_value())).await
+            if let Ok(l) = fetch_json::<Log>(&format!(
+                "/tasks/{u}/log?start={}",
+                horcrux_ui_base::while_mounted!(next.try_get_value())
+            ))
+            .await
             {
                 if !l.lines.is_empty() {
                     lines.update(|v| v.extend(l.lines));
@@ -196,6 +199,9 @@ pub fn TaskLog(
                         .unwrap_or_else(|_| "ok".into());
                     finished.set_value(true);
                     status.set(st.clone());
+                    if finished.try_get_value().is_none() {
+                        return;
+                    }
                     if let Some(cb) = on_done {
                         cb.call(st);
                     }

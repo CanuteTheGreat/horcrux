@@ -124,9 +124,9 @@ pub fn Overview() -> impl IntoView {
     let alive = store_value(true);
     on_cleanup(move || alive.set_value(false));
     spawn_local(async move {
-        while alive.get_value() {
+        while alive.try_get_value() == Some(true) {
             gloo_timers::future::TimeoutFuture::new(60_000).await;
-            if alive.get_value() {
+            if alive.try_get_value() == Some(true) {
                 tick.update(|t| *t += 1);
             }
         }

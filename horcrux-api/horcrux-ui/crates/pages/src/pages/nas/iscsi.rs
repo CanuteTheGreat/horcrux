@@ -57,14 +57,13 @@ pub fn IscsiPage() -> impl IntoView {
     // 424: the node has no iSCSI target framework (tgtadm); shown as an empty state, not an error.
     let (unavailable, set_unavailable) = create_signal(None::<crate::api::Unavailable>);
     let (reload, set_reload) = create_signal(0u32);
-    let load_gen = store_value(0u32);
+    let load_gen = horcrux_ui_base::LoadSeq::default();
     let (new_name, set_new_name) = create_signal(String::new());
 
     // Load targets; an older answer that lands after a newer request is dropped.
     create_effect(move |_| {
         reload.get();
-        load_gen.update_value(|g| *g += 1);
-        let my_gen = load_gen.get_value();
+        let my_gen = load_gen.start();
         spawn_local(async move {
             match crate::api::authed::get("/api/nas/iscsi/targets")
                 .send()
@@ -74,7 +73,7 @@ pub fn IscsiPage() -> impl IntoView {
                     let status = resp.status();
                     let ok = resp.ok();
                     let body = resp.text().await.unwrap_or_default();
-                    if load_gen.get_value() != my_gen {
+                    if !my_gen.is_current() {
                         return;
                     }
                     if ok {
@@ -97,7 +96,7 @@ pub fn IscsiPage() -> impl IntoView {
                     }
                 }
                 Err(e) => {
-                    if load_gen.get_value() == my_gen {
+                    if my_gen.is_current() {
                         set_load_error.set(Some(format!(
                             "Could not reach the server: {e}. Check the connection and reload."
                         )));

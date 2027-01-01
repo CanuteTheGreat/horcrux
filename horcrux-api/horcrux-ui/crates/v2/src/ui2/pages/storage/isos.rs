@@ -39,6 +39,7 @@ fn by_size(a: &IsoFile, b: &IsoFile) -> Ordering {
 
 #[component]
 pub fn IsosPage() -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let tick = create_rw_signal(0u32);
     let isos = create_local_resource(move || tick.get(), |_| async { api::list_isos().await });
@@ -158,7 +159,7 @@ pub fn IsosPage() -> impl IntoView {
             match api::upload_iso(&st, f, sm.as_deref()).await {
                 Ok(i) => {
                     ui.ok(format!("{} uploaded ({})", i.name, fmt::bytes(i.size)));
-                    if let Some(x) = file.get() {
+                    if let Some(x) = mounted.try_with_value(|_| file.get()).flatten() {
                         x.set_value("");
                     }
                     sha.set(String::new());

@@ -112,9 +112,9 @@ pub fn DisksPage() -> impl IntoView {
     let alive = store_value(true);
     on_cleanup(move || alive.set_value(false));
     spawn_local(async move {
-        while alive.get_value() {
+        while alive.try_get_value() == Some(true) {
             gloo_timers::future::TimeoutFuture::new(30_000).await;
-            if alive.get_value() {
+            if alive.try_get_value() == Some(true) {
                 tick.update(|t| *t += 1);
             }
         }
@@ -412,6 +412,7 @@ fn Attributes(attrs: Vec<api::SmartAttribute>) -> impl IntoView {
 
 #[component]
 fn RunTest(row: DiskRow, on_close: Callback<()>, done: Callback<()>) -> impl IntoView {
+    let mounted = store_value(());
     let ui = use_ui();
     let kind = create_rw_signal("short".to_string());
     let err = create_rw_signal(None::<String>);
@@ -425,7 +426,9 @@ fn RunTest(row: DiskRow, on_close: Callback<()>, done: Callback<()>) -> impl Int
             match api::start_smart_test(&id, &k).await {
                 Ok(_) => {
                     ui.ok(format!("{k} test started on {name}. It runs in the background; the result shows under Last test."));
-                    done.call(());
+                    if mounted.try_get_value().is_some() {
+                        done.call(())
+                    };
                 }
                 Err(e) => err.set(Some(err_text(&e))),
             }
