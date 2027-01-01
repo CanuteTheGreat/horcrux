@@ -606,6 +606,35 @@ pub fn cloud_init_iso(
     iso_of_files(ctx, path, "cidata", ".cidata", &files, vm)
 }
 
+/// A new, empty staging directory below `parent`, for one request only. The name carries a counter: two requests in the same
+/// nanosecond got the same name (main run 74152), and the old code then removed the directory of the other request. A
+/// directory that is already there is never touched, the next number is taken.
+fn new_stage_dir(parent: &std::path::Path, prefix: &str) -> Result<std::path::PathBuf, OpError> {
+    use std::os::unix::fs::DirBuilderExt;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    for _ in 0..16 {
+        let stage = parent.join(format!(
+            "{prefix}-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::DirBuilder::new().mode(0o700).create(&stage) {
+            Ok(()) => return Ok(stage),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(OpError::failed(format!("{}: {e}", stage.display()))),
+        }
+    }
+    Err(OpError::failed(format!(
+        "{}: no free name for a staging directory",
+        parent.display()
+    )))
+}
+
 /// The unattended-install disc: one file, volume id `HXANSWERS`.
 pub fn answers_iso(
     ctx: &Ctx,
@@ -640,17 +669,7 @@ fn iso_of_files(
         .parent()
         .ok_or_else(|| OpError::refused("no parent directory"))?;
     // the staging directory is made by the helper, in a directory the API cannot write
-    let stage = parent.join(format!(
-        "{stage_prefix}-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    ));
-    let _ = std::fs::remove_dir_all(&stage);
-    std::fs::create_dir(&stage)
-        .map_err(|e| OpError::failed(format!("{}: {e}", stage.display())))?;
+    let stage = new_stage_dir(parent, stage_prefix)?;
     let done = (|| -> Result<(), OpError> {
         for (n, t) in files {
             std::fs::write(stage.join(n), t)
@@ -737,6 +756,30 @@ mod tests {
             assert!(r.is_ok(), "request {i}: {:?}", r.err());
             assert!(dir.join(format!("cloudinit-vm-{i}.iso")).is_file());
         }
+    }
+
+    /// Every request has its own staging directory, whatever the clock says, and only the helper can read it.
+    #[test]
+    fn a_staging_directory_is_never_shared() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let hs: Vec<_> = (0..16)
+            .map(|_| {
+                let p = d.path().to_path_buf();
+                std::thread::spawn(move || {
+                    (0..200)
+                        .map(|_| super::new_stage_dir(&p, ".cidata").unwrap())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let mut all: Vec<_> = hs.into_iter().flat_map(|h| h.join().unwrap()).collect();
+        let n = all.len();
+        let mode = std::fs::metadata(&all[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        all.sort();
+        all.dedup();
+        assert_eq!((n, all.len()), (3200, 3200));
     }
 
     #[test]
