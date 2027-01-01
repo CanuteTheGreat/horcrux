@@ -18,6 +18,8 @@ pub mod libvirt;
 pub mod lvm;
 pub mod mgmt;
 pub mod mounts;
+pub mod nas;
+pub mod nas_config;
 pub mod net;
 pub mod ovs;
 pub mod own;
@@ -150,6 +152,25 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
         } => keytab::install(ctx, name, principal, password, *kvno, enctypes),
         Op::KeytabRemove { name, principal } => keytab::remove(ctx, name, principal),
         Op::KeytabList { name } => keytab::list(ctx, name),
+        Op::NasUser { act } => nas::user(ctx, act),
+        Op::PathAcl {
+            path,
+            owner,
+            group,
+            mode,
+            recursive,
+            acl,
+        } => nas::path_acl(
+            ctx,
+            path.as_path(),
+            owner.as_ref(),
+            group.as_ref(),
+            *mode,
+            *recursive,
+            acl.as_ref(),
+        ),
+        Op::ConfigInstall { target, name, text } => nas_config::install(ctx, *target, name, text),
+        Op::ConfigRemove { target, name } => nas_config::remove(ctx, *target, name),
         Op::ClusterQuery { verb } => services::cluster(ctx, *verb),
         Op::KernelLog { lines } => services::kernel_log(ctx, *lines),
         Op::IpmiQuery { verb } => services::ipmi(ctx, *verb),

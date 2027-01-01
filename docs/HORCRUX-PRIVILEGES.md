@@ -847,3 +847,27 @@ Not exercised against the real thing: cryptsetup, mkfs, mount(2) and ZFS encrypt
 - scan mounts, image progress, ZFS mount race: no difference any more (same code, same limits, same percentage).
 - directory join: the password now reaches `net ads join` on stdin in both modes (group `dir` owns that; check its landing).
 - fencing: with the switch off the API renders `fence.toml` from the device records before each call (`ha/fence_inventory.rs`); records that do not map exactly (another port, interface, URI, value layout, a second device for one node) are refused with the switch off as well, where the old direct code would have run them. Not changed here.
+
+## NAS accounts, paths and include files (`nas_user`, `path_acl`, `config_install`, `config_remove`)
+
+Policy table `[nas]` (`roots`, `accounts`, `id_min`, `config`); defaults: no roots, accounts on, id_min 10000, every include target on.
+
+- `nas_user` (acts `user_add`, `user_update`, `user_remove`, `user_lock`, `set_password`, `smb_*`, `group_add`, `group_remove`,
+  `group_member`, `ssh_keys`): only accounts that are members of the group `horcrux-nas` with a uid at or above `id_min`, and groups
+  with a gid at or above it; the helper puts every account it creates into `horcrux-nas` and allocates new gids in the NAS range.
+  Names are `NasName` (no leading `-`, no `:`); passwords go to `chpasswd` / `smbpasswd` on standard input and are cut from answers;
+  `ssh_keys` writes `~/.ssh/authorized_keys` with handles relative to the home (no link followed), home below a NAS root, key lines
+  must start with a key type (no `command=` options). After an upgrade, accounts made earlier must be added to `horcrux-nas` once
+  (`usermod -aG horcrux-nas NAME`).
+- `path_acl`: path below `nas.roots` only (never `/`, `/etc`, `/var/lib/horcrux`, `/boot`, `/usr`, `/root`, `/proc`, nor a parent of
+  them); opened with `openat2(RESOLVE_NO_SYMLINKS)`; `fchown`/`fchmod` on the handle, recursion by directory-relative handles that skip
+  links; no setuid/setgid bits; owner and group must be NAS ids or one of nobody, nogroup, users, nginx, www-data, ftp, proftpd, rsync;
+  `setfacl`/`nfs4_setfacl`/`getfacl` get `/proc/self/fd/N` of that handle, never a path.
+- `config_install` / `config_remove`: fixed directory and extension per target (`/etc/samba/horcrux.d/*.conf`, `/etc/exports.d/*.exports`,
+  `/etc/nfs.conf.d`, `/etc/nginx/conf.d`, `/etc/nginx/htpasswd`, `/etc/proftpd/conf.d`, `/etc/proftpd/*.passwd`, `/etc/netatalk/horcrux.d`,
+  `/etc/avahi/services`, `/etc/rsyncd.d`, `/etc/ssh/sshd_config.d`). The text is parsed by the helper against a closed list of
+  directives (no `root preexec`, `include`, `ExecScript`, `pre-xfer exec`, `load_module`, `ForceCommand` other than internal-sftp, paths
+  outside the NAS roots), written beside the file and renamed, then the service's checker runs (`testparm -s`, `nginx -t`, `proftpd -t`,
+  `sshd -t`, `exportfs -ra`); a refusal puts the old file back. Samba, Netatalk and rsyncd main files get one `include` line, once.
+  A parameter outside the closed list (for example arbitrary `extra_parameters`) is refused, not passed on.
+Tests: `crates/horcrux-helper/tests/nas_hostile.rs` (fake tools, log empty on every refusal).

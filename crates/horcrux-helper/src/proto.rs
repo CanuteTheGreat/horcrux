@@ -1463,6 +1463,8 @@ pub mod sec_types;
 pub use sec_types::*;
 pub mod root_types;
 pub use root_types::*;
+pub mod nas_types;
+pub use nas_types::*;
 
 /// The operations, family by family. Adding one means adding a variant here, its checks in `ops`, a hostile test and a
 /// line in docs/HORCRUX-PRIVILEGES.md.
@@ -1700,6 +1702,33 @@ pub enum Op {
     /// The principals in the named keytab (the file is root-only: the API account cannot read it).
     KeytabList {
         name: KeytabName,
+    },
+    /// One change to a NAS account or group (useradd, usermod, userdel, groupadd, groupdel, chpasswd, smbpasswd, authorized_keys):
+    /// only accounts in the group `horcrux-nas` with an id of the NAS range, passwords on standard input.
+    NasUser {
+        act: NasUserAct,
+    },
+    /// Owner, group, mode and ACL of a path below the policy's `nas.roots` (no `/`, `/etc`, `/var/lib/horcrux`); chown and chmod are
+    /// system calls on a handle opened without following links, `setfacl` gets that handle.
+    PathAcl {
+        path: AbsPath,
+        owner: Option<NasOwner>,
+        group: Option<NasOwner>,
+        mode: Option<u32>,
+        recursive: bool,
+        acl: Option<AclChange>,
+    },
+    /// An include file of a NAS service: the text is checked by the helper (its own rules, then the service's checker) and installed
+    /// atomically; a text the checker refuses leaves the old file in place.
+    ConfigInstall {
+        target: ConfigTarget,
+        name: ConfigName,
+        text: ConfigText,
+    },
+    /// Remove an include file the helper may install.
+    ConfigRemove {
+        target: ConfigTarget,
+        name: ConfigName,
     },
     // -- family 1: VM start --------------------------------------------------------------------------------
     /// Start QEMU for `vm_id` as the VM's own account: grants, sockets, log, seccomp, `setsid`. `binary` must be one of the
@@ -2475,6 +2504,10 @@ impl Op {
             Op::DiskSmart { .. } => "disk_smart",
             Op::UpdateEngine { .. } => "update_engine",
             Op::DirectoryJoin { .. } => "directory_join",
+            Op::NasUser { .. } => "nas_user",
+            Op::PathAcl { .. } => "path_acl",
+            Op::ConfigInstall { .. } => "config_install",
+            Op::ConfigRemove { .. } => "config_remove",
             Op::DirectoryLeave {} => "directory_leave",
             Op::DirectoryMachine { .. } => "directory_machine",
             Op::KeytabInstall { .. } => "keytab_install",
@@ -2699,6 +2732,11 @@ impl Op {
             Op::KeytabInstall { .. } | Op::KeytabRemove { .. } | Op::KeytabList { .. } => {
                 Some("keytab".to_string())
             }
+            Op::NasUser { .. } => Some("nas-accounts".to_string()),
+            Op::PathAcl { .. } => Some("nas-paths".to_string()),
+            Op::ConfigInstall { target, .. } | Op::ConfigRemove { target, .. } => {
+                Some(format!("nas-config:{target:?}"))
+            }
             Op::OvsBridgeCreate { .. }
             | Op::OvsBridgeDelete { .. }
             | Op::OvsPortAdd { .. }
@@ -2776,6 +2814,10 @@ impl Op {
             | Op::KeytabInstall { .. }
             | Op::KeytabRemove { .. }
             | Op::KeytabList { .. }
+            | Op::NasUser { .. }
+            | Op::PathAcl { .. }
+            | Op::ConfigInstall { .. }
+            | Op::ConfigRemove { .. }
             | Op::VmGrantViaSocket { .. }
             | Op::BridgeCreate { .. }
             | Op::LinkDelete { .. }

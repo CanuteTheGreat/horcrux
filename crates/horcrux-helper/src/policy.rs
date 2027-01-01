@@ -203,6 +203,9 @@ pub struct PolicyFile {
     /// Key files of encrypted volumes. The first existing one is used; a new key is made at the first. Root-owned 0400, made by the helper.
     #[serde(default = "d_crypt_key_files")]
     pub crypt_key_files: Vec<PathBuf>,
+    /// The NAS operations (`nas_user`, `path_acl`, `config_install`): see [`crate::nas_policy::NasPolicy`].
+    #[serde(default)]
+    pub nas: crate::nas_policy::NasPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
@@ -407,6 +410,7 @@ pub struct Policy {
     pub crypt_mountpoints: Vec<PathBuf>,
     pub crypt_datasets: Vec<String>,
     pub crypt_key_files: Vec<PathBuf>,
+    pub nas: crate::nas_policy::NasPolicy,
     /// uids that may connect (the API account, and root).
     pub callers: Vec<u32>,
     /// uid and gid sockets and logs handed to the API belong to.
@@ -495,6 +499,11 @@ impl Policy {
                 return Err(PolicyError(format!(
                     "lvm_vgs: {v:?} is not a volume group name"
                 )));
+            }
+        }
+        for r in &p.nas.roots {
+            if let Some(why) = crate::nas_policy::NasPolicy::bad_root(r) {
+                return Err(PolicyError(format!("nas.roots: {why}")));
             }
         }
         // a root-owned allow list that names a missing directory is a typo, not a reason to start without it
@@ -595,6 +604,7 @@ impl Policy {
             crypt_mountpoints: f.crypt_mountpoints,
             crypt_datasets: f.crypt_datasets,
             crypt_key_files: f.crypt_key_files,
+            nas: f.nas,
             callers: vec![0],
             api: None,
             untrusted: vec![],

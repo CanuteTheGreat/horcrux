@@ -108,3 +108,13 @@ api_user = "horcrux"
 # crypt_mountpoints = ["/var/lib/horcrux/saved-state/data"]
 # crypt_datasets    = ["*/horcrux/saved-state"]
 # crypt_key_files   = ["/etc/horcrux/helper/saved-state.key", "/etc/horcrux/saved-state.key"]
+
+# NAS (accounts, share paths, include files of Samba/NFS/nginx/proftpd/netatalk/rsyncd/avahi/sshd). Only the account-and-group rules and the
+# include directories are fixed; `roots` is yours: the directories the NAS keeps its shares in (never /, /etc, /var/lib/horcrux).
+# Empty `roots` = no share path is changed or accepted. NAS accounts are the members of the group horcrux-nas with an id from `id_min`.
+# [nas]
+# roots    = ["/tank/shares"]
+# accounts = true
+# id_min   = 10000
+# config   = ["samba", "nfs_exports", "nfs_conf", "nginx", "nginx_users", "proftpd", "proftpd_users", "netatalk", "avahi", "rsyncd", "rsync_secrets", "sshd"]
+# services = [...] must also list the units the NAS starts (smbd, nmbd, nfs-server, netatalk, rsync, ...).
