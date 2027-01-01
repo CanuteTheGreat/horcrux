@@ -1516,7 +1516,7 @@ mod tests {
                 refused += 1;
             }
             i += 1;
-            if i % 64 == 0 {
+            if i.is_multiple_of(64) {
                 // the swapper and this loop are two threads: on a starved CPU give it the processor, so that both states are seen
                 std::thread::yield_now();
             }
