@@ -392,6 +392,13 @@ pub struct VmNic {
     /// host link's MTU). Applies at the next cold start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtu: Option<u16>,
+    /// Queue pairs of the guest's virtio card (multiqueue): the host tap gets
+    /// this many queues, QEMU `mq=on` and `vectors=2*N+2`. Unset = one queue
+    /// pair, exactly as before. Bridged virtio cards only, of a stopped VM,
+    /// `NIC_QUEUES_MIN`-`NIC_QUEUES_MAX` and never above the VM's vCPUs. The
+    /// guest still has to switch the extra queues on (`ethtool -L`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queues: Option<u8>,
     /// macvtap only: how the device's multicast filter is kept (follow the
     /// guest's receive filter, or pass all multicast).
     #[serde(default, skip_serializing_if = "MacvtapMulticast::is_default")]
@@ -548,6 +555,14 @@ pub const NIC_MTU_MAX: u16 = 65535;
 /// MTU of a freshly created tap device (the kernel default). Horcrux does not
 /// change a tap's or a bridge's MTU, so this is the ceiling of a NIC MTU.
 pub const NIC_TAP_MTU: u16 = 1500;
+/// Bounds of an explicit NIC queue-pair count (unset = 1). The ceiling is
+/// well inside what a tap (256 queues) and virtio-net accept.
+pub const NIC_QUEUES_MIN: u8 = 2;
+pub const NIC_QUEUES_MAX: u8 = 16;
+/// MSI-X vectors of a multiqueue virtio NIC: one per RX and TX queue, plus config and control.
+pub fn nic_queue_vectors(queues: u8) -> u32 {
+    2 * u32::from(queues) + 2
+}
 
 /// A boot device class, in `VmHardware::boot` order.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -1544,6 +1559,24 @@ impl VmHardware {
                     ));
                 }
             }
+            if let Some(q) = n.queues {
+                if n.model != NicModel::Virtio {
+                    return Err(format!(
+                        "net{i}: queues need the virtio model (this card is {})",
+                        n.model.qemu_device()
+                    ));
+                }
+                if n.attach != NicAttach::Bridge {
+                    return Err(format!(
+                        "net{i}: queues are only supported on a bridged card, not macvtap"
+                    ));
+                }
+                if !(NIC_QUEUES_MIN..=NIC_QUEUES_MAX).contains(&q) {
+                    return Err(format!(
+                        "net{i}: queues must be {NIC_QUEUES_MIN}-{NIC_QUEUES_MAX} (leave it empty for one queue pair)"
+                    ));
+                }
+            }
             if let Some(m) = &n.mac {
                 let m = normalize_mac(m).map_err(|e| format!("net{i}: {e}"))?;
                 if macs.contains(&m) {
@@ -1678,6 +1711,15 @@ impl VmHardware {
         cpus: u32,
     ) -> std::result::Result<(), String> {
         self.validate()?;
+        for (i, n) in self.nets.iter().enumerate() {
+            if let Some(q) = n.queues {
+                if u32::from(q) > cpus {
+                    return Err(format!(
+                        "net{i}: {q} queues need at least {q} vCPUs (this VM has {cpus})"
+                    ));
+                }
+            }
+        }
         if self.secure_boot && self.firmware != Firmware::Ovmf {
             return Err("Secure Boot needs UEFI (OVMF) firmware".into());
         }
@@ -2643,6 +2685,54 @@ mod tests {
     }
 
     #[test]
+    fn nic_queues_are_optional_bridged_virtio_only_and_bounded() {
+        // Old JSON (no `queues` key) reads as unset and is written back without it.
+        let old: VmNic = serde_json::from_str(r#"{"bridge":"vmbr0"}"#).unwrap();
+        assert_eq!(old.queues, None);
+        assert!(serde_json::to_value(&old).unwrap().get("queues").is_none());
+        let hw: VmHardware = serde_json::from_str(
+            r#"{"nets":[{"bridge":"vmbr0","queues":2},{"bridge":"vmbr0","mac":"02:00:00:00:00:02","queues":4}]}"#,
+        )
+        .unwrap();
+        assert!(hw.validate().is_ok());
+        let back: VmHardware = serde_json::from_str(&serde_json::to_string(&hw).unwrap()).unwrap();
+        assert_eq!(
+            [back.nets[0].queues, back.nets[1].queues],
+            [Some(2), Some(4)]
+        );
+        let with = |f: &dyn Fn(&mut VmNic)| {
+            let mut h = hw.clone();
+            f(&mut h.nets[1]);
+            h.validate()
+        };
+        for ok in [NIC_QUEUES_MIN, 8, NIC_QUEUES_MAX] {
+            assert!(with(&|n| n.queues = Some(ok)).is_ok(), "{ok}");
+        }
+        for bad in [0, 1, NIC_QUEUES_MAX + 1, 255] {
+            let e = with(&|n| n.queues = Some(bad)).unwrap_err();
+            assert!(e.starts_with("net1:") && e.contains("queues"), "{bad}: {e}");
+        }
+        for m in [
+            NicModel::E1000,
+            NicModel::E1000e,
+            NicModel::Rtl8139,
+            NicModel::Vmxnet3,
+        ] {
+            let e = with(&|n| n.model = m).unwrap_err();
+            assert!(e.starts_with("net1:") && e.contains("virtio"), "{e}");
+        }
+        let e = with(&|n| n.attach = NicAttach::Macvtap).unwrap_err();
+        assert!(e.contains("macvtap"), "{e}");
+        // vCPU limit (validate_for)
+        let arch = VmArchitecture::X86_64;
+        assert!(hw.validate_for(&arch, 4).is_ok());
+        let e = hw.validate_for(&arch, 2).unwrap_err();
+        assert!(e.starts_with("net1:") && e.contains("vCPU"), "{e}");
+        assert_eq!(nic_queue_vectors(2), 6);
+        assert_eq!(nic_queue_vectors(NIC_QUEUES_MAX), 34);
+    }
+
+    #[test]
     fn vm_hardware_validation() {
         let nic = |bridge: &str| VmNic {
             model: NicModel::Virtio,
@@ -2652,6 +2742,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             mtu: None,
+            queues: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,

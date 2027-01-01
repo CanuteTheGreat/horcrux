@@ -433,6 +433,7 @@ pub fn CreateVmPage() -> impl IntoView {
                                     vlan: None,
                                     rate_mbps: None,
                                     mtu: None,
+                                    queues: None,
                                     macvtap_multicast: Default::default(),
                                     pci_slot: None,
                                     pci_bus: None,
@@ -554,6 +555,7 @@ pub fn CreateVmPage() -> impl IntoView {
                     vlan: None,
                     rate_mbps: None,
                     mtu: None,
+                    queues: None,
                     macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
@@ -920,7 +922,7 @@ pub fn CreateVmPage() -> impl IntoView {
                                         }).collect_view()}
                                         <Btn sm=true icon="plus" testid="cv-add-nic" on_click=Callback::new(move |_| {
                                             let b = opts.get_untracked().and_then(|o| o.bridges.first().map(|b| b.name.clone())).unwrap_or_default();
-                                            hardware.update(|h| h.nets.push(VmNic { model: NicModel::Virtio, bridge: b, attach: Default::default(), mac: None, vlan: None, rate_mbps: None, mtu: None, macvtap_multicast: Default::default(), pci_slot: None, pci_bus: None }));
+                                            hardware.update(|h| h.nets.push(VmNic { model: NicModel::Virtio, bridge: b, attach: Default::default(), mac: None, vlan: None, rate_mbps: None, mtu: None, queues: None, macvtap_multicast: Default::default(), pci_slot: None, pci_bus: None }));
                                         })>"Add a network card"</Btn>
                                     </div>
                                     <div class="frm">

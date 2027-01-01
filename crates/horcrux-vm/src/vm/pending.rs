@@ -292,6 +292,14 @@ pub fn classify(
         );
     }
     let restart = |why: &str| (Restart, why.to_string(), None);
+    let blocked_queues = || {
+        (
+            Blocked,
+            "Queues of a network card are set on a stopped VM only: stop the VM, then change them (the tap and the virtio device are made when the VM starts)."
+                .to_string(),
+            None,
+        )
+    };
     match key {
         "name" => (Live, "The name changes now.".into(), None),
         "hardware.cdrom" => (
@@ -363,7 +371,9 @@ pub fn classify(
             let count = cur.hardware.nets.len();
             if idx == count && !new.is_null() {
                 let macvtap = new["attach"] == "macvtap";
-                if macvtap {
+                if !new["queues"].is_null() {
+                    blocked_queues()
+                } else if macvtap {
                     restart("A macvtap card is added after a restart.")
                 } else if !new["mtu"].is_null() {
                     restart("A card with an explicit MTU is added after a restart (the MTU is set when the VM starts).")
@@ -374,6 +384,15 @@ pub fn classify(
                 }
             } else if new.is_null() {
                 restart("A card is removed after a restart.")
+            } else if new["queues"]
+                != cur
+                    .hardware
+                    .nets
+                    .get(idx)
+                    .and_then(|n| n.queues)
+                    .map_or(Value::Null, Value::from)
+            {
+                blocked_queues()
             } else {
                 restart("Changing a card applies after a restart (add a new card to use it now).")
             }
@@ -1347,6 +1366,7 @@ mod tests {
                     vlan: None,
                     rate_mbps: None,
                     mtu: None,
+                    queues: None,
                     macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
@@ -1512,6 +1532,38 @@ mod tests {
         );
         assert_eq!(
             classify("disks.0.size_gb", &c, &json!(5), &caps(&c)).0,
+            ApplyMode::Blocked
+        );
+    }
+
+    /// Queues of a card are never applied to a running VM: adding a card
+    /// with queues or changing the count of one is refused (stop the VM first);
+    /// an unchanged card keeps its ordinary restart-class answer.
+    #[test]
+    fn nic_queues_on_a_running_vm_are_blocked() {
+        let mut c = cfg();
+        assert!(!c.hardware.nets.is_empty());
+        let mut with = serde_json::to_value(&c.hardware.nets[0]).unwrap();
+        with["queues"] = json!(2);
+        let (m, why, _) = classify("hardware.nets.1", &c, &with, &caps(&c));
+        assert_eq!(m, ApplyMode::Blocked, "{why}");
+        assert!(why.contains("stopped VM"), "{why}");
+        let (m, _, _) = classify("hardware.nets.0", &c, &with, &caps(&c));
+        assert_eq!(m, ApplyMode::Blocked);
+        // an edit that leaves the count alone stays a restart-class change
+        let plain = serde_json::to_value(&c.hardware.nets[0]).unwrap();
+        assert_eq!(
+            classify("hardware.nets.0", &c, &plain, &caps(&c)).0,
+            ApplyMode::Restart
+        );
+        c.hardware.nets[0].queues = Some(2);
+        assert_eq!(
+            classify("hardware.nets.0", &c, &with, &caps(&c)).0,
+            ApplyMode::Restart
+        );
+        with["queues"] = json!(3);
+        assert_eq!(
+            classify("hardware.nets.0", &c, &with, &caps(&c)).0,
             ApplyMode::Blocked
         );
     }

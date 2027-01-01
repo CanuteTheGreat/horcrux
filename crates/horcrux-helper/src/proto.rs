@@ -1681,6 +1681,9 @@ pub enum Op {
         bridge: IfName,
         vlan: Option<u16>,
         rate_mbps: Option<u32>,
+        /// Queue pairs (`ip tuntap add ... multi_queue`); absent = a single-queue tap.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queues: Option<u8>,
     },
     /// Remove every tap of the VM.
     TapRemoveAll {
@@ -2856,8 +2859,14 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
             index,
             vlan,
             rate_mbps,
+            queues,
             ..
         } => {
+            if queues.is_some_and(|q| {
+                !(horcrux_common::NIC_QUEUES_MIN..=horcrux_common::NIC_QUEUES_MAX).contains(&q)
+            }) {
+                return Err(ProtoError::Refused("tap queues out of range".into()));
+            }
             if *index as usize >= horcrux_common::MAX_VM_NICS {
                 return Err(ProtoError::Refused("NIC index out of range".into()));
             }

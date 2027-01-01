@@ -224,7 +224,8 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             bridge,
             vlan,
             rate_mbps,
-        } => tap::create(ctx, vm_id, *index, bridge, *vlan, *rate_mbps),
+            queues,
+        } => tap::create(ctx, vm_id, *index, bridge, *vlan, *rate_mbps, *queues),
         Op::TapRemoveAll { vm_id } => tap::remove_all(ctx, vm_id),
         Op::BridgeCreate {
             name,

@@ -508,6 +508,27 @@ Authorization: Bearer <token>
   (Linux virtio-net does; others may ignore it). The Proxmox importer does not carry
   `mtu=` yet, and there is no UI box or CLI option for it, so this is not full
   Proxmox NIC-MTU parity.
+- `queues` (2-16, optional) gives the guest's virtio card that many queue pairs
+  (multiqueue). `PUT /api/vms/:id/config {"cpus": 2, "hardware": {"nets":
+  [{"bridge": "vmbr0", "queues": 2}, {"bridge": "vmbr0"}]}}` gives only net0 two
+  queues. At start Horcrux makes that card's tap with `multi_queue`, and QEMU gets
+  `queues=N` on the tap netdev plus `mq=on,vectors=2N+2` on the `virtio-net-pci`
+  device. Unset = one queue pair, and a card without `queues` is stored and started
+  exactly as before (no key in the JSON, the same argv). Limits: bridged `virtio`
+  cards only (macvtap and e1000/e1000e/rtl8139/vmxnet3 cards with `queues` are
+  refused with 400); the count must be 2-16 and not above the VM's `cpus` (checked
+  whenever the VM is saved, so lowering `cpus` below a card's `queues` is refused
+  too). Stopped VMs only: `PUT /config` on a running VM is refused with 409 as for
+  any network-card change, and the pending-changes editor refuses to add a card
+  with `queues` or to change a card's count while the VM runs (stop it, then
+  change). The VM keeps the value across restarts. Guest activation: the guest
+  starts with one active queue pair. On Linux read the capacity and switch the
+  extra queues on with `ethtool -l eth0` (Pre-set maximums: Combined N) and
+  `ethtool -L eth0 combined N`; the setting is not kept over a reboot, so run it again at boot
+  from the guest's own network configuration (a boot script or a `post-up` line). Only Linux guests were
+  tested. Limitations: the Proxmox importer does
+  not carry `queues=`, there is no UI box or CLI option for it, and the VM's vCPU
+  count is not raised for you.
 - `"attach": "macvtap"` puts the NIC directly on a wired host interface instead
   of a bridge (`bridge` then names that interface, e.g. `{"bridge": "eth0",
   "attach": "macvtap"}`): a macvtap device in bridge mode carrying the NIC's

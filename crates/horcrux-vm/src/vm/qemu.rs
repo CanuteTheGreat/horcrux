@@ -1000,6 +1000,19 @@ fn pos_at(v: &[Option<horcrux_common::pci_layout::PciPos>], i: usize) -> String 
         .unwrap_or_default()
 }
 
+/// The queue-pair count of a bridged virtio card that asks for more than one
+/// (validated at save time); every other card is single-queue, as before.
+pub fn nic_queues(nic: &horcrux_common::VmNic) -> Option<u8> {
+    match (nic.queues, nic.model, nic.attach) {
+        (Some(q), horcrux_common::NicModel::Virtio, horcrux_common::NicAttach::Bridge)
+            if q >= horcrux_common::NIC_QUEUES_MIN =>
+        {
+            Some(q)
+        }
+        _ => None,
+    }
+}
+
 /// Network arguments for `vm`: one tap netdev + NIC device per configured
 /// card (the taps are created and attached to their bridges by
 /// `setup_taps` before QEMU starts), or `-nic none` when the VM has no
@@ -1021,8 +1034,11 @@ fn network_args(
             // this descriptor.
             args.push(format!("tap,id=net{i},fd={}", macvtap_fd(i)));
         } else {
+            let queues = nic_queues(nic)
+                .map(|q| format!(",queues={q}"))
+                .unwrap_or_default();
             args.push(format!(
-                "tap,id=net{i},ifname={},script=no,downscript=no",
+                "tap,id=net{i},ifname={},script=no,downscript=no{queues}",
                 tap_name(&vm.id, i)
             ));
         }
@@ -1036,6 +1052,12 @@ fn network_args(
             (nic.mtu, nic.model, nic.attach)
         {
             dev.push_str(&format!(",host_mtu={mtu}"));
+        }
+        if let Some(q) = nic_queues(nic) {
+            dev.push_str(&format!(
+                ",mq=on,vectors={}",
+                horcrux_common::nic_queue_vectors(q)
+            ));
         }
         dev.push_str(&pos_at(&plan.nets, i));
         if let Some(n) = boot.nic(i) {
@@ -1725,6 +1747,7 @@ impl HostNet {
             // The API does not run as root: the helper makes the tap (named, owned and plugged in by it).
             let (vm_id, bridge, vlan, rate) =
                 (vm.id.clone(), nic.bridge.clone(), nic.vlan, nic.rate_mbps);
+            let queues = nic_queues(nic);
             return helper_call(horcrux_helper::proto::Op::TapCreate {
                 vm_id: helper_vm(&vm_id)?,
                 index: i as u8,
@@ -1732,6 +1755,7 @@ impl HostNet {
                     .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
                 vlan,
                 rate_mbps: rate,
+                queues,
             })
             .await
             .map(|_| ());
@@ -1739,7 +1763,8 @@ impl HostNet {
         let env = self.tap_env();
         let owner = super::isolation::tap_owner(&vm.id);
         let (t2, b2, vlan, rate) = (tap.clone(), nic.bridge.clone(), nic.vlan, nic.rate_mbps);
-        tokio::task::spawn_blocking(move || env.create_tap(&t2, &b2, vlan, rate, owner))
+        let queues = nic_queues(nic);
+        tokio::task::spawn_blocking(move || env.create_tap(&t2, &b2, vlan, rate, queues, owner))
             .await
             .map_err(|e| horcrux_common::Error::System(e.to_string()))?
             .map_err(horcrux_common::Error::System)?;
@@ -3374,6 +3399,7 @@ mod tests {
                 vlan: None,
                 rate_mbps: None,
                 mtu: None,
+                queues: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3401,6 +3427,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             mtu: None,
+            queues: None,
             macvtap_multicast: Default::default(),
             pci_slot: slot,
             pci_bus: None,
@@ -3511,6 +3538,7 @@ mod tests {
                 vlan: None,
                 rate_mbps: None,
                 mtu: None,
+                queues: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3579,6 +3607,7 @@ mod tests {
                     vlan: None,
                     rate_mbps: None,
                     mtu: None,
+                    queues: None,
                     macvtap_multicast: Default::default(),
                     pci_slot: None,
                     pci_bus: None,
@@ -3642,6 +3671,7 @@ mod tests {
                 vlan: Some(20),
                 rate_mbps: None,
                 mtu: None,
+                queues: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3654,6 +3684,7 @@ mod tests {
                 vlan: None,
                 rate_mbps: None,
                 mtu: None,
+                queues: None,
                 macvtap_multicast: Default::default(),
                 pci_slot: None,
                 pci_bus: None,
@@ -3709,6 +3740,68 @@ mod tests {
             diff[0].0,
             "virtio-net-pci,netdev=net1,id=nic1,mac=02:00:00:00:00:02,host_mtu=1400"
         );
+    }
+
+    /// Queues add `queues=N` to that card's netdev and `mq=on,vectors=2N+2` to
+    /// its device, for two distinct cards independently; without `queues`
+    /// the argv is the old one, and a card that is not bridged virtio never
+    /// gets them.
+    #[test]
+    fn queues_add_mq_and_vectors_to_their_own_card_only() {
+        let mut v = vm(VmArchitecture::X86_64, VmDisplay::default());
+        let mk = |mac: &str, q: Option<u8>| {
+            let mut n = nic("br0", None);
+            n.mac = Some(mac.into());
+            n.model = horcrux_common::NicModel::Virtio;
+            n.queues = q;
+            n
+        };
+        v.hardware.nets = vec![mk("02:00:00:00:00:01", None), mk("02:00:00:00:00:02", None)];
+        let rt = super::super::display::DisplayRuntime::plan(&v.disk_path, &v.display).unwrap();
+        let legacy = qemu_command(&v, &rt, true, None).1;
+        let l = legacy.join(" ");
+        assert!(
+            !l.contains("queues=") && !l.contains("mq=") && !l.contains("vectors="),
+            "{l}"
+        );
+        let j = serde_json::to_value(&v.hardware.nets[0]).unwrap();
+        assert!(j.get("queues").is_none(), "{j}");
+
+        v.hardware.nets[0].queues = Some(2);
+        v.hardware.nets[1].queues = Some(4);
+        let a = qemu_command(&v, &rt, true, None).1;
+        assert_eq!(a.len(), legacy.len());
+        let diff: Vec<_> = a
+            .iter()
+            .zip(&legacy)
+            .filter(|(x, y)| x != y)
+            .map(|(x, _)| x.as_str())
+            .collect();
+        assert_eq!(
+            diff,
+            [
+                "tap,id=net0,ifname=TAP0,script=no,downscript=no,queues=2",
+                "virtio-net-pci,netdev=net0,id=nic0,mac=02:00:00:00:00:01,mq=on,vectors=6",
+                "tap,id=net1,ifname=TAP1,script=no,downscript=no,queues=4",
+                "virtio-net-pci,netdev=net1,id=nic1,mac=02:00:00:00:00:02,mq=on,vectors=10",
+            ]
+            .map(|s| s
+                .replace("TAP0", &tap_name(&v.id, 0))
+                .replace("TAP1", &tap_name(&v.id, 1)))
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+        );
+        // only one card with queues: the other keeps its legacy words
+        v.hardware.nets[0].queues = None;
+        let b = qemu_command(&v, &rt, true, None).1;
+        assert_eq!(b.iter().zip(&legacy).filter(|(x, y)| x != y).count(), 2);
+        // a card that is not bridged virtio ignores a stray value (validation refuses it earlier)
+        v.hardware.nets[0].queues = Some(2);
+        v.hardware.nets[0].model = horcrux_common::NicModel::E1000;
+        v.hardware.nets[1].queues = None;
+        let c = qemu_command(&v, &rt, true, None).1.join(" ");
+        assert!(!c.contains("queues=") && !c.contains("mq=on"), "{c}");
     }
 
     #[test]
@@ -4668,6 +4761,7 @@ esac
             vlan,
             rate_mbps: None,
             mtu: None,
+            queues: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
@@ -5705,6 +5799,7 @@ esac
                             vlan: Some(5),
                             rate_mbps: Some(100),
                             mtu: None,
+                            queues: None,
                             macvtap_multicast: Default::default(),
                             pci_slot: None,
                             pci_bus: None,

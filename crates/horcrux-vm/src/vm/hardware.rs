@@ -989,6 +989,7 @@ mod tests {
             vlan: None,
             rate_mbps: None,
             mtu: None,
+            queues: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
@@ -1066,6 +1067,63 @@ mod tests {
             let e = prepare_hardware(&mut bad).expect_err(what).to_string();
             assert!(e.contains("net1"), "{what}: {e}");
         }
+    }
+
+    /// Queues are checked by the same save path against the VM's vCPUs, the
+    /// bounds, the model and the attachment; two cards keep their own counts.
+    #[test]
+    fn nic_queues_are_bounded_by_vcpus_model_and_attachment() {
+        let mut c = cfg(VmHypervisor::Qemu);
+        c.cpus = 4;
+        let (mut a, mut b) = (
+            nic(Some("02:aa:00:00:00:01")),
+            nic(Some("02:aa:00:00:00:02")),
+        );
+        a.queues = Some(2);
+        b.queues = Some(4);
+        c.hardware.nets = vec![a, b];
+        prepare_hardware(&mut c).expect("2 and 4 queues on 4 vCPUs");
+        let json = serde_json::to_string(&c).unwrap();
+        let stored: VmConfig = serde_json::from_str(&json).unwrap();
+        let back = VmManager::new().qemu.vm_from_config(&stored).to_config();
+        assert_eq!(
+            back.hardware
+                .nets
+                .iter()
+                .map(|n| n.queues)
+                .collect::<Vec<_>>(),
+            [Some(2), Some(4)]
+        );
+        type F = Box<dyn Fn(&mut VmConfig)>;
+        let bad: Vec<(&str, F)> = vec![
+            ("zero", Box::new(|c| c.hardware.nets[1].queues = Some(0))),
+            ("one", Box::new(|c| c.hardware.nets[1].queues = Some(1))),
+            (
+                "too many",
+                Box::new(|c| c.hardware.nets[1].queues = Some(17)),
+            ),
+            ("max", Box::new(|c| c.hardware.nets[1].queues = Some(255))),
+            ("above vcpus", Box::new(|c| c.cpus = 3)),
+            (
+                "e1000",
+                Box::new(|c| c.hardware.nets[1].model = NicModel::E1000),
+            ),
+            (
+                "macvtap",
+                Box::new(|c| c.hardware.nets[1].attach = horcrux_common::NicAttach::Macvtap),
+            ),
+        ];
+        for (what, f) in bad {
+            let mut x = stored.clone();
+            f(&mut x);
+            let e = prepare_hardware(&mut x).expect_err(what).to_string();
+            assert!(e.contains("net"), "{what}: {e}");
+        }
+        // the same cards without queues stay valid on one vCPU
+        let mut one = stored.clone();
+        one.cpus = 1;
+        one.hardware.nets.iter_mut().for_each(|n| n.queues = None);
+        assert!(prepare_hardware(&mut one).is_ok());
     }
 
     #[test]

@@ -107,6 +107,7 @@ impl TapEnv {
         bridge: &str,
         vlan: Option<u16>,
         rate_mbps: Option<u32>,
+        queues: Option<u8>,
         owner: Option<(u32, u32)>,
     ) -> Result<(), String> {
         let vlan_aware = self
@@ -127,6 +128,10 @@ impl TapEnv {
             u = uid.to_string();
             g = gid.to_string();
             add.extend(["user", &u, "group", &g]);
+        }
+        if queues.is_some() {
+            // a multiqueue tap: QEMU opens it once per queue pair (`queues=N`)
+            add.push("multi_queue");
         }
         Self::run(&self.ip, &add)?;
         Self::run(&self.ip, &["link", "set", tap, "master", bridge])?;
@@ -160,6 +165,7 @@ pub fn create(
     bridge: &IfName,
     vlan: Option<u16>,
     rate: Option<u32>,
+    queues: Option<u8>,
 ) -> OpResult {
     let tap = horcrux_common::vm_tap_name(vm.as_str(), index as usize);
     // Isolated VM: the tap belongs to its account (the kernel only lets that be set at creation).
@@ -171,7 +177,7 @@ pub fn create(
         None
     };
     ctx.net
-        .create_tap(&tap, bridge.as_str(), vlan, rate, owner)
+        .create_tap(&tap, bridge.as_str(), vlan, rate, queues, owner)
         .map_err(OpError::failed)?;
     Ok(serde_json::json!({"tap": tap}))
 }

@@ -199,6 +199,7 @@ async fn lan_nic(
             vlan: None,
             rate_mbps: None,
             mtu: None,
+            queues: None,
             macvtap_multicast: Default::default(),
             pci_slot: None,
             pci_bus: None,
