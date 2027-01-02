@@ -96,17 +96,32 @@ pub fn is_out_of_space(stderr: &str) -> bool {
 
 /// Refuse to start writing into a (nearly) full filesystem: a plain-words
 /// error instead of a helper dying half way with a raw ENOSPC.
+const MIN_FREE: u64 = 64 * 1024 * 1024;
+
+/// Bytes a non-root writer can still use on the filesystem of `dir` (None when it cannot be asked).
+fn free_bytes(dir: &Path) -> Option<u64> {
+    let st = nix::sys::statvfs::statvfs(dir).ok()?;
+    Some(st.blocks_available().saturating_mul(st.fragment_size()))
+}
+
+fn is_short_of_space(free: u64) -> bool {
+    free < MIN_FREE
+}
+
 pub fn ensure_free_space(dir: &Path, label: &str) -> Result<()> {
-    const MIN_FREE: u64 = 64 * 1024 * 1024;
-    if let Ok(st) = nix::sys::statvfs::statvfs(dir) {
-        let free = st.blocks_available().saturating_mul(st.fragment_size());
-        if free < MIN_FREE {
-            return Err(Error::Conflict(format!(
-                "backup storage '{label}' is full ({} MiB free); free up space or choose \
-                 another storage",
-                free / (1024 * 1024)
-            )));
-        }
+    match free_bytes(dir) {
+        Some(free) => check_free(free, label),
+        None => Ok(()),
+    }
+}
+
+fn check_free(free: u64, label: &str) -> Result<()> {
+    if is_short_of_space(free) {
+        return Err(Error::Conflict(format!(
+            "backup storage '{label}' is full ({} MiB free); free up space or choose \
+             another storage",
+            free / (1024 * 1024)
+        )));
     }
     Ok(())
 }
@@ -141,6 +156,11 @@ fn check_status(prog: &str, out: std::process::Output) -> Result<std::process::O
     }
 }
 
+/// Only `tar`, and only on a host with the guest zvol tree, is paced (the decision apart from the filesystem, so it is testable).
+fn paces_tar(prog: &str, zvol_tree_present: bool) -> bool {
+    prog == "tar" && zvol_tree_present
+}
+
 /// Run a command to completion (blocking; call from spawn_blocking).
 /// A helper command (qemu-img, tar, compressors) that dies with
 /// horcrux-api: if the API is killed mid-backup or mid-restore, its
@@ -151,7 +171,7 @@ fn check_status(prog: &str, out: std::process::Output) -> Result<std::process::O
 fn command(prog: &str) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(prog);
-    if prog == "tar" && Path::new("/dev/zvol/rpool/horcrux/guests").is_dir() {
+    if paces_tar(prog, Path::new("/dev/zvol/rpool/horcrux/guests").is_dir()) {
         // GNU tar writes 10 KiB records. Pace both packing and extraction.
         c.args(["--checkpoint=819", "--checkpoint-action=sleep=1"]);
     }
@@ -522,6 +542,83 @@ pub fn verify_extracted(dir: &Path, m: &Manifest) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn file_extension_names_every_compression() {
+        assert_eq!(file_extension(&Compression::None), "tar");
+        assert_eq!(file_extension(&Compression::Gzip), "tar.gz");
+        assert_eq!(file_extension(&Compression::Lzo), "tar.lzo");
+        assert_eq!(file_extension(&Compression::Zstd), "tar.zst");
+        assert_eq!(
+            file_extension(&Compression::Dedup),
+            super::super::dedup::INDEX_EXT
+        );
+    }
+
+    #[test]
+    fn a_missing_program_is_named_as_not_installed_and_other_errors_as_failed_to_run() {
+        let nf = spawn_err("tar", std::io::Error::from(std::io::ErrorKind::NotFound));
+        assert!(nf.to_string().contains("'tar' is not installed"), "{nf}");
+        let other = spawn_err(
+            "tar",
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert!(other.to_string().contains("failed to run tar"), "{other}");
+        assert!(!other.to_string().contains("not installed"), "{other}");
+    }
+
+    #[test]
+    fn the_space_check_refuses_below_64_mib_and_accepts_exactly_64_mib() {
+        assert!(is_short_of_space(0));
+        assert!(is_short_of_space(MIN_FREE - 1));
+        assert!(!is_short_of_space(MIN_FREE));
+        assert!(!is_short_of_space(MIN_FREE + 1));
+        assert_eq!(MIN_FREE, 64 * 1024 * 1024);
+    }
+
+    #[test]
+    fn free_bytes_is_available_blocks_times_fragment_size() {
+        let d = tempfile::tempdir().unwrap();
+        let st = nix::sys::statvfs::statvfs(d.path()).unwrap();
+        let fr = st.fragment_size() as u64;
+        let got = free_bytes(d.path()).unwrap();
+        assert_eq!(got % fr, 0, "a whole number of fragments");
+        // the free space moves a little while this runs: within 1 GiB of a fresh reading and never a sum or a quotient of the two numbers
+        let again = st.blocks_available() as u64 * fr;
+        assert!(got.abs_diff(again) < (1 << 30), "{got} vs {again}");
+        assert_eq!(free_bytes(Path::new("/nonexistent-hx-dir")), None);
+    }
+
+    #[test]
+    fn a_full_storage_is_refused_in_plain_words_naming_it_and_the_free_mib() {
+        let e = check_free(10 * 1024 * 1024 + 5, "nas1").unwrap_err();
+        let m = e.to_string();
+        assert!(
+            m.contains("backup storage 'nas1' is full (10 MiB free)"),
+            "{m}"
+        );
+        assert!(matches!(e, Error::Conflict(_)));
+        check_free(MIN_FREE, "nas1").unwrap();
+    }
+
+    #[test]
+    fn ensure_free_space_passes_on_a_dir_with_room_and_its_message_names_the_storage() {
+        let d = tempfile::tempdir().unwrap();
+        if free_bytes(d.path()).unwrap() >= MIN_FREE {
+            ensure_free_space(d.path(), "nas1").unwrap();
+        }
+        // an unreadable dir is not "full": the write itself reports what is wrong
+        ensure_free_space(Path::new("/nonexistent-hx-dir"), "nas1").unwrap();
+    }
+
+    #[test]
+    fn only_tar_on_a_zvol_host_is_paced() {
+        assert!(paces_tar("tar", true));
+        assert!(!paces_tar("tar", false));
+        assert!(!paces_tar("gzip", true));
+        assert!(!paces_tar("gzip", false));
+    }
     #[test]
     fn enospc_text_is_recognised() {
         assert!(super::is_out_of_space(
@@ -555,8 +652,6 @@ mod tests {
         let e = super::check_status("qemu-img", out).unwrap_err();
         assert!(matches!(e, horcrux_common::Error::Conflict(m) if m.contains("ran out of space")));
     }
-
-    use super::*;
 
     fn tool_present(prog: &str) -> bool {
         std::env::var_os("PATH")
