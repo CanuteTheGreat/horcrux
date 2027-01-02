@@ -70,7 +70,10 @@ def tree_age_hours(journal, cp, now):
     return None if best is None else (now - best) / 3600.0
 
 
-def classify(plan, held, journal, now, max_hours, allowed=()):
+def classify(plan, held, journal, now, max_hours, allowed=(), no_compile=()):
+    """no_compile: cat/pkg-ver names of ebuilds that only install files (the updater's own compiles() rule, decided on the image): a line in the plan, but nothing is compiled"""
+    skip = {re.sub(r"-\d.*$", "", n) for n in no_compile}
+    allowed = set(allowed) | skip
     raw = {c: (v, k) for c, v, k in compiles(plan) if c not in allowed}
     still = {c: (v, k) for c, v, k in compiles(held) if c not in allowed}
     red, waiting = [], []
@@ -92,7 +95,7 @@ def classify(plan, held, journal, now, max_hours, allowed=()):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True); ap.add_argument("--plan-held", required=True); ap.add_argument("--journal", required=True)
-    ap.add_argument("--tree", default=""); ap.add_argument("--max-hours", type=float, default=24.0); ap.add_argument("--now", type=int, default=int(time.time()))
+    ap.add_argument("--tree", default=""); ap.add_argument("--no-compile", default=""); ap.add_argument("--max-hours", type=float, default=24.0); ap.add_argument("--now", type=int, default=int(time.time()))
     ap.add_argument("--allow", default=os.path.join(HERE, "plain-update-allow.txt")); ap.add_argument("--today")
     a = ap.parse_args(argv)
     allowed = set()
@@ -108,7 +111,13 @@ def main(argv):
         plan = f.read()
     with open(a.plan_held, errors="replace") as f:
         held = f.read()
-    red, waiting = classify(plan, held, journal, a.now, a.max_hours, allowed)
+    nc = []
+    if a.no_compile and os.path.exists(a.no_compile):
+        with open(a.no_compile) as f:
+            nc = [ln.strip() for ln in f if ln.strip()]
+    red, waiting = classify(plan, held, journal, a.now, a.max_hours, allowed, nc)
+    for n in nc:
+        print(f"NOTE {n}: the ebuild only installs files (no compile phase): nothing is compiled on the machine")
     for c, v, age in waiting:
         print(f"WAITS {c}-{v}: its binary is not published yet, the version is {age:.1f} h old in the tree (limit {a.max_hours:.0f} h); an installed system keeps the installed version, compiles nothing")
     tree = ""
