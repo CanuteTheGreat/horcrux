@@ -35,6 +35,7 @@ class T(unittest.TestCase):
         m.STATE = d + "/state/wait-binary.json"
         m.CONF = d + "/autoupdate.conf"
         m.GLSA_DIR = d + "/glsa"
+        m.MAKE_CONF = d + "/etc/portage/make.conf"
         self.plans = []
 
     def tearDown(self):
@@ -186,6 +187,19 @@ class T(unittest.TestCase):
         self.m.security_fix = lambda cp, old, new: True
         st = self.m.apply(plan=self.tree_plan(self.TREE))
         self.assertEqual(st["waiting"], [])
+
+    def test_a_stale_mutter_exclude_of_an_old_image_is_dropped_by_the_sync_hook(self):
+        mc = self.t.name + "/make.conf"
+        self.m.MAKE_CONF = mc
+        open(mc, "w").write('EMERGE_DEFAULT_OPTS="--jobs=4 --usepkg-exclude=x11-wm/mutter --usepkg-exclude=sys-fs/zfs"\nOTHER="x"\n')
+        self.assertEqual(self.m.drop_stale_excludes(), ["x11-wm/mutter"])
+        self.assertEqual(open(mc).read(), 'EMERGE_DEFAULT_OPTS="--jobs=4 --usepkg-exclude=sys-fs/zfs"\nOTHER="x"\n')
+        self.assertEqual(self.m.drop_stale_excludes(), [])          # idempotent
+        open(mc, "w").write('EMERGE_DEFAULT_OPTS="--usepkg-exclude=x11-wm/mutter"\n')
+        self.m.drop_stale_excludes()
+        self.assertEqual(open(mc).read(), 'EMERGE_DEFAULT_OPTS=""\n')
+        self.m.apply(plan=lambda argv: (0, ""))                      # apply() does it before the first plan
+        self.assertNotIn("mutter", open(mc).read())
 
     def test_the_binary_arrives_and_the_hold_goes(self):
         self.run_apply(FFMPEG)
