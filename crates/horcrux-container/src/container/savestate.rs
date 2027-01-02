@@ -695,17 +695,29 @@ const TRANSIENT_DUMP_PAUSE: Duration = Duration::from_millis(1500);
 const TRANSIENT_DUMP_TRIES: u32 = 5;
 
 /// CRIU refuses a dump while a socket still holds unread data or unsent
-/// bytes; both drain by themselves within moments.
-pub(crate) fn is_transient_dump_error(msg: &str) -> bool {
+/// bytes, or while a task is blocked in kernel I/O; all of these pass by
+/// themselves within moments. Returns what the user and the log are told
+/// the reason is, or None when the error is not a passing one.
+pub(crate) fn transient_dump_reason(msg: &str) -> Option<&'static str> {
     let m = msg.to_lowercase();
-    m.contains("socket has data to read")
-        || m.contains("has data to read")
-        || m.contains("unsent data")
+    if m.contains("socket has data to read") || m.contains("has data to read") {
+        Some("a socket of the container holds unread data")
+    } else if m.contains("unsent data") {
+        Some("a socket of the container holds unsent data")
+    } else if m.contains("timeout reached")
+        && m.contains("unseizable non-zombie")
+        && m.contains("found, state d,")
+    {
         // CRIU cannot seize a task blocked in kernel I/O. A generic
         // timeout or a different ptrace failure must still fail immediately.
-        || (m.contains("timeout reached")
-            && m.contains("unseizable non-zombie")
-            && m.contains("found, state d,"))
+        Some("a task of the container is blocked in kernel I/O and cannot be stopped for the dump")
+    } else {
+        None
+    }
+}
+
+pub(crate) fn is_transient_dump_error(msg: &str) -> bool {
+    transient_dump_reason(msg).is_some()
 }
 
 /// Run `attempt` again while it fails with a passing state, as long as the
@@ -744,19 +756,23 @@ where
             Err(e) => e,
         };
         let msg = e.to_string();
-        if !is_transient_dump_error(&msg) {
+        let Some(reason) = transient_dump_reason(&msg) else {
             return Err(e);
-        }
+        };
         let last = tries >= TRANSIENT_DUMP_TRIES || start.elapsed() + pause >= budget;
-        if last || !still_running().await {
+        let running = still_running().await;
+        if last || !running {
+            let state = if running {
+                "the container was not stopped by the failed save and keeps running"
+            } else {
+                "the container is no longer running, so the save is not repeated"
+            };
             return Err(Error::System(format!(
-                "{msg} (CRIU encountered a transient condition; tried {tries} time(s) within {} s and it did not clear)",
+                "{msg} (the save failed because {reason}; tried {tries} time(s) within {} s and it did not clear; {state})",
                 budget.as_secs()
             )));
         }
-        tracing::warn!(
-            "container dump met a transient condition (try {tries}); trying again: {msg}"
-        );
+        tracing::warn!("container dump failed because {reason} (try {tries}); trying again: {msg}");
         tokio::time::sleep(pause).await;
     }
 }
@@ -1500,6 +1516,8 @@ mod tests {
         let e = r.unwrap_err().to_string();
         assert_eq!(n.load(Ordering::SeqCst), TRANSIENT_DUMP_TRIES);
         assert!(e.contains("tried 5 time(s)"), "{e}");
+        assert!(e.contains("holds unread data"), "{e}");
+        assert!(e.contains("keeps running"), "{e}");
         let n = AtomicU32::new(0);
         let r: Result<()> = retry_transient_dump(
             Duration::from_secs(30),
@@ -1526,8 +1544,26 @@ mod tests {
             || async { false },
         )
         .await;
-        assert!(r.is_err());
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains("no longer running"), "{e}");
+        assert!(!e.contains("keeps running"), "{e}");
         assert_eq!(n.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn dump_reasons_are_named() {
+        assert_eq!(
+            transient_dump_reason(
+                "Error (criu/sk-netlink.c:77): netlink: The socket has data to read"
+            ),
+            Some("a socket of the container holds unread data")
+        );
+        assert!(transient_dump_reason("Unseizable non-zombie 1 found, state R").is_none());
+        assert!(transient_dump_reason(
+            "Timeout reached. Try to interrupt: 0; Unseizable non-zombie 3292 found, state D, err -1/4"
+        )
+        .unwrap()
+        .contains("blocked in kernel I/O"));
     }
 
     #[tokio::test]

@@ -205,11 +205,24 @@ def unread_netlink_step(rt, rounds=1):
                        "kill -STOP $(cat /tmp/ipmon.pid); ip addr add 10.77.0.1/32 dev lo; ip addr del 10.77.0.1/32 dev lo; sleep 1")
         n0, m0 = rt.read()
 
+        # CRIU's own words for the condition: they stay in the API log whatever our warning says about the retry
+        unread_seen = "grep -c 'socket has data to read' /tmp/api.log || true"
+        before = int(sh(unread_seen, rc_ok=True) or 0)
+
         def drain():
-            # the helper reads its queued events 4 s after the shutdown began. req(expect=None) never exits the process (fail() would
-            # end only this thread on the first refused exec: the container is frozen while a dump runs)
-            time.sleep(4)
+            # The helper reads its queued events only AFTER the first dump has failed on them (CRIU's line is in the API log), so the
+            # condition is met for certain, however slow the host is. If no dump ever fails (45 s), it reads anyway and the check
+            # below says the condition was never met. req(expect=None) never exits the process (fail() would end only this thread on
+            # the first refused exec: the container is frozen while a dump runs)
+            if rt.name == "incus":
+                end = time.time() + 45
+                while time.time() < end and not stopped.is_set() and int(sh(unread_seen, rc_ok=True) or 0) <= before:
+                    time.sleep(0.2)
+            else:  # the other runtimes do not fail the first dump: a fixed moment after the shutdown began, as before
+                time.sleep(4)
             for _ in range(60):
+                if stopped.is_set():  # the shutdown is over: the container is saved and stopped, nothing left to read
+                    return
                 try:
                     st, _b = req("POST", f"/containers/{rt.id}/exec", {"command": ["sh", "-c", "kill -CONT $(cat /tmp/ipmon.pid)"]},
                                  expect=None, timeout=20)
@@ -218,16 +231,17 @@ def unread_netlink_step(rt, rounds=1):
                 except Exception:  # noqa: BLE001
                     pass
                 time.sleep(0.5)
+        stopped = threading.Event()
         th = threading.Thread(target=drain)
-        before = sh("grep -c 'socket with unread data' /tmp/api.log || true", rc_ok=True)
         th.start()
         out = host_stop()
+        stopped.set()
         th.join()
         log("guests stop:\n  " + out.replace("\n", "\n  "))
         check("saved container" in out and "State could not be saved" not in out,
               f"{rt.name}: the shutdown saved the container although a socket held unread data at first")
         check(rt.stopped(), f"{rt.name}: stopped by the save")
-        seen = ("trying again" in out) or sh("grep -c 'socket with unread data' /tmp/api.log || true", rc_ok=True) != before
+        seen = int(sh(unread_seen, rc_ok=True) or 0) > before
         if rt.name == "incus":  # lxc-checkpoint saves this container at once (its CRIU run does not trip over the stopped reader)
             check(seen, f"{rt.name}: the first dump really met the unread data (and was tried again)")
         else:
