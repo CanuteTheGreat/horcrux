@@ -24,7 +24,9 @@ static COUNTER: AtomicU64 = AtomicU64::new(0);
 const TRIES: usize = 64;
 
 /// 64 random bits from the kernel. Falls back to /dev/urandom; if both fail the error is returned, never a guess.
+#[cfg(unix)]
 fn random64() -> io::Result<u64> {
+    use std::io::Read;
     let mut b = [0u8; 8];
     // the libc crate has getrandom on Linux and Android only; macOS, iOS and the BSDs take the /dev/urandom way below
     // (console clients build this crate for macOS and iOS: runs 76257, 76276)
@@ -36,22 +38,17 @@ fn random64() -> io::Result<u64> {
             return Ok(u64::from_le_bytes(b));
         }
     }
-    #[cfg(unix)]
-    {
-        use std::io::Read;
-        File::open("/dev/urandom")?.read_exact(&mut b)?;
-        Ok(u64::from_le_bytes(b))
-    }
-    #[cfg(not(unix))]
-    {
-        // Windows: std seeds RandomState from the system's random generator (BCryptGenRandom)
-        use std::hash::{BuildHasher, Hasher};
-        b = std::collections::hash_map::RandomState::new()
-            .build_hasher()
-            .finish()
-            .to_le_bytes();
-        Ok(u64::from_le_bytes(b))
-    }
+    File::open("/dev/urandom")?.read_exact(&mut b)?;
+    Ok(u64::from_le_bytes(b))
+}
+
+/// Windows: std seeds RandomState from the system's random generator (BCryptGenRandom).
+#[cfg(not(unix))]
+fn random64() -> io::Result<u64> {
+    use std::hash::{BuildHasher, Hasher};
+    Ok(std::collections::hash_map::RandomState::new()
+        .build_hasher()
+        .finish())
 }
 
 /// `<counter>.<random>`: unique inside the process and unguessable from outside.
