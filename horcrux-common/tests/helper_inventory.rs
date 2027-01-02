@@ -228,6 +228,8 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-helper/src/ops/nas.rs", "GUARDED: only the account and ACL tools of the NAS ops (useradd, usermod, userdel, groupadd, groupdel, gpasswd, chpasswd, smbpasswd, pdbedit, setfacl, nfs4_setfacl, getfacl), chosen by the typed op, arguments validated, secrets on stdin, deadline and process group"),
     ("crates/horcrux-nas/src/nas/privops.rs", "QUERY: the one `probe` function with a fixed program list for unprivileged queries (smartctl only as --scan --json)"),
     ("crates/horcrux-nas/src/nas/auto.rs", "STORAGE: only `zfs` (snapshot, destroy, list, send, recv) and `ssh`; send | recv streams through the pipe in fixed buffers (zfs send/recv memory does not grow with the stream), ssh only carries it; names are validated, no shell"),
+    ("crates/horcrux-nas/src/nas/scheduler.rs", "RUNTIME: the script of a custom job: the absolute path of an executable file (`sysutil::script_path`: no blanks, not world-writable), run directly as the API account, never through a shell"),
+    ("crates/horcrux-nas/src/nas/storage/replication.rs", "RUNTIME: the pre/post script of a replication task (same rule as the scheduler's custom job); the rsync/ssh/zfs lines use fixed program names"),
     ("crates/horcrux-nas/src/nas/services/s3.rs", "SERVICE: S3 gateway started as a service"),
     ("crates/horcrux-netvm/src/zones.rs", "QUERY: ip/nft"),
     ("crates/horcrux-sdn/src/sdn/cni.rs", "QUERY: CNI plugin binary, short-lived"),
