@@ -48,6 +48,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+import hx_android_host as H   # system ANR dialogs, the "host too slow" result (NOT RUN, exit 75)
 
 NODE = os.environ.get("HXA_NODE", "https://127.0.0.1:8006")
 # the node as the device reaches it (emulator: the host is 10.0.2.2)
@@ -480,8 +481,15 @@ def dismiss_anr():
             ANR_SEEN.append(time.time())
             n = save_anr_evidence(f"dialog{len(ANR_SEEN)}")
             print(f"DEBUG ANR dialog on screen (evidence in anr/dialog{len(ANR_SEEN)}-*, {n} log lines)", flush=True)
+        # shared rule (hx_android_host.py): a dialog of our own app is never answered (the own-ANR check below stays red);
+        # one of another package is answered with Wait and counted; the third one ends the run as NOT RUN: host too slow (exit 75)
+        owner = H.anr_owner(H.focus_title(lambda *a: adb(*a, check_rc=False)))
+        if owner == PKG:
+            return
+        H.SYSTEM_ANRS.append((time.time(), owner or "?"))
         adb("shell", "input", "keyevent", "KEYCODE_BACK", check_rc=False)
         time.sleep(2)
+        H.check_too_many(OUT)
 
 
 def start_app(**extra):

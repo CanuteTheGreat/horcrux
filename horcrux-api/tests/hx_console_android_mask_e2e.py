@@ -16,6 +16,7 @@ FLAG_SECURE, the saved state, and does all of it again after a rotation.
 Exit 0 = all checks passed. Screenshots land in HXA_OUT (mask-*.png).
 """
 import os, re, subprocess, sys, time
+import hx_android_host as H   # system ANR dialogs, the 'host too slow' result (NOT RUN, exit 75)
 
 ADB = os.environ.get("HXA_ADB", "adb")
 OUT = os.environ.get("HXA_OUT", "/tmp/hxa-mask")
@@ -31,7 +32,8 @@ def check(cond, what):
         FAILS.append(what)
 
 
-def adb(*a, timeout=60):
+def adb(*a, timeout=60, check_rc=False):
+    """One adb call; the output (check_rc is accepted for the callers shared with hx_console_android_e2e.py: a failing adb never raises here)."""
     return subprocess.run([ADB, *a], capture_output=True, text=True, timeout=timeout).stdout
 
 
@@ -77,15 +79,31 @@ def dump():
     return nodes
 
 
+def tap_wait():
+    """Tap the Wait button of an 'isn't responding' dialog; False when the dialog shows none."""
+    for n in dump():
+        if n.get("text") == "Wait" and n.get("package") == "android":
+            tap(n)
+            return True
+    return False
+
+
+def close_foreign_anr(nodes=None):
+    """True when an ANR dialog of ANOTHER package was on top and is closed now (recorded; the third one ends the run as NOT RUN)."""
+    return H.close_system_anr(adb, PKG, tap_wait, OUT)
+
+
+def step(fn):
+    """fn() once; when a foreign ANR dialog covered it, it is closed and fn() runs again (at most 3 runs)."""
+    return H.retrying(adb, PKG, fn, 3, tap_wait, OUT)
+
+
 def find(rid, timeout=90):
     end = time.time() + timeout
     while time.time() < end:
         nodes = dump()
-        # a slow CI emulator may show "System UI isn't responding": wait on it, it is not the app
-        dlg = [n for n in nodes if n.get("text") == "Wait" and n.get("package") == "android"]
-        if dlg:
-            tap(dlg[0])
-            time.sleep(1)
+        # a slow CI emulator may show "System UI isn't responding": wait on it, it is not the app (recorded; our own app's is left)
+        if close_foreign_anr(nodes):
             continue
         for n in nodes:
             if n.get("resource-id", "").endswith(":id/" + rid):
@@ -99,9 +117,8 @@ def find_desc(desc, timeout=90):
     end = time.time() + timeout
     while time.time() < end:
         nodes = dump()
-        dlg = [n for n in nodes if n.get("text") == "Wait" and n.get("package") == "android"]
-        if dlg:
-            tap(dlg[0]); time.sleep(1); continue
+        if close_foreign_anr(nodes):
+            continue
         for n in nodes:
             if n.get("content-desc") == desc:
                 return n
@@ -262,15 +279,10 @@ def failure_evidence(tag):
 
 def anr_dialog_up():
     """A "... isn't responding" dialog (run 18285: com.android.systemui, again and again on a starved emulator) takes
-    the window focus: keys typed meanwhile go to the dialog, not to the field. A user taps Wait; so does the test."""
-    win = adb("shell", "dumpsys", "window")
-    if not any("Application Not Responding" in l for l in win.splitlines() if "mCurrentFocus" in l):
-        return False
-    for n in dump():
-        if n.get("text") == "Wait" and n.get("package") == "android":
-            tap(n)
-    time.sleep(2)
-    return True
+    the window focus: keys typed meanwhile go to the dialog, not to the field. A user taps Wait; so does the test.
+    Run 76924: the same dialog covered the Show and Hide steps; those are repeated through step() now. A dialog of our own
+    app is never closed (the own-ANR check at the end turns it red)."""
+    return close_foreign_anr()
 
 
 def field_has_focus(limit):
@@ -375,7 +387,7 @@ def toggle(desc, pred, first=None):
     return node
 
 
-pw2 = toggle("Show password", lambda t: t == SECRET, first=btn)
+pw2 = step(lambda: toggle("Show password", lambda t: t == SECRET, first=btn))
 def toggle_evidence(tag, node):
     """A red Show/Hide step (runs 75003, 75518, 76020: the field empty after an eye-button tap; the app never saves the
     password, so a re-created activity looks like this): the activity events of the system (create, destroy, restart,
@@ -393,7 +405,7 @@ p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
 check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
       f"Show reveals the password on purpose (text equals what was typed; dark ink in the text row changes by {d_shown})")
-pw3 = toggle("Hide password", masked_text)
+pw3 = step(lambda: toggle("Hide password", masked_text))
 if pw3 is None or not masked_text(pw3.get("text", "")):
     toggle_evidence("hide", pw3)
 p_hidden = emu_shot("mask-3-hidden-again")
@@ -402,21 +414,21 @@ check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None 
       f"Hide masks it again (displayed text bullets; ink differs {d_hidden} from the masked one, {d_shown} when shown)")
 
 # rotation (the activity keeps its views; text stays and must stay masked)
-rot = rotate(1)
+rot = step(lambda: rotate(1))
 check(rot == 1, f"the device really is in landscape now (rotation {rot})")
-pl = settled(masked_text)
+pl = step(lambda: settled(masked_text))
 check(pl is not None and masked_text(pl.get("text", "")), "after rotating to landscape the password is still there and still masked")
 emu_shot("mask-4-landscape")
 # shown on purpose, rotate back: Show state must not leak into the app switcher: leave the app, come back
 tap(find_desc("Show password"))
 time.sleep(1)
-rot = rotate(0)
+rot = step(lambda: rotate(0))
 check(rot == 0, f"and back in portrait (rotation {rot})")
 adb("shell", "input", "keyevent", "KEYCODE_HOME")
 time.sleep(2)
 adb("shell", "am", "start", "-W", "-n", f"{PKG}/.MainActivity")
 time.sleep(2)
-pb = settled(masked_text)
+pb = step(lambda: settled(masked_text))
 check(pb is not None and masked_text(pb.get("text", "")), "after leaving the app while it was shown, it comes back masked")
 emu_shot("mask-5-back-masked")
 
@@ -443,5 +455,11 @@ check(secure_flag() in (False, None) and len(screencap()) > 1000, "FLAG_SECURE i
 log = adb("logcat", "-d", timeout=120)
 check(SECRET not in log, "the password is not in logcat")
 
+# our own app: an ANR or a crash is always red (a dialog of another package was closed above and counted, never this)
+own = [l for l in adb("logcat", "-b", "events", "-d", "-t", "5000", timeout=120).splitlines() if "am_anr" in l and PKG in l]
+crash = [l for l in adb("logcat", "-b", "crash", "-d", timeout=120).splitlines() if "FATAL EXCEPTION" in l or PKG in l][:3]
+check(not own and not H.OWN_ANR_DIALOGS and not crash,
+      f"the app itself never hit an ANR or a crash during the run (am_anr {own[:2]}, dialogs {H.OWN_ANR_DIALOGS[:2]}, crash {crash[:2]}); "
+      f"system ANR dialogs closed: {len(H.SYSTEM_ANRS)}")
 print("RESULT", "PASS" if not FAILS else f"FAIL {len(FAILS)}", flush=True)
 sys.exit(1 if FAILS else 0)

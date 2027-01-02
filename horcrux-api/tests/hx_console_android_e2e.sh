@@ -63,7 +63,9 @@ ADB="$SDK/platform-tools/adb"
 mkdir -p "$ANDROID_AVD_HOME"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxa -k "$IMG" -d pixel_6 --force >/dev/null
 # landscape-sized screen like a phone turned sideways is not needed: portrait phone defaults
-EMU_CORES=${HXA_CORES:-$(( $(nproc) >= 6 ? 4 : 2 ))}
+. "$HERE/android-emulator-lib.sh"
+hxa_capacity_gate "$HERE" "$OUT"     # a host without idle cores: NOT RUN (exit 75), not a red
+EMU_CORES=$(hxa_emu_cores)
 # Memory is sized from what this job may really use (a CI job's cgroup limit, 6 GB on
 # the kvm runner, not the host's RAM): the emulator and the Debian guest are anonymous
 # memory, and the rest of the limit is the page cache of the mmap'd system and disk
@@ -180,6 +182,7 @@ for i in $(seq 1 150); do
   [ "$quiet" -ge 6 ] && break
 done
 echo "settle: guest idle ${idle:-?}% after $i samples (quiet streak $quiet)"
+[ "$quiet" -ge 6 ] || hxa_not_run "$OUT" "the emulator did not settle (guest idle ${idle:-?}%, quiet streak $quiet of 6 after $i samples)"
 "$ADB" exec-out screencap -p > "$OUT/booted.png" 2>/dev/null || true
 echo "ok - Android $API_LEVEL emulator booted ($("$ADB" shell getprop ro.product.model | tr -d '\r'))"
 # The app reaches the node as 10.0.2.2 over the emulator's own network. Run 66045:

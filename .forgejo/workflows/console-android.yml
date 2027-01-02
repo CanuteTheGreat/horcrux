@@ -22,6 +22,10 @@ on:
       - 'horcrux-api/tests/hx_console_android_e2e.*'
       - 'horcrux-api/tests/hx_console_android_frames_*'
       - 'horcrux-api/tests/hx_console_android_mask_e2e.*'
+      - 'horcrux-api/tests/hx_android_host.py'
+      - 'horcrux-api/tests/test_hx_android_host.py'
+      - 'horcrux-api/tests/android-emulator-lib.sh'
+      - 'ci/wait-for-capacity.sh'
       - 'crates/horcrux-guest-tools/**'
       - 'ci/linux-test-image.py'
       - 'ci/build-guest-tools-*.sh'
@@ -62,6 +66,9 @@ jobs:
     runs-on: kvm-x86_64
     container: catthehacker/ubuntu:act-26.04
     timeout-minutes: 170  # was 150: no fixed clock short of the runner's limit; a stalled job is ended by the stall guard
+    env:
+      # ONE waiting budget (40 min) for the idle cores of all emulator steps of this job (ci/wait-for-capacity.sh, the rule shared with etphonehome)
+      CAPACITY_STATE: /tmp/hxa-capacity.state
     steps:
       - uses: actions/checkout@v4
       - name: Job stall guard (no output, CPU or file change for 45 min ends the job, naming the last step)
@@ -151,6 +158,9 @@ jobs:
           # the R8-shrunk release build (debug-signed here; Play builds use the upload key)
           ./gradlew --no-daemon -PreleaseDebugSigned=true assembleRelease lintRelease
 
+      - name: Emulator journey helpers (system ANR rule, NOT RUN) unit tests
+        run: cd horcrux-api/tests && python3 -m unittest test_hx_android_host
+
       - name: The password field is masked on a real emulator screen (also after rotation)
         run: |
           set -o pipefail
@@ -176,6 +186,15 @@ jobs:
             horcrux-mobile-android/app/build/outputs/apk/debug/app-debug.apk 2>&1 | tee /tmp/hxa-frames.log
           grep -E '^PROOF' /tmp/hxa-frames.log || true
 
+      - name: A run that was not judged says so (NOT RUN is neither green nor a failure of the app)
+        if: always()
+        run: |
+          # hx_android_host.py / android-emulator-lib.sh end a run on a starved host with exit 75 and a NOT-RUN marker (no idle cores,
+          # the emulator did not settle, three system ANR dialogs). Name it at the end of the log once: the landing train reruns such a job.
+          for d in /tmp/hxa-mask /tmp/hxa-e2e /tmp/hxa-frames; do
+            [ -f "$d/NOT-RUN" ] && echo "NOT RUN: host too slow: $(cat "$d/NOT-RUN"): none of the checks after it ran; rerun on a quieter host"
+          done
+          true
       - name: Evidence (APK, screenshots, logs)
         if: always()
         uses: actions/upload-artifact@v3
