@@ -30,6 +30,7 @@ members = [
     "horcrux-desktop",
     "crates/horcrux-guest-tools",
     "crates/horcrux-viewer",
+    "crates/horcrux-occ-win",
     "horcrux-api/horcrux-ui",
     "horcrux-api/horcrux-ui/crates/base",
     "horcrux-api/horcrux-ui/crates/pages",
