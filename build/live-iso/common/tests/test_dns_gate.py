@@ -100,6 +100,20 @@ class DnsGate(unittest.TestCase):
         self.assertIn('"VARDIR root:unbound:750" in o3', src)
         self.assertLess(src.index("TIGHTEN_UNBOUND_VAR, 200"), src.index("dns-answers-with-var-0750-after-unbound-restart"))
 
+    def test_the_keep_marker_does_not_count_as_a_file_in_the_directory(self):
+        # run 75515: keepdir leaves .keep_net-dns_unbound-0 in /etc/unbound/var; "empty" never held and the directory stayed 0770
+        import tempfile
+        src = open(os.path.join(COMMON, "qemu-test.py")).read()
+        cond = "find $d -mindepth 1 ! -name '.keep*'"
+        self.assertIn(cond, src)
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, ".keep_net-dns_unbound-0"), "w").close()
+            r = subprocess.run(["sh", "-c", 'test -z "$(find %s -mindepth 1 ! -name \'.keep*\')" && echo TIGHTEN' % d], capture_output=True, text=True)
+            self.assertIn("TIGHTEN", r.stdout)
+            open(os.path.join(d, "root-anchors.txt"), "w").close()
+            r = subprocess.run(["sh", "-c", 'test -z "$(find %s -mindepth 1 ! -name \'.keep*\')" && echo TIGHTEN' % d], capture_output=True, text=True)
+            self.assertNotIn("TIGHTEN", r.stdout)
+
     def test_the_gate_runs_after_the_last_restart_of_patronus_only(self):
         src = open(os.path.join(COMMON, "qemu-test.py")).read()
         i = src.index("                if n == a.restarts:\n                    if a.project == \"patronus\":\n                        self.dns_gate()")

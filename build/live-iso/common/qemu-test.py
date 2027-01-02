@@ -2834,7 +2834,7 @@ class Runner:
         else:
             self.step("dnssec-validates-after-restart", "DNSSEC-AD-OK" in o, flat)
         # Run 74753: the image was older than the repair, so the gate above ran with /etc/unbound/var still 0770 and proved nothing about the tightened mode. Put the
-        # directory in the state the product package leaves (pkg_postinst: root:unbound 0750 when empty), restart unbound, ask again. An image that already has 0750
+        # directory in the state the product package leaves (pkg_postinst: root:unbound 0750 when it holds nothing but the .keep_* marker), restart unbound, ask again. An image that already has 0750
         # (built after the image gate) passes through the same steps unchanged.
         rc, o2 = self._b64run("sh", TIGHTEN_UNBOUND_VAR, 200)
         self.step("unbound-var-is-root-unbound-0750", "VAR-0750" in o2, re.sub(r"\s+", " ", o2).strip()[-240:])
@@ -3311,10 +3311,10 @@ echo UPDATER-DONE
 
 
 
-# What pkg_postinst of the product package does to /etc/unbound/var (same condition: empty directory), then a restart of unbound on either init and a wait for the process
+# What pkg_postinst of the product package does to /etc/unbound/var (same condition: no file but Portage's .keep_* marker), then a restart of unbound on either init and a wait for the process
 TIGHTEN_UNBOUND_VAR = r"""
 d=/etc/unbound/var
-if [ -d $d ] && [ -z "$(ls -A $d 2>/dev/null)" ]; then chown root:unbound $d && chmod 0750 $d; fi
+if [ -d $d ] && [ -z "$(find $d -mindepth 1 ! -name '.keep*' 2>/dev/null)" ]; then chown root:unbound $d && chmod 0750 $d; fi
 echo "VAR $(stat -c %U:%G:%a $d 2>&1)"
 [ "$(stat -c %a $d 2>/dev/null)" = 750 ] && echo VAR-0750
 if [ -d /run/systemd/system ]; then systemctl restart unbound; else rc-service unbound restart; fi
