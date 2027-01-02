@@ -14,6 +14,7 @@ S="${WORKDIR}"
 #   While that fallback is active In-series does not stop a new series (0.1 -> 0.2 must come); a chosen track that has builds keeps the series rule, None stays None.
 #   `horcrux updates` and the web page name a newer build that is not installed and why (status.json "pending"). pkg_postinst applies the policy at once and, when it
 #   now lets a newer manager through, says "run the update once more" and makes the next hourly run due (run-again).
+# -r24 (upgrade-path-nightly 77171): the sync hook also drops the stale --usepkg-exclude=x11-wm/mutter of an old image's make.conf (horcrux-wait-binary drop_stale_excludes), so the first plain update plans mutter as a binary.
 # -r21 (an owner desktop, 2026-12-31, quiet post-sync hooks): 65-horcrux-wait-binary runs `horcrux-wait-binary apply --quiet` (one line with name, reason and date only when something is
 #   held that was not held before; only what really COMPILES here is held: never a -bin, QA_PREBUILT, a file-only package or anything of our overlay; pkg_postinst releases an old hold; horcrux-autoupdate repairs the GNOME keyring PAM stack after etc-update), the plan runs in a clean environment (Portage's hook environment made it fail where a shell's did not) and a plan that does not resolve names its
 #   first useful line. 50-horcrux-md5-cache marks a repository with a generated md5-cache `volatile = true` (/etc/portage/repos.conf/zz-horcrux-volatile.conf):

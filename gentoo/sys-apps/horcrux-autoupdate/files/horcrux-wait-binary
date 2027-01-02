@@ -305,11 +305,36 @@ def say(waiting, ts=None):
     return f"{n} update{'s' if n != 1 else ''} wait{'s' if n == 1 else ''} for {'its' if n == 1 else 'their'} ready-made package ({names}): it would be compiled here, and no binary for this machine's USE is published yet; the installed version stays and it is taken when the binary is published, at the latest after {conf_days()} days"
 
 
+# ---------------------------------------------------------------- stale excludes of an older image
+
+MAKE_CONF = ROOT + "/etc/portage/make.conf"
+STALE_EXCLUDES = ("x11-wm/mutter",)     # --usepkg-exclude entries that older images wrote and that horcrux-repo-config (r21) removes: the binhost's build carries the ScreenCast patch
+
+
+def drop_stale_excludes():
+    """The plain update of an OLD image plans x11-wm/mutter as a compile (its make.conf still says --usepkg-exclude=x11-wm/mutter) until horcrux-repo-config r21 is installed, and
+    that package is itself part of the same update. Every sync runs this hook, so the entry goes before the first plan (upgrade-path-nightly 77171: 'no-source-build-of-a-published-binary
+    CAUSE=real: x11-wm/mutter-50.6'). Same edit as the package's pkg_postinst, idempotent. Returns the dropped entries."""
+    try:
+        text = open(MAKE_CONF).read()
+    except OSError:
+        return []
+    dropped, out = [], text
+    for cp in STALE_EXCLUDES:
+        new = re.sub(r" ?--usepkg-exclude=" + re.escape(cp) + r"(?=[ \"'])", "", out)
+        if new != out:
+            dropped.append(cp); out = new
+    if dropped:
+        write_atomic(MAKE_CONF, out)
+    return dropped
+
+
 # ---------------------------------------------------------------- apply
 
 def apply(manual=False, plan=sh):
     days = conf_days()
     t = now()
+    drop_stale_excludes()
     seen_prev = load_state().get("seen", {})
     seen = {}
     st = {"checked": t, "waiting": [], "not_held": [], "days": days}

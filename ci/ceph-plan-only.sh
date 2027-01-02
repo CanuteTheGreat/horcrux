@@ -52,7 +52,10 @@ docker exec "$c" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc 
 docker cp "$c":/r/tmp/plan.txt "$out/$label.plan.txt"
 docker cp "$c":/r/tmp/update.log "$out/$label.update.log" || true
 plan="$out/$label.plan.txt"
-grep -q "^\[ebuild\|^\[binary" "$plan" || { echo "FAIL $label: the plan did not resolve"; tail -20 "$plan"; exit 1; }
+grep -q "^\[ebuild\|^\[binary" "$plan" || { echo "FAIL $label: the plan did not resolve"
+	# the blocker first: emerge names it near the TOP of its output (the last lines are only the chain "dependency required by ..."), run 77306 showed the tail and hid it
+	echo "--- blocker lines (emerge's own words):"; grep -n -E '^!!! |^emerge: |^- [a-z0-9-]+/|Change USE|\(dependency required by|masked by|The following |REQUIRED_USE|slot conflict|^\[blocks' "$plan" | head -30 | cut -c1-400
+	echo "--- last 20 lines:"; tail -20 "$plan"; exit 1; }
 if grep -q "Problems have been detected\|masked or don't exist\|^!!! " "$plan"; then echo "FAIL $label: the plan reports a problem"; grep -n "^!!! \|Problems" "$plan" | head; exit 1; fi
 nb=$(grep -c "^\[binary" "$plan" || true)
 src=$(grep "^\[ebuild" "$plan" | grep -v "::horcrux\|::canutethegreat-overlay" || true)
