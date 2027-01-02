@@ -128,14 +128,19 @@ class FirstbootResume(unittest.TestCase):
                 os.remove(link)
             os.symlink(ns, link)
         self.env["FIRSTBOOT_PROC"] = base
-        self.script(os.path.join(self.t.name, "bin", "pgrep"), '[ -e "$FAKE/busy" ] && [ "$2" = emaint ] && { echo %d; exit 0; }; exit 1' % pid)
+        self.script(os.path.join(self.t.name, "bin", "pgrep"), '[ -e "$FAKE/busy" ] && [ "$2" = emaint ] && { touch "$FAKE/pgrep-saw-it"; echo %d; exit 0; }; exit 1' % pid)
 
     def test_the_tree_sync_waits_for_an_emaint_or_emerge_of_somebody_else(self):
         # migrate-old-installs 64276: an owner's `emaint sync` and this script's emerge-webrsync rewrote one tree together and left it without its profiles
         self.fake_proc(4242, 1)      # same mount namespace as the first boot: this system's own emaint
         open(self.f("busy"), "w").close()
         p = self.start()
-        time.sleep(2.5)
+        # wait for the condition, not for a time: the script has seen the emaint (its pgrep answered) once the flag exists, however slow the host is
+        end = time.time() + 300
+        while not os.path.exists(self.f("pgrep-saw-it")) and time.time() < end and p.poll() is None:
+            time.sleep(0.05)
+        self.assertTrue(os.path.exists(self.f("pgrep-saw-it")), "the first boot never looked for another emaint")
+        time.sleep(1.5)   # the script sleeps FIRSTBOOT_YIELD_STEP=1 between looks: a sync that ignored the emaint would have started by now
         self.assertEqual(self.count("webrsync"), 0, "the tree sync started while an emaint ran")
         os.remove(self.f("busy"))
         out, _ = p.communicate(timeout=60)
