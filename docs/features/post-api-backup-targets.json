@@ -122,7 +122,8 @@
   "route": "POST /api/backup-targets",
   "web": {
     "ui2/pages/backups/add.rs#add_backup_target": [
-      "value=\"\""
+      "value=\"\"",
+      "value=\"256\""
     ]
   }
 }

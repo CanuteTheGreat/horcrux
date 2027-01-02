@@ -101,7 +101,8 @@
   "route": "GET /api/backup-targets",
   "web": {
     "ui2/pages/backups/add.rs#list_backup_targets": [
-      "value=\"\""
+      "value=\"\"",
+      "value=\"256\""
     ]
   }
 }

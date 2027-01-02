@@ -38,6 +38,8 @@ pub fn RetentionFields(
         {field("t-keep-last", "Keep the newest N backups", "empty = rule off (both empty = keep everything)", keep_last)}
         {field("t-keep-days", "Keep backups for N days", "empty = rule off; the newest backup is always kept", keep_days)}
         {field("t-lock-days", "Object lock: retain each object N days", "empty = off; the bucket needs object lock", lock_days)}
-        {field("t-sample", "Nightly verify: MiB to download and hash", "256; 0 = cheap check only", sample_mb)}
+        <label for="t-sample">"Nightly verify: MiB to download and hash"</label>
+        <input id="t-sample" class="in" type="text" value="256" placeholder="256; 0 = cheap check only" data-testid="t-sample" autocomplete="off"
+            prop:value=move || sample_mb.get() on:input=move |e| sample_mb.set(event_target_value(&e))/>
     }
 }
