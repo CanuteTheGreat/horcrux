@@ -218,7 +218,6 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-container/src/container/lxc.rs", "RUNTIME and STORAGE: lxc tools, e2fsck/resize2fs/cp/tar of a rootfs"),
     ("crates/horcrux-container/src/container/probe.rs", "QUERY: runtime version probes"),
     ("crates/horcrux-container/src/container/savestate.rs", "RUNTIME: checkpoint/restore through the runtime CLI or criu; dumps stream to files"),
-    ("crates/horcrux-container/src/container/stack.rs", "RUNTIME: docker/podman compose-style calls"),
     ("crates/horcrux-container/src/container/transfer.rs", "RUNTIME and STORAGE: runtime CLI, tar of volumes (streams)"),
     ("crates/horcrux-container/src/container/ws_handlers.rs", "RUNTIME: console/exec into a container (the guest's own limit applies)"),
     ("crates/horcrux-convert/src/occlumency.rs", "QUERY: host role checks"),
