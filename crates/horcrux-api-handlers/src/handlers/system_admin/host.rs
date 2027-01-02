@@ -331,9 +331,14 @@ fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), ApiError> {
         if let Ok(m) = std::fs::metadata(&target) {
             let _ = std::fs::set_permissions(&tmp, m.permissions());
         }
+        // the new text is on the disk before it gets the real name, and the rename is synced too
+        std::fs::File::open(&tmp)?.sync_all()?;
         std::fs::rename(&tmp, &target)
     });
     if renamed.is_ok() {
+        if let Some(dir) = target.parent() {
+            horcrux_common::durable::sync_dir(dir);
+        }
         return Ok(());
     }
     // A bind-mounted file (/etc/hosts, /etc/resolv.conf in containers) can't be

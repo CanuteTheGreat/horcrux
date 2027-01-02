@@ -227,7 +227,7 @@ pub fn ensure_local_ca(dir: &Path) -> std::io::Result<(String, String)> {
     let ca = params.self_signed(&ca_key).map_err(io)?;
     std::fs::create_dir_all(dir)?;
     crate::middleware::auth::write_private(&key, ca_key.serialize_pem().as_bytes())?;
-    std::fs::write(&cert, ca.pem())?;
+    horcrux_common::durable::write_atomic(&cert, ca.pem().as_bytes(), Some(0o644))?;
     tracing::info!("Created the node's local CA at {}", cert.display());
     Ok((ca.pem(), ca_key.serialize_pem()))
 }

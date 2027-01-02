@@ -825,14 +825,8 @@ pub fn parse_sysctl_file(text: &str) -> BTreeMap<String, String> {
 }
 
 fn write_atomic(path: &std::path::Path, data: &str, mode: u32) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    let tmp = path.with_extension("conf.tmp");
-    std::fs::write(&tmp, data).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode));
-    std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    horcrux_common::durable::write_atomic(path, data.as_bytes(), Some(mode))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn set_mode(path: &str, m: u32) -> Result<(), String> {

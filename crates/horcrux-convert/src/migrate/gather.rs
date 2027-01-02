@@ -372,7 +372,10 @@ impl SqliteDb {
             .busy_timeout(std::time::Duration::from_secs(30))
             .disable_statement_logging();
         if !ro {
-            o = o.journal_mode(sqlx::sqlite::SqliteJournalMode::Wal);
+            // the migration writes the node database: as durable as the API's own opens (FULL; sqlite's default, said out loud so it stays)
+            o = o
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .synchronous(sqlx::sqlite::SqliteSynchronous::Full);
         }
         o.connect()
             .await

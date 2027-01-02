@@ -192,7 +192,12 @@ fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
         f.write_all(data.as_bytes())?;
         f.sync_all()?;
     }
-    std::fs::rename(tmp, path)
+    std::fs::rename(tmp, path)?;
+    // the rename itself must be on the disk too
+    if let Ok(d) = std::fs::File::open(path.parent().unwrap_or(Path::new("."))) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 impl<N: Nft> Store<N> {

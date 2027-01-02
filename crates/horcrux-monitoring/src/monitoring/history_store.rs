@@ -243,6 +243,8 @@ impl HistoryStore {
             .filename(path)
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
+            // durability-allow: metrics history only. A power cut may lose the last seconds to minutes of graph points (they are
+            // sampled again right after the boot); nothing in this file is a setting, a user, a secret, a licence, an audit row or cluster state.
             .synchronous(SqliteSynchronous::Normal)
             .auto_vacuum(SqliteAutoVacuum::Incremental)
             .busy_timeout(std::time::Duration::from_secs(10));

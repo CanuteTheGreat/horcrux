@@ -158,10 +158,10 @@ pub fn save(data_dir: &Path, s: &WebSettings) -> Result<(), String> {
     s.validate()?;
     std::fs::create_dir_all(data_dir).map_err(|e| format!("{}: {e}", data_dir.display()))?;
     let path = store_path(data_dir);
-    let tmp = path.with_extension("json.tmp");
     let json = serde_json::to_vec_pretty(s).map_err(|e| e.to_string())?;
-    std::fs::write(&tmp, json).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, &path).map_err(|e| format!("{}: {e}", path.display()))
+    // temporary file + fsync + rename + fsync of the folder: a saved setting is there after a power cut
+    horcrux_common::durable::write_atomic(&path, &json, Some(0o644))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Remove the stored override (back to config.toml / environment / defaults).

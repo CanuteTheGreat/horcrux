@@ -12,6 +12,8 @@ on:
       - 'tools/vmtest/scenarios/autoupdate_openrc.py'
       - 'tools/vmtest/scenarios/autoupdate_incus_openrc.py'
       - 'tools/vmtest/scenarios/update_policy_openrc.py'
+      - 'tools/vmtest/scenarios/db_power_cut.py'
+      - 'crates/horcrux-core/src/db/mod.rs'
       - 'tools/vmtest/scenarios/install_smoke.py'
       - 'tools/vmtest/tests/**'
       - 'gentoo/sys-apps/horcrux-autoupdate/files/**'
@@ -78,6 +80,9 @@ jobs:
 
       - name: "Update policy in an OpenRC guest (None is silent and contacts nothing, manual works, series edges, cluster gate)"
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/update_policy_openrc.py --out $OUT/update-policy
+
+      - name: "A save the database confirmed survives a power cut (QEMU killed 0-2 s after the last save; synchronous=FULL loses nothing; NORMAL measured as the control)"
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/db_power_cut.py --out $OUT/db-power-cut --arg fs=ext4 --arg rounds=2
 
       - name: horcrux-autoupdate restarts a stale incusd after an incus upgrade (instances kept, exec proven, lxcfs only flagged)
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/autoupdate_incus_openrc.py --out $OUT/autoupdate-incus

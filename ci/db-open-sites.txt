@@ -1,0 +1,11 @@
+# Every place that opens a SQLite database in production code, and what it may lose in a power cut.
+# ci/check-db-durability.py fails when a file opens a database and is not listed here, or when a listed
+# file with level `full` has no synchronous=FULL, or when synchronous is set below FULL anywhere without
+# a `durability-allow: <reason>` comment on that line or in the 4 lines above it.
+#
+# path | level | what is stored / what may be lost
+crates/horcrux-core/src/db/mod.rs | full | THE node database horcrux.db: settings, users and roles, secrets, licences, audit, cluster and HA state, occlumency, backups, auth, SDN, firewall, NAS, k8s, ACME. Nothing may be lost: what the API answered "ok" to is on the disk.
+crates/horcrux-convert/src/migrate/gather.rs | full | migration: a read-only open for the inventory, and a write open of the node database (same durability as the API).
+crates/horcrux-monitoring/src/monitoring/history_store.rs | allow | metrics history (graph points): the last seconds to minutes may be lost, they are sampled again after the boot. No setting, user, secret, licence, audit or cluster state in this file.
+horcrux-api/src/api/proxmox_import/adopt.rs | readonly | reads a COPY of a Proxmox config.db (read-only, in a temporary folder); writes nothing.
+horcrux-api/src/sql_schema_check.rs | memory | development check of the SQL against an in-memory database; nothing on disk.

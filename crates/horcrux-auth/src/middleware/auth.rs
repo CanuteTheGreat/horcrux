@@ -193,23 +193,35 @@ pub fn init_jwt_secret(data_dir: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// True when the "last used" stamp of this API key should be written now: the first use since the manager started, then
+/// at most once per minute per key (see the hot-path note where it is called).
+fn api_key_last_used_due(key_id: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::{Duration, Instant};
+    static LAST: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let mut m = LAST
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    match m.get(key_id) {
+        Some(t) if now.duration_since(*t) < Duration::from_secs(60) => false,
+        _ => {
+            if m.len() > 10_000 {
+                m.retain(|_, t| now.duration_since(*t) < Duration::from_secs(60));
+            }
+            m.insert(key_id.to_string(), now);
+            true
+        }
+    }
+}
+
 /// Write a file readable only by the service user.
 pub fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    #[cfg(unix)]
-    use std::os::unix::fs::OpenOptionsExt;
-    let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    opts.mode(0o600);
-    let mut f = opts.open(path)?;
-    f.write_all(data)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
-    }
-    Ok(())
+    // mode 0600 from the first byte, and a key is either the old one or the whole new one after a
+    // power cut (never a truncated file): temporary file, fsync, rename, fsync of the folder
+    horcrux_common::durable::write_atomic(path, data, Some(0o600))
 }
 
 /// The CSRF token for a login session (returned at login as `csrf_token`).
@@ -607,11 +619,18 @@ async fn validate_api_key(
             .is_ok()
         {
             let user_id: String = row.get("user_id");
-            let _ =
-                sqlx::query("UPDATE api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?")
-                    .bind(row.get::<String, _>("id"))
-                    .execute(pool)
-                    .await;
+            let key_row_id: String = row.get("id");
+            // Hot path: every request of an automation client (terraform, the CLI, a poller) lands here. With synchronous=FULL each
+            // commit is an fsync, so the display-only "last used" stamp is written at most once a minute per key (batched), not per
+            // request. Saves of real state are never batched this way: they stay one durable commit each.
+            if api_key_last_used_due(&key_row_id) {
+                let _ = sqlx::query(
+                    "UPDATE api_keys SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?",
+                )
+                .bind(&key_row_id)
+                .execute(pool)
+                .await;
+            }
 
             // api_keys.user_id is users.id (a UUID), not the username.
             return match crate::db::users::get_user_by_id(pool, &user_id).await {
@@ -633,6 +652,14 @@ async fn validate_api_key(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_api_key_stamp_is_written_once_a_minute_not_per_request() {
+        assert!(api_key_last_used_due("k-test-stamp"));
+        assert!(!api_key_last_used_due("k-test-stamp"));
+        assert!(!api_key_last_used_due("k-test-stamp"));
+        assert!(api_key_last_used_due("k-other-stamp"));
+    }
+
     use super::*;
 
     #[test]

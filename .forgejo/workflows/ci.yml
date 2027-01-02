@@ -208,6 +208,10 @@ jobs:
         run: python3 ci/check-public-leaks.py
       - name: Web listener units bind the standard ports (443/80) and pin no port
         run: sh ci/check-web-listen-units.sh
+      - name: No database is opened below synchronous=FULL without a written reason (ci/check-db-durability.py; run 74920)
+        run: |
+          python3 -I ci/check-db-durability.py --selftest
+          python3 -I ci/check-db-durability.py
       - name: A container that prints a disk image runs without a docker log (ci/lint-docker-cat-no-log.sh)
         run: bash ci/lint-docker-cat-no-log.sh
       - name: Every binary the Test shards run travels in the hx-bins-api artifact

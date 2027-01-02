@@ -1239,7 +1239,7 @@ async fn run_import(
     let bdir = state.config.paths.data_dir.join("libvirt-import");
     std::fs::create_dir_all(&bdir)?;
     let xml_backup = bdir.join(format!("{id}.xml"));
-    std::fs::write(&xml_backup, &xml)?;
+    horcrux_common::durable::write_atomic(&xml_backup, xml.as_bytes(), None)?;
 
     // 4. firmware and swtpm must exist here
     let mut firmware = plan.firmware.clone();

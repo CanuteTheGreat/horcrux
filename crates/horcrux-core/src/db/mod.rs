@@ -41,9 +41,11 @@ impl Database {
 
         // Options are applied to EVERY pooled connection (a one-off PRAGMA only
         // reaches the connection it happens to run on): WAL journaling so
-        // readers and writers do not block each other; synchronous=NORMAL (the
-        // WAL-safe level, no fsync per commit, so a write does not stall for
-        // seconds on a busy disk); and a generous busy_timeout so contention
+        // readers and writers do not block each other; synchronous=FULL (the WAL
+        // log is fsynced at every commit: what the API answered "ok" to is on
+        // the disk, also after a power cut; NORMAL only syncs at a checkpoint and
+        // lost every save of the last seconds to minutes, measured in
+        // tools/vmtest/scenarios/db_power_cut.py); and a generous busy_timeout so contention
         // between the pooled connections waits instead of failing with
         // "database is locked" (code 5). Configurable: HORCRUX_DB_BUSY_TIMEOUT_MS.
         let busy_ms = busy_timeout_ms();
@@ -51,7 +53,7 @@ impl Database {
             .map_err(|e| horcrux_common::Error::System(format!("Invalid database URL: {}", e)))?
             .create_if_missing(true)
             .journal_mode(SqliteJournalMode::Wal)
-            .synchronous(SqliteSynchronous::Normal)
+            .synchronous(SqliteSynchronous::Full)
             // A deleted row (a disposable domain's VM record, its config, its tasks) is overwritten with zeros in its
             // page instead of staying readable in a free page of the file.
             .pragma("secure_delete", "ON")
@@ -66,7 +68,7 @@ impl Database {
             })?;
 
         tracing::info!(
-            "Database connection established (WAL journal mode, {}ms busy_timeout)",
+            "Database connection established (WAL journal mode, synchronous=FULL, {}ms busy_timeout)",
             busy_ms
         );
 
@@ -1030,6 +1032,36 @@ pub mod stacks {
                 .await
                 .unwrap();
             assert_eq!(n, distinct);
+        }
+    }
+
+    /// A save the API answered "ok" to must survive a power cut: every pooled connection of the node
+    /// database runs with synchronous=FULL (2). NORMAL (1) loses the last commits of a WAL.
+    /// (tools/vmtest/scenarios/db_power_cut.py proves the loss and the fix in a VM with a real power cut.)
+    #[tokio::test]
+    async fn every_pooled_connection_is_synchronous_full() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!("sqlite:{}?mode=rwc", dir.path().join("node.db").display());
+        let db = Database::new(&url).await.unwrap();
+        // hold several connections at once so that the pool really opens more than one
+        let mut held = Vec::new();
+        for _ in 0..6 {
+            held.push(db.pool().acquire().await.unwrap());
+        }
+        for c in held.iter_mut() {
+            let sync: i64 = sqlx::query_scalar("PRAGMA synchronous")
+                .fetch_one(&mut **c)
+                .await
+                .unwrap();
+            assert_eq!(
+                sync, 2,
+                "synchronous=FULL: a confirmed save survives a power cut"
+            );
+            let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+                .fetch_one(&mut **c)
+                .await
+                .unwrap();
+            assert_eq!(mode, "wal");
         }
     }
 }
