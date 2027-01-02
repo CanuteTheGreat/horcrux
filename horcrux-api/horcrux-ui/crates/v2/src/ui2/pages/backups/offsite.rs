@@ -472,8 +472,7 @@ fn AddTarget(
                     {input("t-access", "Access key", access, "", "text")}
                     {input("t-secret", "Secret key", secret, "stored encrypted, never shown again (empty when editing = keep)", "password")}
                     {input("t-limit", "Speed limit (KiB/s)", limit, "empty = no limit", "text")}
-                    <super::add::RetentionFields keep_last=keep_last keep_days=keep_days lock_days=lock_days/>
-                    {input("t-sample", "Nightly verify: MiB to download and hash", sample_mb, "256; 0 = cheap check only", "text")}
+                    <super::add::RetentionFields keep_last=keep_last keep_days=keep_days lock_days=lock_days sample_mb=sample_mb/>
                     {move || editing.get().is_none().then(|| view! {
                         <label class="row" style="color:var(--text)">
                             <input type="checkbox" class="cb" data-testid="t-encrypt" prop:checked=move || encrypt.get() on:change=move |e| encrypt.set(event_target_checked(&e))/>

@@ -19,12 +19,13 @@ pub async fn list_targets() -> Result<Vec<Target>, ApiError> {
     list_backup_targets().await
 }
 
-/// The three retention inputs of the target form (keep newest N, keep N days, object lock days). Empty = rule off.
+/// The three retention inputs of the target form (keep newest N, keep N days, object lock days, nightly verify sample). Empty = rule off.
 #[component]
 pub fn RetentionFields(
     keep_last: RwSignal<String>,
     keep_days: RwSignal<String>,
     lock_days: RwSignal<String>,
+    sample_mb: RwSignal<String>,
 ) -> impl IntoView {
     let field = |id: &'static str, label: &'static str, ph: &'static str, sig: RwSignal<String>| {
         view! {
@@ -37,5 +38,6 @@ pub fn RetentionFields(
         {field("t-keep-last", "Keep the newest N backups", "empty = rule off (both empty = keep everything)", keep_last)}
         {field("t-keep-days", "Keep backups for N days", "empty = rule off; the newest backup is always kept", keep_days)}
         {field("t-lock-days", "Object lock: retain each object N days", "empty = off; the bucket needs object lock", lock_days)}
+        {field("t-sample", "Nightly verify: MiB to download and hash", "256; 0 = cheap check only", sample_mb)}
     }
 }
