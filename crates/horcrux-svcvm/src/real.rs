@@ -354,6 +354,8 @@ struct UsbRun {
     bad_reports: u32,
     /// the last good report as published, so a bad one can still publish its counter without inventing devices
     last_doc: serde_json::Value,
+    /// the USB VM this memory belongs to (see `usb::VmWatch`)
+    watch: usb::VmWatch,
 }
 
 fn device_json(d: &usb::Device, dec: &usb::Decision) -> serde_json::Value {
@@ -477,13 +479,24 @@ pub struct Usb2 {
 fn usb_thread(cfg: Usb2, store: Store) {
     let mut run = UsbRun::default();
     let marker = Path::new(status::RUN_DIR).join("usbvm.up");
+    let vm_pid = Path::new(status::RUN_DIR).join("usbvm.pid");
     let doms = Path::new(status::RUN_DIR).join("domains.json");
     while !EXIT.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1000));
+        let new_vm = run.watch.observe(std::fs::read_to_string(&vm_pid).ok());
+        if new_vm && marker.exists() {
+            // a crash and restart inside one poll: the marker was never seen missing, but what this daemon believes it authorized was told to the OLD VM
+            eprintln!("horcrux-svcvmd: the USB VM is a new one (another process): what was authorized is authorized again");
+            let w = run.watch.clone();
+            run = UsbRun::default();
+            run.watch = w;
+        }
         if !marker.exists() {
             // fail closed: the USB VM is down, so nothing is authorized anywhere
             if !run.authorized.is_empty() || run.rt.attached.len() + run.last.len() > 0 {
+                let w = run.watch.clone();
                 run = UsbRun::default();
+                run.watch = w;
                 let doc = serde_json::json!({"vm_up": false, "at": now(), "devices": [], "pending": [], "bad_reports": 0});
                 let _ = status::write_atomic(
                     &Path::new(status::RUN_DIR).join("usb-devices.json"),
