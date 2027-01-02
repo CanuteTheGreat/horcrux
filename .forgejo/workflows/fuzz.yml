@@ -9,6 +9,7 @@ on:
       - 'crates/horcrux-guest-proto/**'
       - 'horcrux-common/**'
       - 'crates/horcrux-policy/**'
+      - 'crates/horcrux-svcvm/**'
       - 'crates/horcrux-helper/**'
       - 'crates/horcrux-isolate/**'
       - 'fuzz/**'

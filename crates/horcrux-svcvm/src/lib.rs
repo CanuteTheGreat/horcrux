@@ -15,10 +15,12 @@
 
 pub mod audio;
 pub mod config;
+pub mod forward;
 pub mod ops;
 pub mod proto;
 pub mod qemu;
 #[cfg(feature = "supervisor")]
 pub mod real;
+pub mod relay;
 pub mod store;
 pub mod usb;
