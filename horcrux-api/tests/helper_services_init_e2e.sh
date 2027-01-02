@@ -205,6 +205,10 @@ class H(http.server.BaseHTTPRequestHandler):
             n = p.split("/")[2]
             if n in C:
                 return self._send(200, json.dumps({"Id": "ab" * 32, "Name": "/" + n, "State": {"Status": "exited"}, "Config": {"Labels": C[n][0]}, "HostConfig": C[n][1], "Mounts": []}).encode())
+        if p.startswith("/images/busybox/json"):
+            return self._send(200, b'{"Id":"sha256:aabbccddeeff","RepoTags":["busybox:latest"],"Size":5,"History":["x"],"Config":{"Env":["A=1"]}}')
+        if p == "/volumes/data":
+            return self._send(200, b'{"Name":"data","Driver":"local","Mountpoint":"/v/data/_data","Options":{"device":"/"},"Labels":{}}')
         self._send(404, b'{"message":"no such container"}')
     def do_POST(self):
         open("/run/engine.log", "a").write("POST " + self.path + "\n")

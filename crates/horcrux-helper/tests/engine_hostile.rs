@@ -443,8 +443,11 @@ fn image_and_volume_inspect_refuse_bad_names_before_the_engine_is_asked() {
             json!({"verb":"image_inspect","image":bad}),
             json!({"verb":"volume_inspect","name":bad}),
         ] {
-            let r = f.docker(call);
-            assert_ne!(r.code, Code::Ok, "{bad:?}: {r:?}");
+            // the name types refuse it when the request is parsed: nothing reaches the engine
+            let r = serde_json::from_value::<Request>(
+                json!({"v":1,"id":1,"call":{"op":"engine","engine":"docker","call":call}}),
+            );
+            assert!(r.is_err(), "{bad:?}");
         }
     }
     assert!(f.all().is_empty(), "{:?}", f.all());
