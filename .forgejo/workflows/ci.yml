@@ -297,7 +297,7 @@ jobs:
       - run: python3 gentoo/ci/check-ceph-binhost.py
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-autoupdate/tests   # horcrux-autoupdate (no Portage needed)
       - run: python3 -m unittest ci/test_relkit_formats.py   # every package format of the workspace version (dev < release, newer than the last release) and no script cuts the version itself
-      - run: python3 -m unittest ci/test_overlay_aliases.py ci/test_plain_update_check.py ci/test_payload_publish.py ci/test_payload_alarm.py && python3 -I ci/overlay-aliases.py check gentoo   # a pruned build stays an alias ebuild: the plain world update never plans a downgrade of an installed build (2026-12-27)
+      - run: python3 -m unittest ci/test_overlay_aliases.py ci/test_plain_update_check.py ci/test_plan_classify.py ci/test_payload_publish.py ci/test_payload_alarm.py && python3 -I ci/overlay-aliases.py check gentoo   # a pruned build stays an alias ebuild: the plain world update never plans a downgrade of an installed build (2026-12-27)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-core/tests   # host boot guards: rc_sys, kernel boot entry, lab netwatch (no Portage needed)
       - run: python3 -m unittest discover -s tools/preserved-libs-check   # bundled binaries (-bin, venv) may need only their own dependencies: the check that would have caught the comfyui @preserved-rebuild loop (no Portage needed)
       - run: python3 -m unittest discover -s gentoo/sys-apps/horcrux-netguard/tests   # management network guard: wrong NIC, missing address, DHCP without a server, last known good, rollback timer, doctor + bundle (fake machine, no root)

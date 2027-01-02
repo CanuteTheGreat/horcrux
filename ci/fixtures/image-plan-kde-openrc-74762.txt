@@ -1,0 +1,23 @@
+[ebuild  N     ] dev-build/b2-5.6.2::gentoo  USE="-examples" 1198 KiB
+[ebuild     U  ] app-emulation/horcrux-guest-tools-iso-0.2.0_pre202701011126::horcrux [0.1.5_p202612251323::horcrux] 4070 KiB
+[ebuild     U  ] sys-apps/horcrux-release-0.2.0_pre202701011532::horcrux [0.1.0_p202612260008::horcrux] USE="kde -gnome-light -xfce" 0 KiB
+[ebuild     U  ] sys-apps/openrc-0.64.5::gentoo [0.64.4::gentoo] USE="netifrc pam sysvinit unicode -audit -bash -debug -newnet -s6 (-selinux) -sysv-utils" 272 KiB
+[ebuild  N     ] acct-group/horcrux-0::horcrux  0 KiB
+[ebuild  N     ] acct-group/horcrux-relay-0::horcrux  0 KiB
+[ebuild  N     ] acct-user/horcrux-relay-0::horcrux  0 KiB
+[ebuild  N     ] acct-user/horcrux-0::horcrux  0 KiB
+[ebuild     U  ] sys-apps/horcrux-backup-1-r16::horcrux [1-r12::horcrux] USE="personal-backup -systemd" 0 KiB
+[ebuild     U  ] sys-apps/horcrux-netguard-1-r3::horcrux [1-r1::horcrux] 0 KiB
+[ebuild  rR   ~] app-containers/incus-7.8:0/stable::gentoo  USE="nls -apparmor -fuidshift -qemu (-selinux) -verify-sig" 15116 KiB
+[ebuild     U  ] app-emulation/horcrux-console-bin-0.1.8_p202701011800::horcrux [0.1.8_p202612252051::horcrux] 5981 KiB
+[ebuild     U ~] app-containers/podman-6.2.0::gentoo [6.1.4::gentoo] USE="seccomp -apparmor -btrfs -cron (-selinux) -systemd -wrapper" 21101 KiB
+[ebuild     U  ] sys-apps/horcrux-firstboot-1-r12::horcrux [1-r10::horcrux] 0 KiB
+[ebuild     U  ] sys-apps/horcrux-gpu-1-r2::horcrux [1-r1::horcrux] 0 KiB
+[ebuild     U  ] app-emulation/horcrux-bin-0.2.0_pre202701011532::horcrux [0.1.0_p202612260008::horcrux] USE="lxc security -san" 0 KiB
+
+Total: 250 packages (37 upgrades, 135 new, 6 in new slots, 72 reinstalls, 234 binaries)
+
+The following packages are causing rebuilds:
+
+  (dev-lang/go-1.27.5-1:0/1.27.5::gentoo, binary scheduled for merge) causes rebuilds for:
+    (app-containers/incus-7.8:0/stable::gentoo, ebuild scheduled for merge)

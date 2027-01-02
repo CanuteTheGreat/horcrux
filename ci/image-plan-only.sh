@@ -45,12 +45,35 @@ echo "== emaint sync -a"; for try in 1 2 3; do emaint sync -a > /tmp/sync.log 2>
 # published image still had its old --usepkg-exclude / getbinpkg-exclude entries). Same list, same options; the outcome is printed, never fatal (as in the updater).
 echo "== config first"; timeout 1800 emerge --ask=n --color=n --quiet-build=y --binpkg-respect-user-patches=n --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate > /tmp/config-first.log 2>&1; echo "config-first rc=$?"; tail -5 /tmp/config-first.log
 echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n --binpkg-respect-user-patches=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
+# What an installed machine really does after a sync: repo.postsync.d/65-horcrux-wait-binary holds an UPDATE whose binary is not published yet (the installed version stays), then the
+# updater plans again. The same tool, on the same image, then the same plan: a compile that is in plan.txt but not here WAITS (no compile); what is still here is compiled on the machine.
+echo "== hold (horcrux-wait-binary apply, as the sync hook does)"
+if command -v horcrux-wait-binary >/dev/null 2>&1; then
+	horcrux-wait-binary apply > /tmp/wait-binary.log 2>&1; echo "wait-binary rc=$?"; tail -8 /tmp/wait-binary.log
+	horcrux-wait-binary status --json > /tmp/wait-binary.json 2>&1 || true
+	emerge -pvuUND --with-bdeps=y --color=n --binpkg-respect-user-patches=n @world > /tmp/plan-held.txt 2>&1; echo "plan-held rc=$?"
+else
+	echo "this image has no horcrux-wait-binary: plan-held = plan"; cp /tmp/plan.txt /tmp/plan-held.txt
+fi
 EOS
 docker cp "$out/plan.sh" "$cname":/r/plan.sh
 docker exec "$cname" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc proc /r/proc; mount --rbind /dev /r/dev; mount -t tmpfs tmpfs /r/run; chroot /r /bin/bash /plan.sh' | tee "$out/$label.log"
 docker cp "$cname":/r/tmp/plan.txt "$out/$label.plan.txt"
 docker cp "$cname":/r/tmp/sync.log "$out/$label.sync.log" || true
 docker cp "$cname":/r/tmp/config-first.log "$out/$label.config-first.log" || true
+docker cp "$cname":/r/tmp/plan-held.txt "$out/$label.plan-held.txt" || true
+docker cp "$cname":/r/tmp/wait-binary.log "$out/$label.wait-binary.log" || true
+docker cp "$cname":/r/tmp/wait-binary.json "$out/$label.wait-binary.json" || true
+
+# PROOF on the published image that the wait works (tools/update-policy-proof/wait_binary_real.sh): with this image's own Portage and its installed horcrux-wait-binary, an update whose binary
+# does not exist is planned as a compile, the hold makes the plan empty (the installed version stays), the limit releases it, a GLSA fix is never held, a hand-started update lifts it.
+# A throw-away stub package in a local repository; runs after the plan files are out, so it cannot change them. PLAN_PROVE_WAIT=0 skips it.
+if [ "${PLAN_PROVE_WAIT:-1}" = 1 ]; then
+	docker cp "$(dirname "$0")/../tools/update-policy-proof/wait_binary_real.sh" "$cname":/r/wbr.sh
+	docker exec "$cname" bash -c 'chroot /r /bin/bash -c "test -x /usr/sbin/horcrux-wait-binary && cp /usr/sbin/horcrux-wait-binary /tmp/hwb-image && bash /wbr.sh /tmp/hwb-image"' | tee "$out/$label.wait-proof.log" || true
+	grep -q "^PASS wait-binary-real" "$out/$label.wait-proof.log" || { echo "FAIL $label: the wait-for-binary proof on the image did not pass (see $label.wait-proof.log)"; exit 1; }
+	echo "PROOF $label: an installed system of this image waits for a missing binary and does not compile it"
+fi
 
 plan="$out/$label.plan.txt"
 if grep -q "^\[ebuild\|^\[binary" "$plan"; then :; else echo "FAIL $label: the plan did not resolve"; tail -20 "$plan"; exit 1; fi
@@ -63,7 +86,14 @@ ns=0; [ -n "$src" ] && ns=$(printf '%s\n' "$src" | wc -l)
 echo "RESULT $label: $nb binary, $ns compiled from ::gentoo (limit $max), $ours of our own ::horcrux ebuilds"
 [ "$ns" -gt 0 ] && printf '%s\n' "$src" | cut -c1-150
 # the shared plain-update check (vendored from the binhost repo, scripts/plain-update-check.py): every compile of ::gentoo must be named in ci/plain-update-allow.txt with a reason and a date
-if [ "$max" -eq 0 ]; then
+if [ "$max" -eq 0 ] && [ -s "$out/$label.plan-held.txt" ] && grep -q "^\[ebuild\|^\[binary" "$out/$label.plan-held.txt"; then
+	# "waits for a binary, younger than N hours" (green) vs "nobody builds this" (red): ci/plan-classify.py. The journal is the binhost's own tree-change log (read-only data).
+	# download-allow: moving journal of our own binhost (read only, parsed as JSON, never executed); a pinned sum cannot exist for a file that changes every 15 minutes
+	curl -fsSL --retry 3 -o "$out/journal.json" https://binhost.errant.solutions/watch/journal.json || echo '{"entries": []}' > "$out/journal.json"
+	python3 "$(dirname "$0")/plan-classify.py" --plan "$plan" --plan-held "$out/$label.plan-held.txt" --journal "$out/journal.json" --max-hours "${PLAN_WAIT_MAX_HOURS:-24}" \
+		|| { echo "FAIL $label: a compile on the owner's machine, or a package nobody builds (see RED lines)"; exit 1; }
+	echo "PASS $label"; exit 0
+elif [ "$max" -eq 0 ]; then
 	python3 "$(dirname "$0")/plain-update-check.py" "$plan" --ignore-repo horcrux --ignore-bin || { echo "FAIL $label: a source build the allow list does not name"; exit 1; }
 fi
 if [ "$ns" -gt "$max" ]; then echo "FAIL $label: $ns packages would be compiled on the owner's machine"; exit 1; fi
