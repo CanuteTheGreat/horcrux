@@ -542,7 +542,9 @@ url = "allow"
         # evidence for a VM that went away during the update: which one, and what its log says
         save("update2-vms", "== before\n" + ps_before + "\n== after\n" + sh("date; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-260; echo == domains; horcrux domain list 2>&1; "
              "echo == logs; ls -la /var/log/horcrux /var/log/horcrux/occlumency 2>&1; for f in /var/log/horcrux/*qemu*.log /var/log/horcrux/occlumency/*qemu*.log; do echo \"-- $f\"; tail -15 $f; done 2>&1; "
-             "echo == api; tail -60 /var/log/horcrux/horcrux-api.log 2>&1", 60)[1])
+             "echo == svcvm; horcrux svcvm status 2>&1; "
+             "echo == consoles; for f in /var/log/horcrux/*console.log; do echo \"-- $f\"; tail -40 $f; done 2>&1; "
+             "echo == api; grep -v -E 'horcrux_helper::ops' /var/log/horcrux/horcrux-api.log 2>&1 | tail -40", 60)[1])
         m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,
                 f"update rc={rc}; the running VMs are the same processes before and after: {pids} / {pids2}\n" + log[-300:])
 
