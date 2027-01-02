@@ -3826,6 +3826,7 @@ name = "horcrux-svcvm"
 version = "0.2.0-dev"
 dependencies = [
  "horcrux-netvm",
+ "horcrux-policy",
  "horcrux-private-tmp",
  "horcrux-vm",
  "libc",
