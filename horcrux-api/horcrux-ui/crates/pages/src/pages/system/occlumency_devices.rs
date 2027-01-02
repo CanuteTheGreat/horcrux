@@ -133,6 +133,14 @@ pub fn DevicesPage() -> impl IntoView {
             load();
         });
     };
+    let mic_stop = move |domain: String| {
+        spawn_local(async move {
+            if let Err(e) = api::post_json::<Value, _>(&format!("/occlumency/svcvm/mic/{}/stop", enc(&domain)), &json!({})).await.map(|_| ()) {
+                set_err.set(Some(e.message));
+            }
+            load();
+        });
+    };
     view! {
         <div class="page system-devices">
             <div class="page-header"><h1>"USB and sound"</h1></div>
@@ -160,6 +168,9 @@ pub fn DevicesPage() -> impl IntoView {
                 let fw_sessions: Vec<Value> = o.forwards["sessions"].as_array().cloned().unwrap_or_default();
                 let fw_asks: Vec<Value> = o.forwards["asks"].as_array().cloned().unwrap_or_default();
                 let fw_notes: Vec<Value> = o.forwards["notices"].as_array().cloned().unwrap_or_default();
+                let mic_rec: Vec<Value> = o.forwards["mic"]["recording"].as_array().cloned().unwrap_or_default();
+                let mic_asks: Vec<Value> = o.forwards["mic"]["asks"].as_array().cloned().unwrap_or_default();
+                let mic_notes: Vec<Value> = o.forwards["mic"]["notices"].as_array().cloned().unwrap_or_default();
                 view! {
                     <section class="card" id="devices-state">
                         <h2>"Helper VMs"</h2>
@@ -184,6 +195,30 @@ pub fn DevicesPage() -> impl IntoView {
                                 }
                             }).collect_view()
                         }}
+                    </section>
+                    <section class="card" id="devices-mic">
+                        <h2>"Microphone"</h2>
+                        {mic_rec.iter().map(|r| {
+                            let d = r["domain"].as_str().unwrap_or("").to_string();
+                            let d2 = d.clone();
+                            view! { <div class="alert alert-error" id="devices-mic-recording" style="font-weight:bold">
+                                "RECORDING: the microphone is being recorded for domain "{d}". "
+                                <button class="btn" on:click=move |_| mic_stop(d2.clone())>"Stop recording"</button></div> }
+                        }).collect_view()}
+                        {mic_asks.iter().map(|a| {
+                            let id = a["id"].as_str().unwrap_or("").to_string();
+                            let (i1, i2) = (id.clone(), id.clone());
+                            view! {
+                                <div class="notice device-prompt" style="margin:.5rem 0;padding:.5rem;border:1px solid #888">
+                                    <p><strong>"Let domain "{a["domain"].as_str().unwrap_or("?").to_string()}" record from the microphone?"</strong></p>
+                                    <p class="help">"It stays on until you stop it or the policy says no. No answer in a minute is no."</p>
+                                    <button class="btn btn-primary" on:click=move |_| act(format!("/occlumency/svcvm/usb/forwards/{}/answer", enc(&i1)), json!({"yes": true}), false)>"Yes, let it record"</button>" "
+                                    <button class="btn" on:click=move |_| act(format!("/occlumency/svcvm/usb/forwards/{}/answer", enc(&i2)), json!({"yes": false}), false)>"No"</button>
+                                </div>
+                            }
+                        }).collect_view()}
+                        {(mic_rec.is_empty() && mic_asks.is_empty()).then(|| view! { <p class="empty">"No domain is recording and no question is waiting. Recording is off for every domain until the policy (a [[mic]] rule) allows it or asks."</p> })}
+                        {mic_notes.into_iter().map(|n| view! { <p class="help" id="devices-mic-note">{n["text"].as_str().unwrap_or("").to_string()}</p> }).collect_view()}
                     </section>
                     <section class="card" id="devices-forwards">
                         <h2>"Devices sent to domains"</h2>

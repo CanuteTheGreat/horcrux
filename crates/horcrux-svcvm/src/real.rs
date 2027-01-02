@@ -698,14 +698,12 @@ fn audio_thread(store: Store) {
             return;
         }
     };
-    // capture: reserved and refused. The listener exists only so a domain gets an immediate close instead of a hang.
-    std::thread::spawn(|| {
-        if let Ok(c) = VsockListener::bind(PORT_AUDIO_CAPTURE) {
-            loop {
-                let _ = c.accept(Duration::from_secs(1)); // accepted and dropped: refused
-            }
-        }
-    });
+    // recording: its own permission, question and sign (mic.rs); the domain's connection is judged by the [[mic]] rules
+    let mic: Arc<Mutex<crate::mic::Mic>> = Arc::new(Mutex::new(crate::mic::Mic::new()));
+    {
+        let (st2, m2) = (store.clone(), mic.clone());
+        std::thread::spawn(move || mic_thread(st2, m2));
+    }
     let live = Arc::new(AtomicU32::new(0));
     publish_streams(&streams);
     while !EXIT.load(Ordering::SeqCst) {
@@ -784,4 +782,277 @@ pub fn run(cfg_path: &str) -> Result<(), String> {
     }
     let _ = std::fs::remove_file(Path::new(status::RUN_DIR).join(SUPERVISOR_PID));
     Ok(())
+}
+
+fn mic_kind(v: &horcrux_policy::devices::Verdict) -> crate::mic::Kind {
+    match v.decision {
+        horcrux_policy::Decision::Allow => crate::mic::Kind::Allow,
+        horcrux_policy::Decision::Ask => crate::mic::Kind::Ask,
+        horcrux_policy::Decision::Deny => crate::mic::Kind::Deny,
+    }
+}
+
+fn publish_mic(m: &Mutex<crate::mic::Mic>) {
+    if let Ok(m) = m.lock() {
+        let _ = status::write_atomic(
+            &Path::new(status::RUN_DIR).join("mic.json"),
+            m.document(now()).to_string().as_bytes(),
+        );
+    }
+}
+
+/// Listens on the recording port, takes the owner's wishes (answers, stops) and publishes the state once a second.
+fn mic_thread(store: Store, mic: Arc<Mutex<crate::mic::Mic>>) {
+    let l = match VsockListener::bind(PORT_AUDIO_CAPTURE) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("horcrux-svcvmd: cannot listen on vsock {PORT_AUDIO_CAPTURE}: {e}");
+            return;
+        }
+    };
+    let live = Arc::new(AtomicU32::new(0));
+    let mut last_pub = std::time::Instant::now() - Duration::from_secs(5);
+    while !EXIT.load(Ordering::SeqCst) {
+        // the owner's wishes for the microphone
+        if let Ok(_lock) = store.lock() {
+            if let Ok(mut st) = store.load() {
+                if st.cmds.iter().any(|c| c.is_mic()) {
+                    let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut st.cmds)
+                        .into_iter()
+                        .partition(|c| c.is_mic());
+                    st.cmds = rest;
+                    let _ = store.save(&st);
+                    if let Ok(mut m) = mic.lock() {
+                        let t = now();
+                        for c in mine {
+                            let id = c.id();
+                            match c {
+                                crate::store::FwdCmd::Answer { ask, yes, by, .. } => {
+                                    let r = m.answer(&ask, yes, t);
+                                    store.audit(&by, "mic-answer", serde_json::json!({"ask": ask, "yes": yes, "ok": r.is_ok()}));
+                                    match r {
+                                        Ok(msg) => m.set_result(id, true, msg, t),
+                                        Err(e) => m.set_result(id, false, e, t),
+                                    }
+                                }
+                                crate::store::FwdCmd::MicStop { domain, by, .. } => {
+                                    let r = m.stop(&domain);
+                                    store.audit(
+                                        &by,
+                                        "mic-stop",
+                                        serde_json::json!({"domain": domain, "ok": r.is_ok()}),
+                                    );
+                                    match r {
+                                        Ok(msg) => m.set_result(id, true, msg, t),
+                                        Err(e) => m.set_result(id, false, e, t),
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    last_pub = std::time::Instant::now() - Duration::from_secs(5);
+                }
+            }
+        }
+        if last_pub.elapsed() >= Duration::from_millis(900) {
+            publish_mic(&mic);
+            last_pub = std::time::Instant::now();
+        }
+        let Ok((conn, cid)) = l.accept(Duration::from_millis(500)) else {
+            continue;
+        };
+        if live.load(Ordering::SeqCst) >= 16 {
+            continue;
+        }
+        live.fetch_add(1, Ordering::SeqCst);
+        let (s, m, lv) = (store.clone(), mic.clone(), live.clone());
+        std::thread::spawn(move || {
+            mic_conn(conn, cid, s, m);
+            lv.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+fn poll_fd(fd: i32, events: i16, ms: i32) -> i16 {
+    let mut p = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    // SAFETY: one valid pollfd, count 1
+    let n = unsafe { libc::poll(&mut p, 1, ms) };
+    if n > 0 {
+        p.revents
+    } else {
+        0
+    }
+}
+
+/// One domain's request to record. Everything that can go wrong closes the connection and leaves a line in the audit log.
+fn mic_conn(mut conn: std::fs::File, cid: u32, store: Store, mic: Arc<Mutex<crate::mic::Mic>>) {
+    use crate::mic::{Begin, Poll};
+    set_timeouts(conn.as_raw_fd(), Duration::from_secs(3));
+    let domains =
+        audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json")).unwrap_or_default();
+    let Some(d) = domains.iter().find(|d| d.vsock_cid == Some(cid)).cloned() else {
+        return;
+    };
+    if !audio::valid_domain_id(&d.id) {
+        return;
+    }
+    let Some(hdr) = read_line(&mut conn, audio::HEADER_MAX) else {
+        return;
+    };
+    if audio::parse_header(&hdr).is_err() {
+        store.audit(
+            "svcvmd",
+            "mic-refused",
+            serde_json::json!({"domain": d.id, "why": "bad header"}),
+        );
+        return;
+    }
+    let verdict = device_rules(&domains).decide_mic(&d.id);
+    let begin = match mic.lock() {
+        Ok(mut m) => m.begin(
+            &d.id,
+            &d.label,
+            mic_kind(&verdict),
+            verdict.line,
+            &verdict.reason,
+            now(),
+        ),
+        Err(_) => return,
+    };
+    store.audit(
+        "svcvmd",
+        "mic-request",
+        serde_json::json!({"domain": d.id, "policy": format!("{:?}", verdict.decision), "line": verdict.line}),
+    );
+    let ask = match begin {
+        Begin::Refuse(why) => {
+            store.audit(
+                "svcvmd",
+                "mic-refused",
+                serde_json::json!({"domain": d.id, "why": why}),
+            );
+            return;
+        }
+        Begin::Record => None,
+        Begin::Wait(id) => Some(id),
+    };
+    if let Some(id) = ask {
+        loop {
+            if EXIT.load(Ordering::SeqCst) {
+                return;
+            }
+            // the domain went away while the question was open: the question goes with it
+            let ev = poll_fd(conn.as_raw_fd(), libc::POLLIN, 200);
+            if ev & (libc::POLLHUP | libc::POLLERR) != 0 {
+                if let Ok(mut m) = mic.lock() {
+                    m.drop_ask(&id, now());
+                }
+                return;
+            }
+            if ev & libc::POLLIN != 0 {
+                let mut b = [0u8; 256];
+                if matches!(conn.read(&mut b), Ok(0) | Err(_)) {
+                    if let Ok(mut m) = mic.lock() {
+                        m.drop_ask(&id, now());
+                    }
+                    return;
+                }
+            }
+            let p = match mic.lock() {
+                Ok(mut m) => m.poll(&id, now()),
+                Err(_) => return,
+            };
+            match p {
+                Poll::Pending => continue,
+                Poll::No(why) => {
+                    store.audit(
+                        "svcvmd",
+                        "mic-refused",
+                        serde_json::json!({"domain": d.id, "why": why}),
+                    );
+                    return;
+                }
+                Poll::Yes => break,
+            }
+        }
+    }
+    // recording: connect to the audio VM's capture port; PCM flows audio VM -> host -> domain (nothing the domain sends is forwarded)
+    let end = |why: &str| {
+        if let Ok(mut m) = mic.lock() {
+            m.end(&d.id, why, now());
+        }
+        store.audit(
+            "svcvmd",
+            "mic-ended",
+            serde_json::json!({"domain": d.id, "why": why}),
+        );
+    };
+    let mut sink = match vsock_connect(AUDIOVM_CID, PORT_AUDIO_CAPTURE_VM, Duration::from_secs(3)) {
+        Ok(s) => s,
+        Err(_) => {
+            end("the audio VM is not reachable");
+            return;
+        }
+    };
+    if sink
+        .write_all(format!("{}\n", audio::vm_capture_header(&d.id)).as_bytes())
+        .is_err()
+    {
+        end("the audio VM did not take the request");
+        return;
+    }
+    set_timeouts(conn.as_raw_fd(), Duration::from_secs(5));
+    let mut buf = vec![0u8; 16384];
+    let mut last_check = std::time::Instant::now();
+    let why: String = loop {
+        if EXIT.load(Ordering::SeqCst) {
+            break "the service is stopping".into();
+        }
+        if last_check.elapsed() >= Duration::from_millis(300) {
+            last_check = std::time::Instant::now();
+            let doms = audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json"))
+                .unwrap_or_default();
+            if !doms
+                .iter()
+                .any(|x| x.id == d.id && x.vsock_cid == Some(cid))
+            {
+                break "the domain stopped".into();
+            }
+            let v = device_rules(&doms).decide_mic(&d.id);
+            let stop = match mic.lock() {
+                Ok(mut m) => m.must_stop(&d.id, mic_kind(&v)),
+                Err(_) => Some("internal error".into()),
+            };
+            if let Some(w) = stop {
+                break w;
+            }
+        }
+        // the domain hung up (anything it sends is discarded)
+        let ev = poll_fd(conn.as_raw_fd(), libc::POLLIN, 0);
+        if ev & (libc::POLLHUP | libc::POLLERR) != 0 {
+            break "the domain closed its end".into();
+        }
+        if ev & libc::POLLIN != 0 && matches!(conn.read(&mut buf[..256]), Ok(0) | Err(_)) {
+            break "the domain closed its end".into();
+        }
+        let ev = poll_fd(sink.as_raw_fd(), libc::POLLIN, 200);
+        if ev & libc::POLLIN != 0 {
+            match sink.read(&mut buf) {
+                Ok(0) | Err(_) => break "the audio VM closed its end (or went away)".into(),
+                Ok(n) => {
+                    if conn.write_all(&buf[..n]).is_err() {
+                        break "the domain closed its end".into();
+                    }
+                }
+            }
+        } else if ev & (libc::POLLHUP | libc::POLLERR) != 0 {
+            break "the audio VM closed its end (or went away)".into();
+        }
+    };
+    end(&why);
 }

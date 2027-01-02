@@ -18,6 +18,7 @@ pub mod config;
 pub mod forward;
 pub mod fwdio;
 pub mod fwdrun;
+pub mod mic;
 pub mod ops;
 pub mod proto;
 pub mod qemu;

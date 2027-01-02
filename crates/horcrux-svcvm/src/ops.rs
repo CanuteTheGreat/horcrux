@@ -117,6 +117,20 @@ pub fn forward(
     })?;
     fwd_result(run, id)
 }
+/// Stop the recording of `domain` (the microphone relay ends it and says why).
+pub fn mic_stop(store: &Store, run: &Path, who: &str, domain: &str) -> Result<String, String> {
+    if !audio::valid_domain_id(domain) {
+        return Err(format!("{domain:?} is not a domain name"));
+    }
+    let (domain, who) = (domain.to_string(), who.to_string());
+    let id = fwd_queue(store, |id| FwdCmd::MicStop {
+        id,
+        domain,
+        by: who,
+        at: now(),
+    })?;
+    fwd_result(run, id)
+}
 pub fn forward_answer(
     store: &Store,
     run: &Path,
@@ -149,10 +163,12 @@ pub fn forward_stop(store: &Store, run: &Path, who: &str, key: &str) -> Result<S
 fn fwd_result(run: &Path, id: u64) -> Result<String, String> {
     for _ in 0..60 {
         std::thread::sleep(std::time::Duration::from_millis(250));
-        let doc = read_json(&run.join("usb-forwards.json"));
-        if let Some(r) = doc["results"].get(id.to_string()) {
-            let msg = r["message"].as_str().unwrap_or("").to_string();
-            return if r["ok"] == true { Ok(msg) } else { Err(msg) };
+        for f in ["usb-forwards.json", "mic.json"] {
+            let doc = read_json(&run.join(f));
+            if let Some(r) = doc["results"].get(id.to_string()) {
+                let msg = r["message"].as_str().unwrap_or("").to_string();
+                return if r["ok"] == true { Ok(msg) } else { Err(msg) };
+            }
         }
     }
     Err(
@@ -164,10 +180,16 @@ fn fwd_result(run: &Path, id: u64) -> Result<String, String> {
 /// What is forwarded, what is being asked, and what was cut and why (plain sentences), as the daemon last published it.
 pub fn forwards(run: &Path) -> Value {
     let d = read_json(&run.join("usb-forwards.json"));
+    let m = read_json(&run.join("mic.json"));
+    let mic = if m.is_null() {
+        json!({"asks": [], "recording": [], "notices": [], "daemon": false})
+    } else {
+        json!({"asks": m["asks"], "recording": m["recording"], "notices": m["notices"], "at": m["at"], "daemon": true})
+    };
     if d.is_null() {
-        return json!({"sessions": [], "asks": [], "notices": [], "daemon": false});
+        return json!({"sessions": [], "asks": [], "notices": [], "daemon": false, "mic": mic});
     }
-    json!({"sessions": d["sessions"], "asks": d["asks"], "notices": d["notices"], "at": d["at"], "daemon": true})
+    json!({"sessions": d["sessions"], "asks": d["asks"], "notices": d["notices"], "at": d["at"], "daemon": true, "mic": mic})
 }
 
 fn read_json(p: &Path) -> Value {
@@ -220,7 +242,7 @@ pub fn overview(store: &Store, run: &Path, cfg: Option<&Config>) -> Result<Value
         .iter()
         .map(|d| {
             let r = audio::rule_for(&st, d);
-            json!({"domain": d.id, "label": d.label, "play": r.play, "capture": r.capture, "explicit": st.audio.contains_key(&d.id),
+            json!({"domain": d.id, "label": d.label, "play": r.play, "capture": false, "explicit": st.audio.contains_key(&d.id),
                    "default_muted": !audio::default_rule(&d.label).play})
         })
         .collect();

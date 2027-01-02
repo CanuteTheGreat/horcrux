@@ -114,8 +114,7 @@ fn main() {
                 gone = false;
                 *keys.lock().unwrap() = devices.iter().map(|d| d.key()).collect();
                 let text = std::fs::read_to_string(&pol).unwrap_or_default();
-                let (rules, err) =
-                    horcrux_policy::devices::DeviceRules::from_text(&text, &labels);
+                let (rules, err) = horcrux_policy::devices::DeviceRules::from_text(&text, &labels);
                 if let Some(e) = err {
                     if last_err != e {
                         println!("LAB|policy-error|{e}");

@@ -81,9 +81,9 @@ pub enum SvcvmCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Answer a question from `forwards`: --yes sends the device, --no (or no answer in two minutes) does not
+    /// Answer a question from `forwards`: --yes sends the device (or lets the domain record), --no (or no answer in time) does not
     Answer {
-        /// the question number, like u3
+        /// the question number, like u3 (a device) or m1 (the microphone)
         ask: String,
         #[arg(long, conflicts_with = "no")]
         yes: bool,
@@ -92,6 +92,11 @@ pub enum SvcvmCommands {
     },
     /// Stop sending a device to its domain (the domain loses it at once)
     Unforward { key: String },
+    /// Stop a domain's microphone recording at once (it must ask again, and the policy decides again)
+    MicStop {
+        /// the domain that is recording (see `forwards`)
+        domain: String,
+    },
     /// Kill both VMs and start fresh ones; gives the restart budget back (domains are not touched)
     Restart,
     /// Stop both VMs and keep them down (no USB device and no sound for any domain)
@@ -161,7 +166,7 @@ pub enum ImageCommands {
 pub enum AudioCommands {
     /// every domain with its effective rule
     List,
-    /// Allow or mute playback of a domain. Capture (microphone) cannot be switched on in this version.
+    /// Allow or mute playback of a domain. Recording from the microphone is not set here: it has its own rule (`[[mic]]` in the policy file) and its own question.
     Set {
         domain: String,
         #[arg(long)]
@@ -205,6 +210,7 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             | SvcvmCommands::Run { .. }
             | SvcvmCommands::Image { .. }
             | SvcvmCommands::Forwards { .. }
+            | SvcvmCommands::MicStop { .. }
     ) && !Path::new(CONFIG_PATH).exists()
     {
         bail!("USB and audio VMs are not configured on this host (no {CONFIG_PATH}); nothing to do, nothing was changed");
@@ -263,6 +269,17 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                         d["reason"].as_str().unwrap_or("")
                     );
                 }
+            }
+            for r in v["forwards"]["mic"]["recording"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+            {
+                println!(
+                    "  MICROPHONE IS RECORDING: domain {} (horcrux svcvm mic-stop {})",
+                    r["domain"].as_str().unwrap_or("?"),
+                    r["domain"].as_str().unwrap_or("?")
+                );
             }
             for a in v["audio"]["domains"]
                 .as_array()
@@ -403,6 +420,10 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             println!("{}", ops::forward_answer(&store, &rd, &who(), ask, *yes).map_err(err)?);
             Ok(())
         }
+        SvcvmCommands::MicStop { domain } => {
+            println!("{}", ops::mic_stop(&store, &rd, &who(), domain).map_err(err)?);
+            Ok(())
+        }
         SvcvmCommands::Unforward { key } => {
             println!("{}", ops::forward_stop(&store, &rd, &who(), key).map_err(err)?);
             Ok(())
@@ -418,8 +439,28 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                 return Ok(());
             }
             let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
-            if list("sessions").is_empty() && list("asks").is_empty() {
+            let mlist = |k: &str| f["mic"][k].as_array().cloned().unwrap_or_default();
+            if list("sessions").is_empty() && list("asks").is_empty() && mlist("asks").is_empty() {
                 println!("no device is sent to a domain and no question is waiting");
+            }
+            for r in mlist("recording") {
+                println!(
+                    "MICROPHONE IS RECORDING: domain {} since {} (stop it: `horcrux svcvm mic-stop {}`)",
+                    r["domain"].as_str().unwrap_or("?"),
+                    r["since"],
+                    r["domain"].as_str().unwrap_or("?")
+                );
+            }
+            for a in mlist("asks") {
+                println!(
+                    "QUESTION {}: may domain {} record from the microphone?  `horcrux svcvm answer {} --yes` or `--no` (no answer in a minute is no)",
+                    a["id"].as_str().unwrap_or("?"),
+                    a["domain"].as_str().unwrap_or("?"),
+                    a["id"].as_str().unwrap_or("?")
+                );
+            }
+            for n in mlist("notices") {
+                println!("note: {}", n["text"].as_str().unwrap_or(""));
             }
             for s in list("sessions") {
                 println!("{} -> domain {}: {}", s["key"].as_str().unwrap_or("?"), s["domain"].as_str().unwrap_or("?"), s["state"].as_str().unwrap_or("?"));
@@ -486,7 +527,7 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
                     .unwrap_or_default()
                 {
                     println!(
-                        "{}  label={}  play={}  capture=never{}",
+                        "{}  label={}  play={}  recording=by the [[mic]] rule of the policy{}",
                         a["domain"].as_str().unwrap_or(""),
                         a["label"].as_str().unwrap_or(""),
                         a["play"],

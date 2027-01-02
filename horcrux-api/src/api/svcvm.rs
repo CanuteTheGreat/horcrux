@@ -40,6 +40,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/occlumency/svcvm/usb/forwards/:key",
             delete(forward_stop),
         )
+        .route("/api/occlumency/svcvm/mic/:domain/stop", post(mic_stop))
 }
 
 fn config() -> Result<Config, ApiError> {
@@ -194,6 +195,17 @@ async fn forward_stop(UrlPath(key): UrlPath<String>) -> Result<Json<Value>, ApiE
     Ok(Json(json!({"message": msg})))
 }
 
+async fn mic_stop(UrlPath(domain): UrlPath<String>) -> Result<Json<Value>, ApiError> {
+    config()?;
+    let msg = tokio::task::spawn_blocking(move || {
+        ops::mic_stop(&Store::system(), Path::new(RUN_DIR), who(), &domain)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::NotFound)?;
+    Ok(Json(json!({"message": msg})))
+}
+
 async fn restart() -> Result<Json<Value>, ApiError> {
     config()?;
     let pid: i32 =
@@ -267,6 +279,10 @@ mod tests {
         ));
         assert!(matches!(
             forward_stop(UrlPath("k".into())).await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            mic_stop(UrlPath("work".into())).await,
             Err(ApiError::NotAvailable { .. })
         ));
         assert!(matches!(

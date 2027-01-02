@@ -152,7 +152,8 @@ impl Runner {
                                 match end {
                                     crate::relay::PumpEnd::Cut => "cut by the host".to_string(),
                                     crate::relay::PumpEnd::UsbSide => {
-                                        "the device was unplugged, or the USB VM closed its end".to_string()
+                                        "the device was unplugged, or the USB VM closed its end"
+                                            .to_string()
                                     }
                                     crate::relay::PumpEnd::DomainSide => {
                                         "the domain's end closed (the domain may have stopped)"
@@ -225,7 +226,11 @@ impl Runner {
         }
         self.fwd.on_policy(devices, &gate, now, &mut fx);
         // the owner's wishes
-        for c in std::mem::take(&mut st.cmds) {
+        let (theirs, mine): (Vec<_>, Vec<_>) = std::mem::take(&mut st.cmds)
+            .into_iter()
+            .partition(|c| c.is_mic());
+        st.cmds = theirs; // the microphone's wishes stay for the microphone relay
+        for c in mine {
             let id = c.id();
             match c {
                 FwdCmd::Request {
@@ -304,6 +309,7 @@ impl Runner {
                     }
                     Err(e) => self.result(id, false, e, now),
                 },
+                FwdCmd::MicStop { .. } => {}
             }
         }
         self.fwd.expire(now, &mut fx);

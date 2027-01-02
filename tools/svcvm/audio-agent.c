@@ -3,7 +3,10 @@
  *   vsock 4310: one connection per domain stream: a header line {"stream":"NAME","fmt":"s16le","rate":48000,"ch":2}, then raw PCM. The host relay opens these
  *   connections (guests cannot reach each other over vsock) and only for domains the owner allowed to play. This program mixes up to 8 streams (sum with
  *   clipping, silence for a stream that has not delivered yet) and feeds `aplay` on the HDA codec at real time. One stream per NAME.
- * It has no microphone path at all: nothing is ever read from the sound card. Static build: gcc -O2 -static -o hx-audio-agent audio-agent.c */
+ *   vsock 4313: ONE recording at a time: a header line {"stream":"NAME","dir":"capture","fmt":"s16le","rate":48000,"ch":2}; then `arecord` on the codec's input writes raw PCM
+ *   straight into that connection until the host closes it. Only the host opens this connection, and only after the policy ([[mic]]) and the owner said yes; the agent
+ *   reads nothing from the sound card otherwise. Nothing is ever read back from the connection.
+ * Static build: gcc -O2 -static -o hx-audio-agent audio-agent.c */
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -40,6 +43,29 @@ static void ping_server(void) {
 		char b[128];
 		if (read(c, b, sizeof b) > 0 && write(c, "{\"ok\":true}\n", 12) < 0) {}
 		close(c);
+	}
+}
+static void capture_server(void) {
+	int s = listen_vsock(4313);
+	for (;;) {
+		int c = accept(s, NULL, NULL);
+		if (c < 0) continue;
+		struct timeval tv = { 2, 0 };
+		setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+		char h[300]; size_t n = 0;
+		while (n < sizeof h - 1) { char ch; if (read(c, &ch, 1) != 1) break; if (ch == '\n') break; h[n++] = ch; }
+		h[n] = 0;
+		if (!strstr(h, "\"dir\":\"capture\"") || !strstr(h, "\"s16le\"") || !strstr(h, "48000") || !strstr(h, "\"ch\":2")) { close(c); continue; }
+		printf("OCCA|capture|open\n"); fflush(stdout);
+		pid_t pid = fork();
+		if (pid == 0) {
+			dup2(c, 1); close(c); close(s);
+			execl("/bin/arecord", "arecord", "-q", "-t", "raw", "-f", "S16_LE", "-r", "48000", "-c", "2", "-D", "hw:0,0", (char *)NULL);
+			_exit(127);
+		}
+		close(c);
+		if (pid > 0) { int st; waitpid(pid, &st, 0); }
+		printf("OCCA|capture|closed\n"); fflush(stdout);
 	}
 }
 static int name_ok(const char *n) {
@@ -83,6 +109,7 @@ static int start_aplay(void) {
 int main(void) {
 	signal(SIGPIPE, SIG_IGN);
 	if (fork() == 0) ping_server();
+	if (fork() == 0) capture_server();
 	int ls = listen_vsock(4310);
 	int out = start_aplay();
 	printf("OCCA|agent|ready\n"); fflush(stdout);

@@ -18,8 +18,10 @@ pub const PORT_DOMAIN_USB: u32 = 4322;
 pub const PORT_AUDIO_AGENT: u32 = 4310;
 /// domain -> host: playback stream of the domain (the host relay listens; identity = the peer's CID)
 pub const PORT_AUDIO_PLAY: u32 = 4311;
-/// domain -> host: capture. Reserved and ALWAYS refused in this version (no microphone path exists).
+/// domain -> host: a recording request (the host decides by the `[[mic]]` rules and the owner's answer; identity = the peer's CID)
 pub const PORT_AUDIO_CAPTURE: u32 = 4312;
+/// host -> audio VM agent: one capture connection (header line, then raw PCM from the sound card's input)
+pub const PORT_AUDIO_CAPTURE_VM: u32 = 4313;
 /// status ping of the audio VM agent
 pub const PORT_AUDIO_PING: u32 = 4319;
 
@@ -295,6 +297,7 @@ mod tests {
             PORT_AUDIO_AGENT,
             PORT_AUDIO_PLAY,
             PORT_AUDIO_CAPTURE,
+            PORT_AUDIO_CAPTURE_VM,
             PORT_AUDIO_PING,
         ] {
             assert!((4300..4400).contains(&p));

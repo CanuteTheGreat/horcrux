@@ -3,7 +3,7 @@
 #   The same assembly as the net VM's (tools/image/lib.sh): binary packages from the ctg binhost, nothing compiled but our own agent (one C file), the VM's own kernel
 #   (HX_KERNEL, built from its profile in tools/kernel). What each VM has, and nothing else:
 #     usbvm:   busybox built from the Gentoo source with ONLY the applets /init uses compiled in (`busybox --list` is exactly them; no getty, login, wget, nc in the binary) + hx-usb-agent. No sound, no network device, no disk, no login, no ssh, no key.
-#     audiovm: busybox + alsa-utils' aplay and amixer (and alsa-lib's configuration) + hx-audio-agent. No USB, no network device, no disk, no login.
+#     audiovm: busybox + alsa-utils' aplay, arecord and amixer (and alsa-lib's configuration) + hx-audio-agent. No USB, no network device, no disk, no login.
 #   Both: RAM only, no getty, no shell on a console. Lab telemetry lines are printed only when the host puts hx_lab=1 on the kernel command line.
 set -euo pipefail
 ROLE=${1:?usbvm or audiovm}
@@ -20,7 +20,7 @@ usbvm)
 audiovm)
 	hx_install media-sound/alsa-utils
 	hx_busybox_only sh mount cat echo tr sed head sleep grep poweroff
-	hx_copybin aplay amixer
+	hx_copybin aplay arecord amixer
 	mkdir -p "$R/usr/share"; cp -rL /usr/share/alsa "$R/usr/share/alsa"
 	# the configuration of ALSA playback to an HDA codec (alsa.conf, cards, pcm): not the USB-audio use-case profiles (ucm2), the DSP firmware topologies, or the init/test samples
 	rm -rf "$R/usr/share/alsa/ucm" "$R/usr/share/alsa/ucm2" "$R/usr/share/alsa/topology" "$R/usr/share/alsa/init" "$R/usr/share/alsa/speaker-test" "$R/usr/share/alsa/sndo-mixer.alisp"

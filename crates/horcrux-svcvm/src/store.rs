@@ -96,11 +96,29 @@ pub enum FwdCmd {
         by: String,
         at: u64,
     },
+    /// the owner stops a microphone recording (taken by the microphone relay, not by the forwarder)
+    MicStop {
+        id: u64,
+        domain: String,
+        by: String,
+        at: u64,
+    },
 }
 impl FwdCmd {
     pub fn id(&self) -> u64 {
         match self {
-            FwdCmd::Request { id, .. } | FwdCmd::Answer { id, .. } | FwdCmd::Stop { id, .. } => *id,
+            FwdCmd::Request { id, .. }
+            | FwdCmd::Answer { id, .. }
+            | FwdCmd::Stop { id, .. }
+            | FwdCmd::MicStop { id, .. } => *id,
+        }
+    }
+    /// Questions of the microphone have ids `m1`, `m2`, ...; those (and `MicStop`) belong to the microphone relay, everything else to the forwarder.
+    pub fn is_mic(&self) -> bool {
+        match self {
+            FwdCmd::Answer { ask, .. } => ask.starts_with('m'),
+            FwdCmd::MicStop { .. } => true,
+            _ => false,
         }
     }
 }

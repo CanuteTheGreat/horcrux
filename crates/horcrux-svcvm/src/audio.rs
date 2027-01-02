@@ -9,7 +9,8 @@
 //! * one stream per domain at a time; a second connection is refused;
 //! * only s16le, 48000 Hz, 2 channels (one format means nothing to parse in the VM);
 //! * the rate is capped at twice real time (a flood of PCM cannot pile up in the VM);
-//! * capture (microphone) is refused for every domain in this version: no capture path exists, and the API refuses to record a `capture = true` choice.
+//! * recording (microphone) is NOT decided here: it has its own `[[mic]]` rule in the policy file, its own question and its own sign (`mic.rs`); the
+//!   `capture` flag of this table is always false and cannot be set.
 
 use crate::store::{AudioRule, State};
 use serde::Deserialize;
@@ -77,7 +78,7 @@ pub fn set_rule(
         return Err(format!("no domain {domain:?}"));
     }
     if capture {
-        return Err("microphone capture is not available in this version: no capture path exists, so it cannot be allowed".into());
+        return Err("recording is not set here: it has its own rule ([[mic]] in the policy file) and its own question; this table only governs playback".into());
     }
     st.audio.insert(
         domain.into(),
@@ -128,6 +129,11 @@ pub fn parse_header(line: &str) -> Result<(), String> {
 /// The header the host sends to the audio VM for one stream. `domain` was validated by `admit`.
 pub fn vm_header(domain: &str) -> String {
     format!(r#"{{"stream":"{domain}","fmt":"s16le","rate":48000,"ch":2}}"#)
+}
+
+/// The header the host sends to the audio VM for one RECORDING of `domain` (validated by `admit`-like checks before).
+pub fn vm_capture_header(domain: &str) -> String {
+    format!(r#"{{"stream":"{domain}","dir":"capture","fmt":"s16le","rate":48000,"ch":2}}"#)
 }
 
 /// Token bucket: `BYTES_PER_SEC * 2` bytes per second, one second of burst.
@@ -261,7 +267,7 @@ mod tests {
         assert!(!rule_for(&st, &doms()[0]).play);
         assert!(set_rule(&mut st, "work1", true, true, &doms())
             .unwrap_err()
-            .contains("not available"));
+            .contains("[[mic]]"));
         assert!(set_rule(&mut st, "ghost", true, false, &doms()).is_err());
         // even a hand-edited state file cannot switch capture on
         st.audio.insert(
