@@ -2,7 +2,7 @@
 use crate::compile::Compiled;
 use crate::model::*;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
@@ -70,6 +70,58 @@ pub fn diff(old: &Compiled, new: &Compiled) -> Vec<Change> {
             format!("{} -> {}", show(a), show(b)),
             rank(b) > rank(a),
         );
+    }
+    // device rules: a rule that is new or gives a better answer loosens; one that is gone or stricter does not
+    type DevKey = (String, &'static str, String, String);
+    let dev_rules = |c: &Compiled| -> BTreeMap<DevKey, Decision> {
+        let mut m = BTreeMap::new();
+        for r in &c.usb {
+            m.insert(
+                (
+                    r.domain.to_string(),
+                    "usb",
+                    r.class.clone().unwrap_or_else(|| "any class".into()),
+                    r.device
+                        .as_ref()
+                        .map_or("any device".into(), |x| x.to_string()),
+                ),
+                r.decision,
+            );
+        }
+        for r in &c.mic {
+            m.insert(
+                (r.domain.to_string(), "mic", "recording".into(), "-".into()),
+                r.decision,
+            );
+        }
+        m
+    };
+    let reddish = |sel: &str| sel == "*" || sel == "label:red" || is_red(sel);
+    let (od, nd) = (dev_rules(old), dev_rules(new));
+    let all_keys: BTreeSet<&DevKey> = od.keys().chain(nd.keys()).collect();
+    for k in all_keys {
+        let (a, b) = (od.get(k).copied(), nd.get(k).copied());
+        if a == b {
+            continue;
+        }
+        let show = |x: Option<Decision>| x.unwrap_or(Decision::Deny).to_string();
+        let what = if k.1 == "usb" { "usb" } else { "microphone" };
+        out.borrow_mut().push(Change {
+            what: what.into(),
+            from: if k.1 == "usb" {
+                "usb-vm".into()
+            } else {
+                k.0.clone()
+            },
+            to: if k.1 == "usb" {
+                k.0.clone()
+            } else {
+                "microphone".into()
+            },
+            detail: format!("{} {}: {} -> {}", k.2, k.3, show(a), show(b)).replace(" -:", ":"),
+            loosens: rank(b) > rank(a),
+            involves_red: reddish(&k.0),
+        });
     }
     if old.ipv6 != new.ipv6 {
         push(

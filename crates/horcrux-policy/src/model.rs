@@ -220,11 +220,105 @@ pub enum AuditMode {
     Denied,
 }
 
+/// USB classes a device may be forwarded as (the `[[usb]]` rules). Keyboards, pointers and every other input device, hubs and audio
+/// devices are NOT on this list and no rule can put them there: input reaches the host only through the input rule, audio goes through
+/// the audio VM. A composite device that also shows an input interface is not forwarded at all (the whole device would be handed over).
+pub const USB_FORWARD_CLASSES: [&str; 3] = ["storage", "video", "other"];
+
+/// A device identity in a `[[usb]]` rule: `vvvv:pppp` or `vvvv:pppp:serial` (vendor and product in 4 lowercase hex digits).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct DeviceId {
+    pub vid: String,
+    pub pid: String,
+    pub serial: Option<String>,
+}
+
+impl DeviceId {
+    pub fn parse(s: &str) -> Result<DeviceId, String> {
+        let hex4 = |x: &str| {
+            x.len() == 4
+                && x.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+        };
+        let mut it = s.splitn(3, ':');
+        let (vid, pid, serial) = (it.next().unwrap_or(""), it.next(), it.next());
+        let Some(pid) = pid else {
+            return Err(format!("{s:?} is not a device: write vendor:product (4 lowercase hex digits each), optionally :serial"));
+        };
+        if !hex4(vid) || !hex4(pid) {
+            return Err(format!(
+                "{s:?}: vendor and product are 4 lowercase hex digits each, like 0781:5567"
+            ));
+        }
+        let serial = match serial {
+            None => None,
+            Some(x) if valid_serial(x) => Some(x.to_string()),
+            Some(_) => {
+                return Err(format!(
+                    "{s:?}: a serial is 1 to 64 of letters, digits, space and . _ - + / ( )"
+                ))
+            }
+        };
+        Ok(DeviceId {
+            vid: vid.into(),
+            pid: pid.into(),
+            serial,
+        })
+    }
+    /// 1 = vendor:product, 2 = with serial
+    pub fn specificity(&self) -> u8 {
+        if self.serial.is_some() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
+impl fmt::Display for DeviceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.serial {
+            Some(s) => write!(f, "{}:{}:{s}", self.vid, self.pid),
+            None => write!(f, "{}:{}", self.vid, self.pid),
+        }
+    }
+}
+
+/// The alphabet the host keeps of a serial the (untrusted) USB VM reports: see `horcrux-svcvm` `proto::sanitize`.
+pub fn valid_serial(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " ._-+/()".contains(c))
+}
+
+/// `[[usb]]`: may a device (of this class, of this identity) be handed to this domain? Default deny.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsbRule {
+    pub domain: Selector,
+    pub class: Option<String>,
+    pub device: Option<DeviceId>,
+    pub decision: Decision,
+    pub line: usize,
+}
+
+/// `[[mic]]`: may this domain record from the microphone? Default deny. Playback is not governed here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MicRule {
+    pub domain: Selector,
+    pub decision: Decision,
+    pub line: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Policy {
     pub ipv6: Ipv6Mode,
     pub audit: AuditMode,
     pub rules: Vec<Rule>,
+    #[serde(default)]
+    pub usb: Vec<UsbRule>,
+    #[serde(default)]
+    pub mic: Vec<MicRule>,
 }
 
 impl Default for Policy {
@@ -233,6 +327,8 @@ impl Default for Policy {
             ipv6: Ipv6Mode::Off,
             audit: AuditMode::All,
             rules: vec![],
+            usb: vec![],
+            mic: vec![],
         }
     }
 }

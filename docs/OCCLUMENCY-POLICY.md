@@ -74,6 +74,34 @@ Between ports the last rule of `forward` drops everything not named by the polic
 logging is deliberately not done: it would let a guest fill the disk). Replies to allowed flows pass by connection tracking
 (`ct state established,related`); the kernel must have `nf_conntrack_bridge`.
 
+## Devices and the microphone: `[[usb]]` and `[[mic]]` (default deny)
+
+Two more kinds of rule in the same file, decided by the same engine, with the same three answers (`allow`, `deny`, `ask`). **No rule means deny.**
+The `ask` question is drawn by the host (never by the USB VM or a domain), like the clipboard and file questions.
+
+```toml
+[[usb]]                       # may a USB device be handed to this domain?
+domain   = "work"             # a domain, label:<color> or *   (never desktop, net or a vault)
+class    = "storage"          # optional: storage | video | other
+device   = "0781:5567"        # optional: vendor:product, or vendor:product:serial (4 lowercase hex digits each)
+decision = "ask"              # allow | deny | ask
+
+[[mic]]                       # may this domain RECORD from the microphone? (playback is not governed here)
+domain   = "work"
+decision = "ask"
+```
+
+* **The most specific rule wins:** a rule naming the device (`vendor:product:serial` beats `vendor:product`) beats a rule naming a class, which beats a rule for
+  any device; at the same device and class a domain beats a `label:` beats `*`. The same rule twice is refused.
+* **Input never goes this way.** Keyboards, mice and every other input device reach the host only through the existing input rule. A usb rule cannot name
+  the classes `keyboard`, `pointer`, `hub` or `audio` (the file is refused, with the line), and a device that is not a plain storage/video/other device, or that also shows an
+  input interface (a keyboard hidden in a stick), is denied whatever the file says.
+* A vault (`black`) and the network VM accept no device and never record; a rule that names them is refused. `*` skips them.
+* A permission belongs to one identity (vendor, product, serial and the list of interfaces). `horcrux_policy::devices::identity_of` builds the string the supervisor keeps next
+  to a grant; a device that shows something else later is cut off and asked again.
+* Preview and apply treat a new `allow` or `ask` as a loosening; one that involves a `red` domain needs `--confirm-loosening`, like the other rules.
+* A state file written by an older version has no device rules and therefore denies everything.
+
 ## Services between domains (copy, file, link)
 
 The only channel is guest -> HOST over vsock, one port per service (4100 copy, 4101 file, 4102 url). The host knows the caller from the

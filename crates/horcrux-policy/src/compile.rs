@@ -49,6 +49,11 @@ pub struct Compiled {
     pub ipv6: Ipv6Mode,
     pub audit: AuditMode,
     pub warnings: Vec<String>,
+    /// The device rules, checked against the domain list. Absent in a state file written before they existed = none = deny.
+    #[serde(default)]
+    pub usb: Vec<UsbRule>,
+    #[serde(default)]
+    pub mic: Vec<MicRule>,
 }
 
 pub fn svc_key(from: &str, to: &str, k: ServiceKind) -> String {
@@ -60,6 +65,55 @@ impl Compiled {
         match self.services.get(&svc_key(from, to, k)) {
             Some(e) => (e.decision, Some(e.rule_line)),
             None => (Decision::Deny, None),
+        }
+    }
+    fn label_of(&self, id: &str) -> Option<&str> {
+        self.domains
+            .iter()
+            .find(|x| x.id == id)
+            .map(|x| x.label.as_str())
+    }
+    /// May this device be handed to this domain? A domain the policy does not know, and a vault, get nothing.
+    pub fn decide_usb(
+        &self,
+        domain: &str,
+        q: &crate::devices::UsbQuery,
+    ) -> crate::devices::Verdict {
+        match self.label_of(domain) {
+            None => crate::devices::Verdict {
+                decision: Decision::Deny,
+                line: None,
+                reason: format!("{domain:?} is not a known domain"),
+            },
+            Some("black") => crate::devices::Verdict {
+                decision: Decision::Deny,
+                line: None,
+                reason: "a vault accepts no device".into(),
+            },
+            Some(label) => crate::devices::usb_verdict(
+                &self.usb,
+                &crate::devices::UsbQuery {
+                    domain,
+                    label,
+                    ..*q
+                },
+            ),
+        }
+    }
+    /// May this domain record from the microphone?
+    pub fn decide_mic(&self, domain: &str) -> crate::devices::Verdict {
+        match self.label_of(domain) {
+            None => crate::devices::Verdict {
+                decision: Decision::Deny,
+                line: None,
+                reason: format!("{domain:?} is not a known domain"),
+            },
+            Some("black") => crate::devices::Verdict {
+                decision: Decision::Deny,
+                line: None,
+                reason: "a vault never records".into(),
+            },
+            Some(label) => crate::devices::mic_verdict(&self.mic, domain, label),
         }
     }
     pub fn vsock_for_cid(&self, cid: u32) -> Option<&VsockAllow> {
@@ -424,8 +478,35 @@ pub fn compile(policy: &Policy, domains: &[DomainView]) -> Result<Compiled, Vec<
             ));
         }
     }
+    for (what, sel, line) in policy
+        .usb
+        .iter()
+        .map(|r| ("usb", &r.domain, r.line))
+        .chain(policy.mic.iter().map(|r| ("mic", &r.domain, r.line)))
+    {
+        match sel {
+            Selector::Domain(i) if !by_id.contains_key(i.as_str()) => {
+                errs.push(d(line, format!("{what} rule names unknown domain {i:?}")))
+            }
+            Selector::Domain(i) if is_vault(by_id[i.as_str()]) => {
+                errs.push(d(line, format!("a vault (black) accepts no device and never records: {what} rule for {i:?}")))
+            }
+            Selector::Domain(i) if by_id[i.as_str()].is_netvm => {
+                errs.push(d(line, format!("the network VM cannot take part in {what} rules ({i:?})")))
+            }
+            Selector::Label(l) if l == "black" => {
+                errs.push(d(line, format!("a vault (black) accepts no device and never records: {what} rule for label:black")))
+            }
+            _ => {}
+        }
+    }
+    if !errs.is_empty() {
+        return Err(errs);
+    }
     let nft = render_nft(policy, domains, &net_list);
     Ok(Compiled {
+        usb: policy.usb.clone(),
+        mic: policy.mic.clone(),
         nft,
         net: net_list,
         services,

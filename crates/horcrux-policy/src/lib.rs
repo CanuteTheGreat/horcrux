@@ -7,6 +7,7 @@ pub mod audit;
 pub mod broker;
 pub mod compile;
 pub mod desktop;
+pub mod devices;
 pub mod diff;
 pub mod model;
 pub mod parse;
