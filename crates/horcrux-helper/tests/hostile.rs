@@ -127,12 +127,7 @@ const QEMU: &str = "/usr/bin/qemu-system-x86_64";
 fn a_caller_that_is_not_the_api_is_denied() {
     let l = lab_with(vec![], vec![me() + 1]);
     let mut s = connect(&l);
-    s.write_all(&frame(
-        call(serde_json::json!({"op":"ping"}))
-            .to_string()
-            .as_bytes(),
-    ))
-    .unwrap();
+    // Credentials alone suffice. A denied socket can already be closed before a write.
     let r = read_reply(&mut s).expect("a refusal");
     assert_eq!(r.code, Code::Denied);
 }
@@ -213,12 +208,27 @@ fn huge_cut_off_and_garbage_messages_do_not_hurt_it() {
 #[test]
 fn a_flood_of_connections_does_not_stop_service() {
     let l = lab();
-    let mut idle: Vec<UnixStream> = (0..server::MAX_CONNECTIONS + 20)
-        .filter_map(|_| UnixStream::connect(&l.sock).ok())
-        .collect();
-    // the idle ones time out (400 ms here for a started frame; idle connections get the long idle timeout, so close them)
-    idle.clear();
-    std::thread::sleep(Duration::from_millis(300));
+    let limit = server::MAX_CONNECTIONS - usize::from(me() != 0);
+    let ping = frame(
+        call(serde_json::json!({"op":"ping"}))
+            .to_string()
+            .as_bytes(),
+    );
+    let mut idle = Vec::new();
+    for _ in 0..limit {
+        let mut s = connect(&l);
+        s.write_all(&ping).unwrap();
+        assert_eq!(read_reply(&mut s).unwrap().code, Code::Ok);
+        idle.push(s);
+    }
+    // Every worker is occupied. Observe rejection of the excess connections,
+    // then free exactly one slot while the rest of the flood stays connected.
+    for _ in 0..20 {
+        assert_eq!(connect(&l).read(&mut [0]).unwrap(), 0);
+    }
+    let mut released = idle.pop().unwrap();
+    released.shutdown(std::net::Shutdown::Write).unwrap();
+    assert_eq!(released.read(&mut [0]).unwrap(), 0);
     still_alive(&l);
 }
 

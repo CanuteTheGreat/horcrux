@@ -47,28 +47,67 @@ pub fn bind(ctx: &Ctx) -> std::io::Result<UnixListener> {
     Ok(l)
 }
 
+/// Keep one worker available to the administrator even if the API account
+/// holds every ordinary connection open. The accept loop is the only producer.
+fn admit(live: &Arc<AtomicUsize>, uid: Option<u32>) -> Option<Slot> {
+    let limit = if uid == Some(0) {
+        MAX_CONNECTIONS
+    } else {
+        MAX_CONNECTIONS - 1
+    };
+    live.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+        (n < limit).then_some(n + 1)
+    })
+    .ok()?;
+    Some(Slot(live.clone()))
+}
+
+struct Slot(Arc<AtomicUsize>);
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub fn serve(listener: UnixListener, ctx: Arc<Ctx>) -> std::io::Result<()> {
     let live = Arc::new(AtomicUsize::new(0));
     for conn in listener.incoming() {
-        let Ok(stream) = conn else { continue };
-        if live.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
-            live.fetch_sub(1, Ordering::SeqCst);
-            drop(stream);
+        let Ok(mut stream) = conn else { continue };
+        let uid = peer_uid(&stream);
+        if ctx.enforce && !uid.is_some_and(|u| ctx.policy.callers.contains(&u)) {
+            // A fresh socket, one small reply. Never block accept on a refused peer.
+            if stream.set_nonblocking(true).is_ok() {
+                deny(&mut stream, uid);
+            }
             continue;
         }
+        let Some(slot) = admit(&live, uid) else {
+            continue;
+        };
         let ctx = ctx.clone();
-        let live2 = live.clone();
-        let spawned = std::thread::Builder::new()
+        let _ = std::thread::Builder::new()
             .name("hx-conn".into())
             .spawn(move || {
-                handle(stream, &ctx);
-                live2.fetch_sub(1, Ordering::SeqCst);
+                handle_authorized(&mut stream, &ctx);
+                // A peer observing EOF can now rely on its slot being free.
+                drop(slot);
             });
-        if spawned.is_err() {
-            live.fetch_sub(1, Ordering::SeqCst);
-        }
     }
     Ok(())
+}
+
+#[test]
+fn an_api_flood_cannot_take_the_administrators_slot() {
+    let live = Arc::new(AtomicUsize::new(0));
+    let flood: Vec<_> = (1..MAX_CONNECTIONS)
+        .map(|_| admit(&live, Some(1000)).unwrap())
+        .collect();
+    assert!(admit(&live, Some(1000)).is_none());
+    assert!(admit(&live, None).is_none());
+    let admin = admit(&live, Some(0)).unwrap();
+    assert!(admit(&live, Some(0)).is_none());
+    drop((admin, flood));
+    assert_eq!(live.load(Ordering::SeqCst), 0);
 }
 
 /// Who is on the other end: `Some(uid)`.
@@ -77,30 +116,34 @@ pub fn peer_uid(s: &UnixStream) -> Option<u32> {
     getsockopt(s, PeerCredentials).ok().map(|c| c.uid())
 }
 
+fn deny(s: &mut UnixStream, uid: Option<u32>) {
+    tracing::warn!(?uid, "caller refused");
+    let _ = proto::write_frame(
+        s,
+        &Reply::err(0, Code::Denied, "this account may not use the helper"),
+    );
+}
+
 pub fn handle(mut s: UnixStream, ctx: &Ctx) {
-    let _ = s.set_write_timeout(Some(ctx.frame_timeout));
-    if ctx.enforce {
-        match peer_uid(&s) {
-            Some(u) if ctx.policy.callers.contains(&u) => {}
-            other => {
-                tracing::warn!(uid = ?other, "caller refused");
-                let _ = proto::write_frame(
-                    &mut s,
-                    &Reply::err(0, Code::Denied, "this account may not use the helper"),
-                );
-                return;
-            }
-        }
+    let uid = peer_uid(&s);
+    if ctx.enforce && !uid.is_some_and(|u| ctx.policy.callers.contains(&u)) {
+        deny(&mut s, uid);
+        return;
     }
+    handle_authorized(&mut s, ctx);
+}
+
+fn handle_authorized(s: &mut UnixStream, ctx: &Ctx) {
+    let _ = s.set_write_timeout(Some(ctx.frame_timeout));
     for _ in 0..MAX_REQUESTS_PER_CONNECTION {
         // waiting for the first byte of a request may take long; the rest of the frame may not
-        match readable(&s) {
+        match readable(s) {
             Ok(true) => {}
             _ => return,
         }
         let _ = s.set_read_timeout(Some(ctx.frame_timeout));
         // the whole frame has FRAME_TIMEOUT per read; a trickle cannot extend it past MAX_FRAME bytes
-        match proto::read_frame(&mut s) {
+        match proto::read_frame(s) {
             Ok(Some(req)) => {
                 // an operation that can tell how far it is (an image conversion) sends interim frames before its answer
                 let id = req.id;
@@ -115,7 +158,7 @@ pub fn handle(mut s: UnixStream, ctx: &Ctx) {
                 }
                 let reply = execute(ctx, req);
                 crate::ops::own::set_progress_sink(None);
-                if proto::write_frame(&mut s, &reply).is_err() {
+                if proto::write_frame(s, &reply).is_err() {
                     return;
                 }
             }
@@ -127,7 +170,7 @@ pub fn handle(mut s: UnixStream, ctx: &Ctx) {
                 } else {
                     Code::Malformed
                 };
-                let _ = proto::write_frame(&mut s, &Reply::err(0, code, e.to_string()));
+                let _ = proto::write_frame(s, &Reply::err(0, code, e.to_string()));
                 // after a bad frame the stream position is unknown: close
                 return;
             }
