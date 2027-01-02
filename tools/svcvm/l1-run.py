@@ -168,12 +168,11 @@ if phase("image"):
 # hardening.* : the packaged images have no login. Each is booted by hand on a serial line that takes input; what is typed at it (Enter, a user name, a command whose answer is not in what
 # was typed, Ctrl-C, Ctrl-D, Esc) must be answered by nothing but the terminal's own echo of the keys. A control image with a shell on its console is treated the same way and must be seen to answer.
 def leftover(after):
-    t = after
-    # the line discipline echoes what the lab typed, and the echo can stop part-way when the VM is gone (run 76078: "echo $((12"): a cut-off echo of our own line is not an answer
-    t = re.sub(r"echo \$\(\([0-9*]*\)*", "", t)
-    for w in ("root", "id", "^C", "^D", "^["):
-        t = t.replace(w, "")
-    return re.sub(r"[^A-Za-z0-9]", "", t)
+    # What comes back on the serial line may only be the tty echoing what the lab typed, and the echo can stop anywhere when the VM is gone (runs 76078 and 76457: "echo $((1", "ech").
+    # So: drop blanks and the ^C ^D ^[ marks; what is left must be a PREFIX of what was typed. Anything else (a prompt, a reply, a number) is an answer and is returned.
+    typed = "rootidecho$((1234*5678))"
+    t = re.sub(r"\^[CD\[]|\s", "", after)
+    return "" if typed.startswith(t) else t
 if phase("nologin"):
     for n in ("usb", "audio"):
         a = g(f"nologin-{n}-after") or ""
