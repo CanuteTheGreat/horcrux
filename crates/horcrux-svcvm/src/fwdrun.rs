@@ -152,7 +152,7 @@ impl Runner {
                                 match end {
                                     crate::relay::PumpEnd::Cut => "cut by the host".to_string(),
                                     crate::relay::PumpEnd::UsbSide => {
-                                        "the USB VM's end closed".to_string()
+                                        "the device was unplugged, or the USB VM closed its end".to_string()
                                     }
                                     crate::relay::PumpEnd::DomainSide => {
                                         "the domain's end closed (the domain may have stopped)"
