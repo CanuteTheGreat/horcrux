@@ -53,9 +53,12 @@ def on_b(cmd, check_rc=True):
 def remount(ds, run=None):
     """(Re)mount ds and its children: replication receives with -u, so nothing is mounted."""
     run = run or sh
-    for d in reversed(run(f"zfs list -H -o name -r {ds}").split()):
+    tree = run(f"zfs list -H -t filesystem -o name -r {ds}").split()
+    tree.sort(key=lambda name: name.count("/"))
+    for d in reversed(tree):
         run(f"zfs umount {d} 2>/dev/null || true", check_rc=False)
-    run(f"zfs mount -a")
+    for d in tree:
+        run(f"zfs mount {d}")
 
 
 def wait(what, fn, secs=120, every=2):
@@ -163,7 +166,11 @@ st, t1 = call("POST", "/nas/replication/tasks", {
 check(t1["transport"] == "local" and t1["target_host"] is None and t1["schedule"] in (None, ""), "empty target host = this node; empty schedule = manual")
 h, t = run_task_and_wait(t1["id"])
 check(t["last_status"] == "success" and t["last_message"].startswith("full"), f"first run is a full send ({t['last_message']})")
+# A global mount would also bring this unrelated filesystem back online.
+sh(f"zfs unmount {PA}/other")
 remount(f"{PC}/copy")
+check(sh(f"zfs get -H -o value mounted {PA}/other").strip() == "no",
+      "remount leaves unrelated filesystems offline")
 check(open(f"/{PC}/copy/f1").read().strip() == "one" and open(f"/{PC}/copy/sub/s1").read().strip() == "sub1",
       "the destination pool has the data, children included")
 sh(f"echo two > /{PA}/data/f2")
