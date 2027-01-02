@@ -57,6 +57,20 @@ if command -v horcrux-wait-binary >/dev/null 2>&1; then
 else
 	echo "this image has no horcrux-wait-binary: plan-held = plan"; cp /tmp/plan.txt /tmp/plan-held.txt
 fi
+# A package whose ebuild only copies files (sys-kernel/linux-firmware: no compile phase, no build eclass; the binhost never publishes its binary, bindist) is an
+# `[ebuild` line but compiles nothing. The updater's own rule (horcrux-wait-binary compiles()) decides, on this image's tree: the list goes to the classifier.
+python3 - <<'PY' > /tmp/no-compile.txt 2>/dev/null || true
+import importlib.machinery, importlib.util, re
+l = importlib.machinery.SourceFileLoader("hwb", "/usr/sbin/horcrux-wait-binary")
+m = importlib.util.module_from_spec(importlib.util.spec_from_loader("hwb", l)); l.exec_module(m)
+for ln in open("/tmp/plan-held.txt", errors="replace"):
+    x = m.LINE.match(ln)
+    if x and x.group(3) == "gentoo":
+        cp, ver = m.split_cpv(x.group(2))
+        if not m.compiles(cp, ver, "gentoo"):
+            print(x.group(2))
+PY
+echo "no-compile: $(wc -l < /tmp/no-compile.txt) packages"
 EOS
 docker cp "$out/plan.sh" "$cname":/r/plan.sh
 docker exec "$cname" bash -c 'cp /etc/resolv.conf /r/etc/resolv.conf; mount -t proc proc /r/proc; mount --rbind /dev /r/dev; mount -t tmpfs tmpfs /r/run; chroot /r /bin/bash /plan.sh' | tee "$out/$label.log"
@@ -65,6 +79,7 @@ docker cp "$cname":/r/tmp/sync.log "$out/$label.sync.log" || true
 docker cp "$cname":/r/tmp/config-first.log "$out/$label.config-first.log" || true
 docker cp "$cname":/r/tmp/plan-held.txt "$out/$label.plan-held.txt" || true
 docker cp "$cname":/r/tmp/plan-tree.txt "$out/$label.plan-tree.txt" || true
+docker cp "$cname":/r/tmp/no-compile.txt "$out/$label.no-compile.txt" || true
 docker cp "$cname":/r/tmp/wait-binary.log "$out/$label.wait-binary.log" || true
 docker cp "$cname":/r/tmp/wait-binary.json "$out/$label.wait-binary.json" || true
 
@@ -93,7 +108,7 @@ if [ "$max" -eq 0 ] && [ -s "$out/$label.plan-held.txt" ] && grep -q "^\[ebuild\
 	# "waits for a binary, younger than N hours" (green) vs "nobody builds this" (red): ci/plan-classify.py. The journal is the binhost's own tree-change log (read-only data).
 	# download-allow: moving journal of our own binhost (read only, parsed as JSON, never executed); a pinned sum cannot exist for a file that changes every 15 minutes
 	curl -fsSL --retry 3 -o "$out/journal.json" https://binhost.errant.solutions/watch/journal.json || echo '{"entries": []}' > "$out/journal.json"
-	python3 "$(dirname "$0")/plan-classify.py" --plan "$plan" --plan-held "$out/$label.plan-held.txt" --journal "$out/journal.json" --tree "$out/$label.plan-tree.txt" --max-hours "${PLAN_WAIT_MAX_HOURS:-24}" \
+	python3 "$(dirname "$0")/plan-classify.py" --plan "$plan" --plan-held "$out/$label.plan-held.txt" --journal "$out/journal.json" --tree "$out/$label.plan-tree.txt" --no-compile "$out/$label.no-compile.txt" --max-hours "${PLAN_WAIT_MAX_HOURS:-24}" \
 		|| { echo "FAIL $label: a compile on the owner's machine, or a package nobody builds (see RED lines)"; exit 1; }
 	echo "PASS $label"; exit 0
 elif [ "$max" -eq 0 ]; then

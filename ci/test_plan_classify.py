@@ -55,6 +55,17 @@ class Classify(unittest.TestCase):
         red, waiting = pc.classify(PLAN, PLAN, {"entries": []}, NOW, 24, allowed={"dev-build/b2", "app-containers/incus", "app-containers/podman", "sys-apps/openrc"})
         self.assertEqual((red, waiting), ([], []))
 
+    def test_an_ebuild_that_only_installs_files_is_not_a_compile(self):
+        # image-plan run 77274: sys-kernel/linux-firmware is an [ebuild] line (bindist: the binhost never publishes it) but has no compile phase
+        fw = "[ebuild     U  ] sys-kernel/linux-firmware-20261224::gentoo [20261019::gentoo] USE=\"initramfs redistributable\" 400000 KiB\n"
+        red, _w = pc.classify(fw, fw, {"entries": []}, NOW, 24)
+        self.assertEqual([r[0] for r in red], ["sys-kernel/linux-firmware"])
+        red, _w = pc.classify(fw, fw, {"entries": []}, NOW, 24, no_compile=["sys-kernel/linux-firmware-20261224"])
+        self.assertEqual(red, [])
+        # a real compile beside it stays red
+        red, _w = pc.classify(fw + PLAN, fw + PLAN, {"entries": []}, NOW, 24, no_compile=["sys-kernel/linux-firmware-20261224"])
+        self.assertNotIn("sys-kernel/linux-firmware", [r[0] for r in red]); self.assertTrue(red)
+
     def test_all_green_when_every_compile_is_held_and_young(self):
         j = {"entries": [{"epoch": NOW - 2 * H, "packages": ["app-containers/podman", "sys-apps/openrc", "dev-build/b2", "app-containers/incus"]}]}
         held = held_plan("app-containers/podman", "sys-apps/openrc", "dev-build/b2", "app-containers/incus")
@@ -79,7 +90,7 @@ class WiredIntoThePlanJob(unittest.TestCase):
     def test_image_plan_only_applies_the_hold_on_the_image_and_classifies(self):
         with open(os.path.join(HERE, "image-plan-only.sh")) as f:
             s = f.read()
-        for needle in ("horcrux-wait-binary apply", "plan-held.txt", "plan-classify.py", "watch/journal.json", "download-allow", "wait_binary_real.sh", "PASS wait-binary-real"):
+        for needle in ("horcrux-wait-binary apply", "plan-held.txt", "plan-classify.py", "watch/journal.json", "download-allow", "wait_binary_real.sh", "PASS wait-binary-real", "no-compile.txt", "--no-compile"):
             self.assertIn(needle, s, needle)
 
 
