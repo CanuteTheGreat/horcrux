@@ -169,7 +169,9 @@ if phase("image"):
 # was typed, Ctrl-C, Ctrl-D, Esc) must be answered by nothing but the terminal's own echo of the keys. A control image with a shell on its console is treated the same way and must be seen to answer.
 def leftover(after):
     t = after
-    for w in ("echo $((1234*5678))", "root", "id", "^C", "^D", "^["):
+    # the line discipline echoes what the lab typed, and the echo can stop part-way when the VM is gone (run 76078: "echo $((12"): a cut-off echo of our own line is not an answer
+    t = re.sub(r"echo \$\(\([0-9*]*\)*", "", t)
+    for w in ("root", "id", "^C", "^D", "^["):
         t = t.replace(w, "")
     return re.sub(r"[^A-Za-z0-9]", "", t)
 if phase("nologin"):
