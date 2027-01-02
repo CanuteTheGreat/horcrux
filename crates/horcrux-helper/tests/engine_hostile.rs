@@ -435,6 +435,49 @@ fn a_long_list_is_cut_to_fit_one_frame() {
     assert!(serde_json::to_vec(&r).unwrap().len() < horcrux_helper::proto::MAX_FRAME);
 }
 
+#[test]
+fn image_and_volume_inspect_refuse_bad_names_before_the_engine_is_asked() {
+    let f = docker_fake(mark(), json!({}));
+    for bad in ["-x", "a b", "../etc", "", "a;b"] {
+        for call in [
+            json!({"verb":"image_inspect","image":bad}),
+            json!({"verb":"volume_inspect","name":bad}),
+        ] {
+            let r = f.docker(call);
+            assert_ne!(r.code, Code::Ok, "{bad:?}: {r:?}");
+        }
+    }
+    assert!(f.all().is_empty(), "{:?}", f.all());
+}
+
+#[test]
+fn image_and_volume_inspect_read_only_and_keep_to_a_fixed_set_of_fields() {
+    let f = fake(|m, p, _| match (m, p) {
+        ("GET", p) if p.starts_with("/images/busybox/json") => (
+            200,
+            json!({"Id":"sha256:aa","RepoTags":["busybox:latest"],"Size":5,"History":["x"],"RootFS":{"Layers":["l"]},
+                "Config":{"Env":["A=1"],"Healthcheck":{"Test":["CMD","x"]}}})
+            .to_string(),
+        ),
+        ("GET", "/volumes/data") => (
+            200,
+            json!({"Name":"data","Driver":"local","Mountpoint":"/v/data/_data","Options":{"device":"/"},"Labels":{}})
+                .to_string(),
+        ),
+        _ => (404, String::new()),
+    });
+    let i = f.docker(json!({"verb":"image_inspect","image":"busybox"}));
+    assert_eq!(i.code, Code::Ok, "{i:?}");
+    assert!(i.data.get("History").is_none() && i.data.get("RootFS").is_none());
+    assert!(i.data["Config"].get("Healthcheck").is_none());
+    assert_eq!(i.data["Config"]["Env"][0], "A=1");
+    let v = f.docker(json!({"verb":"volume_inspect","name":"data"}));
+    assert_eq!(v.code, Code::Ok, "{v:?}");
+    assert!(v.data.get("Options").is_none());
+    assert_eq!(v.data["Mountpoint"], "/v/data/_data");
+    assert!(f.changed().is_empty());
+}
+
 // ---- Incus ---------------------------------------------------------------------------------------------------------------
 
 fn incus_fake(config: Value, devices: Value) -> Fake {

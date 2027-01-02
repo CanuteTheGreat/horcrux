@@ -265,6 +265,20 @@ impl Engine {
         .await
         .map(drop)
     }
+    /// Read only: a bounded subset of the image's facts (JSON as the engine names them).
+    pub async fn image_inspect(self, image: &str) -> Result<serde_json::Value> {
+        self.call(EngineCall::ImageInspect {
+            image: Self::image(image)?,
+        })
+        .await
+    }
+    /// Read only: name, driver, mount point, scope and labels of a volume.
+    pub async fn volume_inspect(self, name: &str) -> Result<serde_json::Value> {
+        self.call(EngineCall::VolumeInspect {
+            name: Self::name(name)?,
+        })
+        .await
+    }
     pub async fn networks(self) -> Result<Vec<NetworkSummary>> {
         #[derive(serde::Deserialize)]
         struct L {

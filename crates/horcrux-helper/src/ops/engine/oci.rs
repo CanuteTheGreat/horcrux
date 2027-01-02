@@ -151,6 +151,27 @@ pub fn run(ctx: &Ctx, api: &Api, kind: EngineKind, call: &EngineCall) -> OpResul
             }
             Ok(json!({}))
         }
+        EngineCall::ImageInspect { image } => {
+            let v = api.json(
+                "GET",
+                &format!("/images/{}/json", enc(image.as_str(), true)),
+                None,
+                30,
+            )?;
+            Ok(image_facts(&v))
+        }
+        EngineCall::VolumeInspect { name } => {
+            let v = api.json(
+                "GET",
+                &format!("/volumes/{}", enc(name.as_str(), false)),
+                None,
+                30,
+            )?;
+            Ok(json!({
+                "Name": v["Name"], "Driver": v["Driver"], "Mountpoint": v["Mountpoint"],
+                "Scope": v["Scope"], "CreatedAt": v["CreatedAt"], "Labels": v["Labels"],
+            }))
+        }
         EngineCall::NetworkList {} => networks(api),
         EngineCall::NetworkInspect { name } => {
             let v = api.json(
@@ -859,6 +880,19 @@ fn stats(api: &Api, id: &str) -> OpResult {
         block_read: br,
         block_write: bw,
         pids: s["pids_stats"]["current"].as_u64().unwrap_or(0),
+    })
+}
+
+/// The facts of an image a caller may ask for: a fixed subset, so the answer is bounded and typed (no layer lists, no history).
+fn image_facts(v: &Value) -> Value {
+    let c = &v["Config"];
+    json!({
+        "Id": v["Id"], "RepoTags": v["RepoTags"], "RepoDigests": v["RepoDigests"],
+        "Created": v["Created"], "Size": v["Size"], "Architecture": v["Architecture"], "Os": v["Os"],
+        "Config": {
+            "Labels": c["Labels"], "Env": c["Env"], "Cmd": c["Cmd"], "Entrypoint": c["Entrypoint"],
+            "ExposedPorts": c["ExposedPorts"], "User": c["User"], "WorkingDir": c["WorkingDir"],
+        },
     })
 }
 

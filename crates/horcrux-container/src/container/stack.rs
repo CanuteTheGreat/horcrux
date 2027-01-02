@@ -286,44 +286,43 @@ impl StackManager {
     /// Returns whether this call created it, so a failed deploy only
     /// removes a network it made itself.
     async fn ensure_stack_network(runtime: &str, network: &str, stack_name: &str) -> Result<bool> {
-        let exists = tokio::process::Command::new(runtime)
-            .args(["network", "inspect", network])
-            .output()
-            .await
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-        if exists {
+        use super::engine::{LabelKey, LabelPair, NetworkSpec};
+        let engine = Self::engine_of(runtime)?;
+        if engine.network_inspect(network).await.is_ok() {
             return Ok(false);
         }
-        let out = tokio::process::Command::new(runtime)
-            .args([
-                "network",
-                "create",
-                "--label",
-                &format!("horcrux.stack={stack_name}"),
-                network,
-            ])
-            .output()
-            .await
-            .map_err(|e| {
-                horcrux_common::Error::System(format!(
-                    "Failed to run {runtime} network create: {e}"
-                ))
-            })?;
-        if !out.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "Failed to create stack network {network}: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            )));
-        }
+        let spec = NetworkSpec {
+            name: super::engine::EngineName::new(network)
+                .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
+            subnet: None,
+            gateway: None,
+            internal: false,
+            labels: vec![LabelPair {
+                key: LabelKey::new("horcrux.stack")
+                    .map_err(|e| horcrux_common::Error::Validation(e.to_string()))?,
+                value: stack_name.to_string(),
+            }],
+        };
+        engine.network_create(spec).await.map_err(|e| {
+            horcrux_common::Error::System(format!("Failed to create stack network {network}: {e}"))
+        })?;
         Ok(true)
     }
 
     async fn remove_stack_network(runtime: &str, network: &str) {
-        let _ = tokio::process::Command::new(runtime)
-            .args(["network", "rm", network])
-            .output()
-            .await;
+        if let Ok(engine) = Self::engine_of(runtime) {
+            let _ = engine.network_remove(network).await;
+        }
+    }
+
+    fn engine_of(runtime: &str) -> Result<super::engine::Engine> {
+        match runtime {
+            "docker" => Ok(super::engine::Engine::DOCKER),
+            "podman" => Ok(super::engine::Engine::PODMAN),
+            other => Err(horcrux_common::Error::Validation(format!(
+                "Stacks are only supported for Docker and Podman runtimes, not {other}"
+            ))),
+        }
     }
 
     /// Deploy a named stack: parse compose YAML, create+start one container
@@ -646,18 +645,10 @@ impl StackManager {
         // take a working stack down. (Pull is best effort for local images.)
         let runtime_str = stack.runtime.as_str();
         for (name, cfg, _) in &todo {
-            let out = tokio::process::Command::new(runtime_str)
-                .args(["pull", &cfg.rootfs])
-                .output()
-                .await;
-            let pulled = out.as_ref().map(|o| o.status.success()).unwrap_or(false);
+            let engine = Self::engine_of(runtime_str)?;
+            let pulled = engine.pull(&cfg.rootfs).await.is_ok();
             if !pulled {
-                let have = tokio::process::Command::new(runtime_str)
-                    .args(["image", "inspect", &cfg.rootfs])
-                    .output()
-                    .await
-                    .map(|o| o.status.success())
-                    .unwrap_or(false);
+                let have = engine.image_inspect(&cfg.rootfs).await.is_ok();
                 if !have {
                     return Err(horcrux_common::Error::Validation(format!(
                         "Service '{name}': image {} cannot be pulled and is not present locally",

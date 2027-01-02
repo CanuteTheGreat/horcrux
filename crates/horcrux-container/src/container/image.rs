@@ -1,19 +1,10 @@
-//! Container image management (Docker + Podman)
-//!
-//! Mirrors the create/start/stop style already used in `docker.rs` /
-//! `podman.rs`: prefer the real Docker Engine API via `bollard` for Docker,
-//! fall back to / use the `podman` CLI for Podman (podman.rs is already
-//! CLI-only, so image management follows the same precedent rather than
-//! inventing a bollard-over-podman-socket path that nothing else in this
-//! codebase relies on).
-use bollard::image::{CreateImageOptions, ListImagesOptions, RemoveImageOptions, TagImageOptions};
-use bollard::Docker;
-use futures::StreamExt;
+//! Container image management (Docker + Podman), through the typed engine client (`super::engine::Engine`): no engine command line, no
+//! engine socket in the API account. With `HORCRUX_HELPER=on` the helper owns the socket and applies its policy; with the switch off the
+//! same calls run in this process against the engine's socket.
+use super::engine::Engine;
 use horcrux_common::Result;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::process::Command;
-use tracing::{info, warn};
+use tracing::info;
 
 /// Runtime-agnostic image summary returned to the API/UI layer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -24,8 +15,7 @@ pub struct ImageInfo {
     pub created: i64,
 }
 
-/// A single line of progress emitted while pulling an image, suitable for
-/// forwarding straight onto a WebSocket or SSE connection.
+/// A line of progress while pulling an image. The engine call answers when the pull is done, so the lines are the start and the end.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PullProgress {
     pub status: String,
@@ -33,243 +23,67 @@ pub struct PullProgress {
     pub progress: Option<String>,
 }
 
-pub struct DockerImageManager {
-    docker: Option<Arc<Docker>>,
+/// The images of one engine.
+pub struct EngineImageManager {
+    engine: Engine,
 }
 
-impl Default for DockerImageManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DockerImageManager {
-    pub fn new() -> Self {
-        let docker = match Docker::connect_with_local_defaults() {
-            Ok(d) => Some(Arc::new(d)),
-            Err(e) => {
-                warn!("DockerImageManager: Docker API unavailable: {}", e);
-                None
-            }
-        };
-        Self { docker }
-    }
-
-    pub fn with_client(docker: Option<Arc<Docker>>) -> Self {
-        Self { docker }
-    }
-
-    /// The engine's API client. There is no CLI fallback (the Docker socket is
-    /// root-equivalent; no spawned `docker` reaches it on the API's behalf).
-    fn api(&self) -> Result<&Arc<Docker>> {
-        self.docker.as_ref().ok_or_else(|| {
-            horcrux_common::Error::System("Docker API unavailable (no usable Docker socket)".into())
-        })
+impl EngineImageManager {
+    pub fn new(engine: Engine) -> Self {
+        Self { engine }
     }
 
     pub async fn list_images(&self) -> Result<Vec<ImageInfo>> {
-        let images = self
-            .api()?
-            .list_images(Some(ListImagesOptions::<String> {
-                all: true,
-                ..Default::default()
-            }))
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker list images: {e}")))?;
-        Ok(images
+        Ok(self
+            .engine
+            .images()
+            .await?
             .into_iter()
             .map(|i| ImageInfo {
                 id: i.id,
-                repo_tags: i.repo_tags,
-                size: i.size,
+                repo_tags: i.tags,
+                size: i.size as i64,
                 created: i.created,
             })
             .collect())
     }
 
-    /// Pull an image, invoking `on_progress` for every status line reported
-    /// by the Docker Engine API. Used by the WebSocket handler to stream
-    /// progress to the browser in real time.
     pub async fn pull_image<F>(&self, name: &str, tag: &str, mut on_progress: F) -> Result<()>
     where
         F: FnMut(PullProgress) + Send,
     {
-        let docker = self.api()?;
-        let options = Some(CreateImageOptions {
-            from_image: name,
-            tag,
-            ..Default::default()
+        let image = format!("{name}:{tag}");
+        on_progress(PullProgress {
+            status: format!("Pulling {image}"),
+            id: None,
+            progress: None,
         });
-        let mut stream = docker.create_image(options, None, None);
-        while let Some(result) = stream.next().await {
-            let info =
-                result.map_err(|e| horcrux_common::Error::System(format!("docker pull: {e}")))?;
-            on_progress(PullProgress {
-                status: info.status.unwrap_or_default(),
-                id: info.id,
-                progress: info.progress,
-            });
-        }
-        info!("Pulled Docker image {}:{}", name, tag);
+        self.engine.pull(&image).await?;
+        on_progress(PullProgress {
+            status: format!("Pulled {image}"),
+            id: None,
+            progress: None,
+        });
+        info!("Pulled image {image}");
         Ok(())
     }
 
     pub async fn remove_image(&self, id: &str, force: bool) -> Result<()> {
-        self.api()?
-            .remove_image(
-                id,
-                Some(RemoveImageOptions {
-                    force,
-                    ..Default::default()
-                }),
-                None,
-            )
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker rmi: {e}")))?;
-        Ok(())
+        self.engine.remove_image(id, force).await
     }
 
     pub async fn inspect_image(&self, id: &str) -> Result<serde_json::Value> {
-        let inspect = self
-            .api()?
-            .inspect_image(id)
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker inspect: {e}")))?;
-        Ok(serde_json::to_value(inspect).unwrap_or(serde_json::Value::Null))
+        self.engine.image_inspect(id).await
     }
 
     pub async fn tag_image(&self, id: &str, repo: &str, tag: &str) -> Result<()> {
-        self.api()?
-            .tag_image(id, Some(TagImageOptions { repo, tag }))
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker tag: {e}")))?;
-        Ok(())
-    }
-}
-
-/// Podman images, implemented via the `podman` CLI (same precedent as
-/// `podman.rs`'s container lifecycle code: podman is daemonless and the
-/// REST API socket is an opt-in `podman system service` that isn't assumed
-/// to be running, so CLI is the dependable path here).
-pub struct PodmanImageManager;
-
-impl Default for PodmanImageManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PodmanImageManager {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn list_images(&self) -> Result<Vec<ImageInfo>> {
-        let output = Command::new("podman")
-            .args(["images", "--format", "json"])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman images: {e}")))?;
-        #[derive(Deserialize)]
-        struct PodmanImage {
-            #[serde(rename = "Id")]
-            id: String,
-            #[serde(rename = "Names", default)]
-            names: Vec<String>,
-            #[serde(rename = "Size", default)]
-            size: i64,
-            #[serde(rename = "Created", default)]
-            created: i64,
-        }
-        let images: Vec<PodmanImage> = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        Ok(images
-            .into_iter()
-            .map(|i| ImageInfo {
-                id: i.id,
-                repo_tags: i.names,
-                size: i.size,
-                created: i.created,
-            })
-            .collect())
-    }
-
-    pub async fn pull_image<F>(&self, name: &str, tag: &str, mut on_progress: F) -> Result<()>
-    where
-        F: FnMut(PullProgress) + Send,
-    {
-        let output = Command::new("podman")
-            .args(["pull", &format!("{name}:{tag}")])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman pull: {e}")))?;
-        for line in String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .chain(String::from_utf8_lossy(&output.stderr).lines())
-        {
-            on_progress(PullProgress {
-                status: line.to_string(),
-                id: None,
-                progress: None,
-            });
-        }
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman pull failed for {name}:{tag}"
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn remove_image(&self, id: &str, force: bool) -> Result<()> {
-        let mut cmd = Command::new("podman");
-        cmd.arg("rmi");
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .arg(id)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman rmi: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman rmi failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
-    }
-
-    pub async fn inspect_image(&self, id: &str) -> Result<serde_json::Value> {
-        let output = Command::new("podman")
-            .args(["image", "inspect", id])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
-    }
-
-    pub async fn tag_image(&self, id: &str, repo: &str, tag: &str) -> Result<()> {
-        let output = Command::new("podman")
-            .args(["tag", id, &format!("{repo}:{tag}")])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman tag: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman tag failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
+        self.engine.tag_image(id, &format!("{repo}:{tag}")).await
     }
 }
 
 pub struct ImageManager {
-    pub docker: DockerImageManager,
-    pub podman: PodmanImageManager,
+    pub docker: EngineImageManager,
+    pub podman: EngineImageManager,
 }
 
 impl Default for ImageManager {
@@ -281,8 +95,8 @@ impl Default for ImageManager {
 impl ImageManager {
     pub fn new() -> Self {
         Self {
-            docker: DockerImageManager::new(),
-            podman: PodmanImageManager::new(),
+            docker: EngineImageManager::new(Engine::DOCKER),
+            podman: EngineImageManager::new(Engine::PODMAN),
         }
     }
 }
@@ -307,8 +121,6 @@ mod tests {
 
     #[test]
     fn image_manager_constructs_both_backends() {
-        // Exercises the constructor path (may or may not find a live Docker
-        // socket in CI, but must never panic either way).
         let _ = ImageManager::new();
     }
 }
