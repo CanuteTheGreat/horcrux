@@ -1,5 +1,5 @@
 //! Small system lookups the NAS code used to run a program for: `which NAME` (a walk over `$PATH` and the sbin directories, no
-//! spawn) and `sudo -u USER test -r|-w|-x PATH` (the permission bits of the file against the user's uid and groups, no spawn).
+//! spawn) and the check of a script path (never a shell line).
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -30,42 +30,6 @@ pub fn find_in_path(cmd: &str) -> Option<PathBuf> {
 
 pub fn command_exists_sync(cmd: &str) -> bool {
     find_in_path(cmd).is_some()
-}
-
-/// `(read, write, execute)` of `path` for the account `user`, from the mode bits: owner class when the uid matches, else the group
-/// class when one of the user's groups matches, else other. Root may read and write everything and execute what has an x bit.
-/// (Access lists are not consulted; the old `sudo -u USER test` did, and needed root to run.)
-pub fn effective_access(user: &str, path: &str) -> (bool, bool, bool) {
-    let Ok(Some(u)) = nix::unistd::User::from_name(user) else {
-        return (false, false, false);
-    };
-    let Ok(m) = std::fs::metadata(path) else {
-        return (false, false, false);
-    };
-    let mode = m.mode();
-    if u.uid.as_raw() == 0 {
-        return (true, true, mode & 0o111 != 0 || m.is_dir());
-    }
-    let class = if m.uid() == u.uid.as_raw() {
-        (mode >> 6) & 7
-    } else if in_group(&u, m.gid()) {
-        (mode >> 3) & 7
-    } else {
-        mode & 7
-    };
-    (class & 4 != 0, class & 2 != 0, class & 1 != 0)
-}
-
-fn in_group(u: &nix::unistd::User, gid: u32) -> bool {
-    if u.gid.as_raw() == gid {
-        return true;
-    }
-    let Ok(name) = std::ffi::CString::new(u.name.as_str()) else {
-        return false;
-    };
-    nix::unistd::getgrouplist(&name, u.gid)
-        .map(|g| g.iter().any(|x| x.as_raw() == gid))
-        .unwrap_or(false)
 }
 
 /// A job or replication script: the path of an executable file, run directly (never through `sh -c`). Absolute, no blanks or
@@ -106,22 +70,5 @@ mod tests {
         assert!(script_path("/bin/echo hi").is_err());
         assert!(script_path("relative.sh").is_err());
         assert!(script_path("/nonexistent/x").is_err());
-    }
-
-    #[test]
-    fn access_follows_the_mode_bits() {
-        let d = tempfile::tempdir().unwrap();
-        let f = d.path().join("f");
-        std::fs::write(&f, "x").unwrap();
-        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let me = nix::unistd::User::from_uid(nix::unistd::geteuid())
-            .unwrap()
-            .unwrap();
-        let (r, w, x) = effective_access(&me.name, f.to_str().unwrap());
-        assert!(r && w && !x || me.uid.as_raw() == 0);
-        assert_eq!(
-            effective_access("no-such-user-xyz", f.to_str().unwrap()),
-            (false, false, false)
-        );
     }
 }
