@@ -892,7 +892,7 @@ fn poll_fd(fd: i32, events: i16, ms: i32) -> i16 {
 /// One domain's request to record. Everything that can go wrong closes the connection and leaves a line in the audit log.
 fn mic_conn(mut conn: std::fs::File, cid: u32, store: Store, mic: Arc<Mutex<crate::mic::Mic>>) {
     use crate::mic::{Begin, Poll};
-    set_timeouts(conn.as_raw_fd(), Duration::from_secs(3));
+    set_timeouts(conn.as_raw_fd(), Duration::from_secs(2));
     let domains =
         audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json")).unwrap_or_default();
     let Some(d) = domains.iter().find(|d| d.vsock_cid == Some(cid)).cloned() else {
