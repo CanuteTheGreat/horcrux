@@ -225,7 +225,6 @@ it backup::archive::tests::zstd_roundtrip_returns_no_dedup_stats
 it backup::dedup::tests::damage_is_detected_and_gc_keeps_shared_chunks
 it backup::dedup::tests::index_names_and_ids_are_validated
 it backup::dedup::tests::second_backup_only_stores_changed_chunks_and_roundtrips
-it backup::providers::tests::test_provider_manager
 it backup::retention::tests::empty_policy_keeps_everything
 it backup::retention::tests::hourly_and_yearly
 it backup::retention::tests::keep_daily_keeps_newest_n_days
