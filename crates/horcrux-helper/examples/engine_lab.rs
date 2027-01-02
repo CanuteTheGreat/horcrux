@@ -38,6 +38,27 @@ fn e2e() {
         })
         .unwrap();
     assert_eq!(v["engine"], "docker");
+    // read only inspect calls (image, volume): a fixed set of fields, nothing else leaves the helper
+    let i = client::backend()
+        .call(Op::Engine {
+            engine: EngineKind::Docker,
+            call: EngineCall::ImageInspect {
+                image: horcrux_helper::proto::ImageRef::new("busybox").unwrap(),
+            },
+        })
+        .unwrap();
+    assert_eq!(i["Config"]["Env"][0], "A=1");
+    assert!(i.get("History").is_none(), "{i}");
+    let vol = client::backend()
+        .call(Op::Engine {
+            engine: EngineKind::Docker,
+            call: EngineCall::VolumeInspect {
+                name: EngineName::new("data").unwrap(),
+            },
+        })
+        .unwrap();
+    assert_eq!(vol["Mountpoint"], "/v/data/_data");
+    assert!(vol.get("Options").is_none(), "{vol}");
     println!("engine calls passed, remote={remote}");
 }
 
