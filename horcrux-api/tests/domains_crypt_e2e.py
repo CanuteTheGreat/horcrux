@@ -196,7 +196,12 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
     call("POST", f"/domains/{did}/stop"); wait_stopped(did)
 
     # ---- convert an EXISTING domain, no data lost -------------------------------------------------------------
+    if tag == "zfs":
+        with open("/tmp/iso/hide-on-compare", "w") as marker_file:
+            marker_file.write(home + "-new")
     _, d2 = call("POST", f"/domains/{did}/home-encryption", {"mode": "host-key", "acknowledge_key_loss": True})
+    if tag == "zfs":
+        check(not os.path.exists("/tmp/iso/hide-on-compare"), "zfs: compared with the destination link withdrawn")
     check(d2["home_encryption"]["mode"] == "host-key", f"{tag}: converted to host-key ({d2['home_encryption']})")
     keyf = d2["home_encryption"]["key_file"]
     dks = disks(did)
@@ -227,7 +232,10 @@ def encrypt_suite(tag, tpl, settings_dataset=None):
     cl = cmdline(did)
     joined = " ".join(cl)
     check("format=luks" in joined and "secret,id=hxk1" in joined and key["key"] not in joined, f"{tag}: QEMU runs with format=luks and a secret object; the key is not on its command line")
-    held = {os.path.realpath(f"/proc/{pid_of(did)}/fd/{f}") for f in os.listdir(f"/proc/{pid_of(did)}/fd") if os.path.islink(f"/proc/{pid_of(did)}/fd/{f}")}
+    # The pidfile and command line exist before QEMU finishes opening disks.
+    qmp_hmp(did, "info block")
+    fd_dir = f"/proc/{pid_of(did)}/fd"
+    held = {os.path.realpath(f"{fd_dir}/{f}") for f in os.listdir(fd_dir)}
     check(os.path.realpath(nhome) in held, f"{tag}: QEMU holds the volume (a zvol is a symlink to /dev/zdN)")
     qmp_hmp(did, 'qemu-io drive-disk1 "write -P 0x3c 2M 1M"')      # a guest write goes through the LUKS layer
     call("POST", f"/domains/{did}/stop"); wait_stopped(did)
@@ -345,7 +353,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
     _, cd = call("POST", "/domains", {"name": "cw-crash", "class": "work", "template": "czfs", "memory_mb": 128, "home_gb": 1})
     cid = cd["id"]; home = disks(cid)[1]["path"]
     call("POST", f"/domains/{cid}/start"); qmp_hmp(cid, 'qemu-io drive-disk1 "write -P 0x5a 0 1M"'); call("POST", f"/domains/{cid}/stop"); wait_stopped(cid)
-    want = sh(f"qemu-img convert -f raw -O raw {home} /dev/stdout | sha256sum").stdout.split()[0]
+    want = plain_sha(home, "raw")
     for when in ("before", "after"):
         os.makedirs("/tmp/iso", exist_ok=True)
         open("/tmp/iso/hang", "w").write(f"{when} rename"); sh("rm -f /tmp/iso/hung")
@@ -353,7 +361,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
         th = threading.Thread(target=lambda: call("POST", f"/domains/{cid}/home-encryption", {"mode": "host-key", "acknowledge_key_loss": True}, ok=None), daemon=True)
         th.start()
         for _ in range(600):
-            if os.path.exists("/tmp/iso/hung"):
+            if os.path.exists("/tmp/iso/hung") or not th.is_alive():
                 break
             time.sleep(0.5)
         check(os.path.exists("/tmp/iso/hung"), f"zfs: the conversion reached the rename ({when})")
@@ -365,7 +373,7 @@ if sh(f"zfs list -H -o name {POOL}/horcrux").returncode == 0:
         call("POST", f"/domains/{cid}/start"); call("POST", f"/domains/{cid}/stop"); wait_stopped(cid)
         home = disks(cid)[1]["path"]
         names = sh(f"zfs list -H -o name -r {PD}/domains/{cid}").stdout.split()
-        got = sh(f"qemu-img convert -f raw -O raw {home} /dev/stdout | sha256sum").stdout.split()[0]
+        got = plain_sha(home, "raw")
         check(got == want and not any(n.endswith(('home-old', 'home-new')) for n in names), f"zfs: crash {when} a rename: the plain home volume is back, byte for byte, and no half volume is left ({names})")
     call("DELETE", f"/domains/{cid}")
     PROOF["zfs_encrypt"] = True

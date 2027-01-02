@@ -402,7 +402,9 @@ else:
     ds = f"{PD}/domains/{zid}"
     check(zroot == f"/dev/zvol/{ds}/root" and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip() == f"{PD}/templates/zdeb@v1", "root is a zfs clone of the template snapshot")
     check(sh(f"/lib/udev/zvol_id $(readlink -f {zroot})").stdout.strip() == f"{ds}/root", "the device behind the root path is the root volume itself (not a recycled minor of another one)")
-    pat = lambda dev, b: sh(f"head -c 4096 {dev} | tr -d '\\{b:03o}' | wc -c").stdout.strip() == "0"
+    def pat(dev, b):
+        with open(dev, "rb", buffering=0) as volume:
+            return volume.read(4096) == bytes([b]) * 4096
 
     def zdiag(why):
         """What every layer says about the root volume: the symlink and the node it points to, the volume by its real name (zvol_id on
@@ -506,8 +508,21 @@ else:
     crash_at("after", "clone", lambda: call("POST", f"/domains/{zid}/start", ok=None))
     check(pat(zhome, 0xbb) and sh(f"zfs list -H -o name {ds}/home").returncode == 0, "zfs: crash in the start of a persistent domain keeps its home")
     call("POST", f"/domains/{zid}/start"); call("POST", f"/domains/{zid}/stop"); wait_stopped(zid)
-    first = sh(f"head -c 4096 {zroot} | od -An -tx1 | head -1").stdout.split()[:4]
-    check(first == ["22"] * 4 and not pat(zroot, 0xaa) and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip().endswith("@v2"), f"zfs: after that crash the next start rebuilds the root from the template's current version ({first})")
+    with open(zroot, "rb", buffering=0) as volume:
+        block = volume.read(4096)
+    origin = sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip()
+    device = sh(f"/lib/udev/zvol_id $(readlink -f {zroot})").stdout.strip()
+    check(block == b"\x22" * 4096 and origin == f"{PD}/templates/zdeb@v2" and device == f"{ds}/root",
+          f"zfs: after that crash the next start rebuilds the root from the template's current version ({block[:4].hex()}, {origin=}, {device=})")
+
+    # Inject a successful clone from the wrong snapshot, even though its device name is right.
+    open("/tmp/iso/old-clone", "w").close()
+    try:
+        status, _ = call("POST", f"/domains/{zid}/start", ok=None)
+        check(status == 409 and sh(f"zfs get -Hpo value origin {ds}/root").stdout.strip() == f"{PD}/templates/zdeb@v1",
+              "zfs: a root cloned from the old version is refused before QEMU starts")
+    finally:
+        os.remove("/tmp/iso/old-clone")
 
     call("DELETE", f"/domains/{zid}")
     check(zfs_names(zid) == [], f"zfs: delete destroys root and home ({zfs_names(zid)})")

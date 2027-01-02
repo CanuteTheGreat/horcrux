@@ -2364,6 +2364,14 @@ impl QemuManager {
             }
         }
         for (i, d) in vm.all_disks().iter().enumerate() {
+            // Rebuilding the root can outlast the link checked during home
+            // reconciliation. Check both domain devices at launch.
+            if crate::domain::guard::has_ticket(&vm.id) {
+                if let Some(dataset) = d.path.strip_prefix("/dev/zvol/") {
+                    crate::domain::backend::wait_zvol(&d.path, dataset).await?;
+                    continue;
+                }
+            }
             let present = if rbd::is_rbd(&d.path) {
                 rbd::exists(&d.path).await?
             } else {

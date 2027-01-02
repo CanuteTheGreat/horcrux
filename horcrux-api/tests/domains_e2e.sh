@@ -38,19 +38,31 @@ docker exec "$NAME" bash -c 'mkdir -p /hostdev /dev/zvol && mount -t devtmpfs de
 cat > /usr/local/bin/zvoldev.sh <<"EOS"
 #!/bin/bash
 # stand-in for udev: mirror /hostdev/zdN into /dev and link /dev/zvol/<pool>/<name> -> /dev/zdN, remove what is gone
-declare -A want names
+declare -A want
 while true; do
   want=()
   for n in /hostdev/zd[0-9]*; do
     [ -b "$n" ] || continue; b=$(basename "$n"); case "$b" in zd*p*) continue;; esac
     [ -e "/dev/$b" ] || cp -a "$n" "/dev/$b"
-    k="$b:$(stat -c %.9Z "$n")"
-    [ -n "${names[$k]:-}" ] || names[$k]=$(/lib/udev/zvol_id "/dev/$b" 2>/dev/null || true)
-    [ -n "${names[$k]}" ] && want["/dev/zvol/${names[$k]}"]="/dev/$b"
+    # A rename can keep both the minor and its timestamp. Resolve every pass.
+    name=$(/lib/udev/zvol_id "/dev/$b" 2>/dev/null) || continue
+    case "$name" in "$HX_ZPOOL"/*) want["/dev/zvol/$name"]="/dev/$b";; esac
   done
   for c in /dev/zd[0-9]*; do [ -e "$c" ] && { [ -e "/hostdev/$(basename "$c")" ] || rm -f "$c"; }; done
-  while read -r l; do [ "${want[$l]:-}" = "$(readlink "$l")" ] || rm -f "$l"; done < <(find /dev/zvol -type l 2>/dev/null)
-  for l in "${!want[@]}"; do mkdir -p "$(dirname "$l")"; ln -sfn "${want[$l]}" "$l"; done
+  for l in "${!want[@]}"; do
+    [ "$l" != "$(cat /tmp/iso/omit-link 2>/dev/null)" ] || continue
+    [ "$(readlink "$l")" = "${want[$l]}" ] && continue
+    mkdir -p "$(dirname "$l")"
+    ln -sfn "${want[$l]}" "$l"
+  done
+  # A failed probe does not establish removal. Keep the link until the
+  # device disappears or ZFS positively identifies another dataset.
+  while read -r l; do
+    [ -z "${want[$l]:-}" ] || continue
+    [ -b "$l" ] || { rm -f "$l"; continue; }
+    name=$(/lib/udev/zvol_id "$(readlink "$l")" 2>/dev/null) || continue
+    [ "/dev/zvol/$name" = "$l" ] || rm -f "$l"
+  done < <(find /dev/zvol -type l 2>/dev/null)
   sleep 0.1
 done
 EOS
@@ -58,6 +70,9 @@ chmod 755 /usr/local/bin/zvoldev.sh; nohup /usr/local/bin/zvoldev.sh >/dev/null 
 cat > /usr/local/bin/zfs <<"EOS"
 #!/bin/bash
 # test hook: /tmp/iso/hang = "before|after <subcommand>": stop there (write our pid to /tmp/iso/hung) so the test can kill the API
+if [ "$1" = clone ] && [ -f /tmp/iso/old-clone ]; then
+  exec /usr/sbin/zfs clone -p "${3%@*}@v1" "$4"
+fi
 h=$(cat /tmp/iso/hang 2>/dev/null); set -- "$@"
 if [ -n "$h" ] && [ "$1" = "${h#* }" ]; then
   if [ "${h%% *}" = before ]; then echo $$ > /tmp/iso/hung; exec sleep 3600; fi
@@ -65,7 +80,21 @@ if [ -n "$h" ] && [ "$1" = "${h#* }" ]; then
 fi
 exec /usr/sbin/zfs "$@"
 EOS
-chmod 755 /usr/local/bin/zfs'
+chmod 755 /usr/local/bin/zfs
+cat > /usr/local/bin/qemu-img <<"EOS"
+#!/bin/bash
+# Make the destination link unavailable for the entire compare, as in 73578.
+if [ "$1" = compare ] && [ -s /tmp/iso/hide-on-compare ]; then
+  link=$(cat /tmp/iso/hide-on-compare)
+  mv /tmp/iso/hide-on-compare /tmp/iso/omit-link
+  rm -f "$link"
+  /usr/bin/qemu-img "$@"; rc=$?
+  rm -f /tmp/iso/omit-link
+  exit "$rc"
+fi
+exec /usr/bin/qemu-img "$@"
+EOS
+chmod 755 /usr/local/bin/qemu-img'
 docker exec "$NAME" bash -c '
 set -euo pipefail
 mkdir -p /tmp/iso && cd /tmp/iso

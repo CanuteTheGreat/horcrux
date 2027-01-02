@@ -188,7 +188,7 @@ impl Store {
                     }
                 }
                 let r = async {
-                    wait_zvol(&dev, &ds).await?;
+                    let node = verified_node(&dev, &ds).await?;
                     run(
                         "qemu-img",
                         &[
@@ -199,7 +199,23 @@ impl Store {
                             "-O",
                             "raw",
                             &source.to_string_lossy(),
-                            &dev,
+                            &node,
+                        ],
+                    )
+                    .await?;
+                    // Flush buffered block writes before ZFS takes the snapshot. An origin
+                    // check alone cannot detect old bytes published under a new name.
+                    sync_volume(&node)?;
+                    run(
+                        "qemu-img",
+                        &[
+                            "compare",
+                            "-f",
+                            &fmt,
+                            "-F",
+                            "raw",
+                            &source.to_string_lossy(),
+                            &node,
                         ],
                     )
                     .await?;
@@ -285,6 +301,13 @@ impl Store {
                 run("zfs", &["clone", "-p", &snap, &root]).await?;
                 let dev = Self::zvol_path(&root);
                 wait_zvol(&dev, &root).await?;
+                let origin = run("zfs", &["get", "-Hpo", "value", "origin", &root]).await?;
+                if origin.trim() != snap {
+                    return Err(Error::Conflict(format!(
+                        "refusing to start {root}: expected {snap}, found {}",
+                        origin.trim()
+                    )));
+                }
                 Ok(dev)
             }
         }
@@ -446,12 +469,22 @@ fn zvol_id_tool() -> Option<&'static str> {
 /// minor number is handed to the next volume that is created, so for that moment the OLD symlink can resolve to ANOTHER volume
 /// (found by `['00','00','00','00']` in a restart test: the root read as a different, empty volume). "The path exists" says
 /// nothing about that, and a QEMU (or a `qemu-img convert` into a template) started on it would use the wrong volume. So the
-/// node behind the path has to be a block device that ZFS itself names `dataset`. Without the helper the check is the old one.
-pub(super) async fn wait_zvol(dev: &str, dataset: &str) -> Result<()> {
+/// node behind the path has to be a block device that ZFS itself names `dataset`. Fail closed without the helper.
+pub(crate) async fn wait_zvol(dev: &str, dataset: &str) -> Result<()> {
+    verified_node(dev, dataset).await.map(drop)
+}
+
+pub(super) fn sync_volume(path: &str) -> Result<()> {
+    std::fs::File::open(path)
+        .and_then(|f| f.sync_all())
+        .map_err(io)
+}
+
+pub(super) async fn verified_node(dev: &str, dataset: &str) -> Result<String> {
     wait_zvol_n(dev, dataset, 300).await
 }
 
-async fn wait_zvol_n(dev: &str, dataset: &str, tries: u32) -> Result<()> {
+async fn wait_zvol_n(dev: &str, dataset: &str, tries: u32) -> Result<String> {
     use std::os::unix::fs::FileTypeExt;
     let tool = zvol_id_tool();
     let mut seen = String::from("no device node");
@@ -459,9 +492,18 @@ async fn wait_zvol_n(dev: &str, dataset: &str, tries: u32) -> Result<()> {
         if let Ok(real) = std::fs::canonicalize(dev) {
             if std::fs::metadata(&real).is_ok_and(|m| m.file_type().is_block_device()) {
                 match tool {
-                    None => return Ok(()),
+                    None => {
+                        return Err(Error::System(format!(
+                            "cannot verify {dataset}: install zvol_id"
+                        )))
+                    }
                     Some(t) => match run(t, &[&real.to_string_lossy()]).await {
-                        Ok(name) if name.trim() == dataset => return Ok(()),
+                        Ok(name)
+                            if name.trim() == dataset
+                                && std::fs::canonicalize(dev).is_ok_and(|p| p == real) =>
+                        {
+                            return Ok(real.to_string_lossy().into_owned())
+                        }
                         Ok(name) => {
                             seen = format!("{} is volume {:?}", real.display(), name.trim())
                         }

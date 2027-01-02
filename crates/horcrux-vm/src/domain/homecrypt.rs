@@ -14,7 +14,9 @@
 //! A conversion is crash safe: the record of the domain (its `home_encryption`) says which format the home volume has,
 //! [`Store::reconcile_home`] keeps exactly the volume of that format and removes every other one, so a power cut at any
 //! point either finishes the conversion or goes back, and never leaves the only copy deleted.
-use super::backend::{destroy_retry, io, private_dir, run, wait_zvol, Store};
+use super::backend::{
+    destroy_retry, io, private_dir, run, sync_volume, verified_node, wait_zvol, Store,
+};
 use horcrux_common::domain::Backend;
 use horcrux_common::{Error, Result};
 use std::io::Write;
@@ -281,7 +283,7 @@ impl Store {
                 let dev = self.new_zvol(&ds, gb, Fmt::Luks).await?;
                 luks_create(&dev, &format!("{gb}G"), key_file).await?;
                 run("zfs", &["set", &format!("{PROP}=luks"), &ds]).await?;
-                Ok(dev)
+                Ok(Self::zvol_path(&ds))
             }
         }
     }
@@ -316,8 +318,7 @@ impl Store {
             };
         run("zfs", &["create", "-p", "-s", "-V", &bytes.to_string(), ds]).await?;
         let dev = Self::zvol_path(ds);
-        wait_zvol(&dev, ds).await?;
-        Ok(dev)
+        verified_node(&dev, ds).await
     }
 
     /// Mark the plain home volume of an existing domain as plain (so a later reconcile can tell it from a half copy).
@@ -419,7 +420,8 @@ impl Store {
                 if to == Fmt::Luks {
                     luks_create(&dev, &format!("{gb}G"), key_file).await?;
                 }
-                (Self::zvol_path(&src_ds), dev, false)
+                let src = verified_node(&Self::zvol_path(&src_ds), &src_ds).await?;
+                (src, dev, false)
             }
         };
         let limit = (backend == Backend::Zfs).then_some(gb << 30);
@@ -450,9 +452,13 @@ impl Store {
         let c: Vec<&str> = cmp.iter().map(String::as_str).collect();
         let r = async {
             run("qemu-img", &a).await?;
-            run("qemu-img", &c).await.map_err(|e| {
-                Error::System(format!("the converted copy differs from the original: {e}"))
-            })
+            // convert has exited and closed both images. Close each flush handle
+            // before compare reopens the same two logical images.
+            sync_volume(&src)?;
+            sync_volume(&dst)?;
+            run("qemu-img", &c)
+                .await
+                .map_err(|e| Error::System(format!("home comparison failed: {e}")))
         }
         .await;
         if let Err(e) = r {
