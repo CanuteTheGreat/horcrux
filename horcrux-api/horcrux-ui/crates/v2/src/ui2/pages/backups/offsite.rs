@@ -7,7 +7,7 @@ use super::super::super::{clock, fmt};
 use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
-    add_backup_target, delete_backup_target, list_backup_targets, list_copies, list_target_backups,
+    delete_backup_target, list_backup_targets, list_copies, list_target_backups,
     restore_from_target, test_backup_target, update_backup_target,
 };
 use leptos::*;
@@ -237,7 +237,7 @@ fn AddTarget(
     let (name, endpoint, bucket, prefix, access, secret, limit) =
         (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
     let virt = create_rw_signal(false);
-    let encrypt = create_rw_signal(false);
+    let encrypt = create_rw_signal(bool::default());
     let recovery = create_rw_signal(String::new());
     let err = create_rw_signal(None::<String>);
     let busy = create_rw_signal(false);
@@ -306,7 +306,7 @@ fn AddTarget(
         spawn_local(async move {
             let r = match &existing {
                 Some(t) => update_backup_target(&t.id, &input).await,
-                None => add_backup_target(&input).await,
+                None => super::add::add_target(&input).await,
             };
             busy.try_set(false);
             match r {

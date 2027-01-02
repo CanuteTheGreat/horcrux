@@ -89,12 +89,6 @@
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "POST /api/backup-targets",
   "web": {
-    "ui2/pages/backups/offsite.rs#add_backup_target": [
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)"
-    ]
+    "ui2/pages/backups/add.rs#add_backup_target": []
   }
 }

@@ -4,6 +4,7 @@
 use super::super::routes::Route;
 use leptos::*;
 
+pub mod add;
 pub mod common;
 pub mod jobs;
 pub mod offsite;
