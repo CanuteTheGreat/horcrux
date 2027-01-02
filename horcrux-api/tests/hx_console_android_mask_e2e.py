@@ -352,18 +352,26 @@ def toggle(desc, pred, first=None):
 
 
 pw2 = toggle("Show password", lambda t: t == SECRET, first=btn)
+def toggle_evidence(tag, node):
+    """A red Show/Hide step (runs 75003, 75518, 76020: the field empty after an eye-button tap; the app never saves the
+    password, so a re-created activity looks like this): the activity events of the system (create, destroy, restart,
+    pause, resume, process died) and the app's process ids, so the next red run says which it was."""
+    failure_evidence(tag)
+    ev = [l[:200] for l in adb("logcat", "-b", "events", "-d", "-t", "3000", timeout=120).splitlines()
+          if re.search(r"am_(create|destroy|restart|relaunch|pause|resume|proc_(start|died)|on_(create|destroy|resume|paused|stop))", l) and "errant" in l][-30:]
+    pids = adb("shell", "pidof", PKG).strip()
+    print(f"DIAG {tag}: text={node and node.get('text')!r} pids={pids}\nDIAG {tag}: activity events=\n" + "\n".join(ev), flush=True)
+
+
 if pw2 is None or pw2.get("text") != SECRET:
-    # run 75003: after Show the field was blank (the app never saves the password, so an activity that was recreated
-    # would look like this). Say which: the activity lifecycle and the app's own log lines around the tap.
-    failure_evidence("show")
-    lc = [l[:220] for l in adb("logcat", "-d", "-t", "4000", timeout=120).splitlines()
-          if re.search(r"solutions\.errant\.horcrux|ActivityTaskManager.*(START|Destroy|Relaunch|config)|Configuration|am_destroy|am_create", l)][-40:]
-    print("DIAG show: shown text=%r\nDIAG show: lifecycle=\n%s" % (pw2 and pw2.get("text"), "\n".join(lc)), flush=True)
+    toggle_evidence("show", pw2)
 p_shown = emu_shot("mask-2-shown")
 d_shown = crop_diff(p_masked, p_shown, pw) if p_masked and p_shown else None
 check(pw2.get("text") == SECRET and (d_shown is None or d_shown > 0.25),
       f"Show reveals the password on purpose (text equals what was typed; dark ink in the text row changes by {d_shown})")
 pw3 = toggle("Hide password", masked_text)
+if pw3 is None or not masked_text(pw3.get("text", "")):
+    toggle_evidence("hide", pw3)
 p_hidden = emu_shot("mask-3-hidden-again")
 d_hidden = crop_diff(p_masked, p_hidden, pw) if p_masked and p_hidden else None
 check(masked_text(pw3.get("text", "")) and (d_hidden is None or d_shown is None or d_hidden < 0.15),
