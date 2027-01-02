@@ -5,7 +5,9 @@
 #      semver and newer than the last v* tag, HEAD's ci.yml run is green
 #   2. sets the workspace version in Cargo.toml (+ Cargo.lock), regenerates
 #      CHANGELOG.md with ci/changelog.py --release, commits "release: vX.Y.Z"
-#   3. creates the annotated tag vX.Y.Z (signed with -s when RELEASE_SIGN=1)
+#   3. creates the annotated tag vX.Y.Z SIGNED with the release key (git tag -s), then checks it with
+#      ci/verify-release-signatures.py: release.yml refuses a tag that is not signed (docs/RELEASE-KEY.md).
+#      RELEASE_SIGN=0 makes an unsigned tag for a local rehearsal only.
 #
 # Nothing is pushed: review, then `git push origin main vX.Y.Z`. (The weekly job ci/release-weekly.py calls this, then moves main to the next -dev version.) The tag push
 # runs release.yml (binaries + UI + release notes from CHANGELOG.md) and the
@@ -53,10 +55,13 @@ python3 ci/relkit.py set-version "$ver"
 python3 ci/changelog.py --release "$ver"
 git add Cargo.toml Cargo.lock CHANGELOG.md horcrux-ios/Config/Version.xcconfig
 git commit -q -m "release: $tag"
-if [ "${RELEASE_SIGN:-0}" = 1 ]; then
-    git tag -s -m "Horcrux $tag" "$tag"
-else
+if [ "${RELEASE_SIGN:-1}" = 0 ]; then
     git tag -a -m "Horcrux $tag" "$tag"
+    echo "WARNING: $tag is NOT signed: release.yml will refuse to publish it" >&2
+else
+    git tag -s -m "Horcrux $tag" "$tag"
+    python3 -I ci/verify-release-signatures.py --tag "$tag" --tag-only ||
+        { echo "the new tag does not verify against keys/release-signing.asc: is user.signingkey the release key? (git tag -d $tag to redo)" >&2; exit 1; }
 fi
 python3 ci/changelog.py --check
 echo "release commit $(git rev-parse --short HEAD) tagged $tag."

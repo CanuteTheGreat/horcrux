@@ -126,7 +126,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-aarch64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -218,7 +218,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -275,7 +275,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -332,7 +332,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -451,7 +451,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -495,7 +495,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -587,7 +587,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -644,7 +644,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -701,7 +701,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -758,7 +758,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -815,7 +815,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -956,7 +956,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1001,7 +1001,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-aarch64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1094,7 +1094,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1152,7 +1152,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1210,7 +1210,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1330,7 +1330,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1375,7 +1375,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1468,7 +1468,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1526,7 +1526,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1584,7 +1584,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1642,7 +1642,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1700,7 +1700,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1842,7 +1842,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1887,7 +1887,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -1980,7 +1980,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2038,7 +2038,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2096,7 +2096,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2154,7 +2154,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2212,7 +2212,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2354,7 +2354,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2400,7 +2400,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh gnome-light-systemd-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2494,7 +2494,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2553,7 +2553,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2612,7 +2612,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2671,7 +2671,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2730,7 +2730,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2873,7 +2873,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -2918,7 +2918,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh xfce-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3011,7 +3011,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3069,7 +3069,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3127,7 +3127,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3185,7 +3185,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3243,7 +3243,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3385,7 +3385,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3430,7 +3430,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh kde-openrc-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3523,7 +3523,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3581,7 +3581,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3639,7 +3639,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3697,7 +3697,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3755,7 +3755,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3897,7 +3897,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -3943,7 +3943,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh kde-systemd-x86_64; then echo "skip=yes" >> "$GITHUB_OUTPUT"; exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4037,7 +4037,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4096,7 +4096,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4155,7 +4155,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4214,7 +4214,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4273,7 +4273,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then
@@ -4416,7 +4416,7 @@ jobs:
         run: |
           set -u
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then

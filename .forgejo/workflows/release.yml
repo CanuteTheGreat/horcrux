@@ -7,11 +7,23 @@ name: Release
 # Forgejo release (.forgejo/scripts/publish-release-assets.sh). A manual
 # workflow_dispatch run builds and packages everything without publishing:
 # use it to prove a release would build before tagging.
+# No unsigned stable release (docs/RELEASE-KEY.md, ROADMAP row 8): the tag must be an annotated tag signed by the release key
+# (keys/release-signing.asc on main), and every archive, checksum file and license file needs a good detached signature
+# (ci/verify-release-signatures.py) before it is attached. A dispatch with tag=vX.Y.Z and dry_run=true only verifies that tag.
 on:
   push:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'an existing tag (e.g. v0.2.0) whose signature is verified; with dry_run=true nothing else runs'
+        required: false
+        default: ''
+      dry_run:
+        description: 'true = only verify the tag (signature by the release key) and build/attach nothing'
+        required: false
+        default: 'false'
 
 env:
   CARGO_TERM_COLOR: always
@@ -48,6 +60,10 @@ jobs:
             { echo "::error::tag $tag but Cargo.toml says $cargo_ver: cut releases with ci/release.sh"; exit 1; }
           python3 ci/changelog.py --check
           python3 ci/changelog.py --section "$tag"
+      - name: Tag is an annotated tag signed by the release key (no unsigned stable release)
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: bash ci/verify-release-tag.sh
       - name: Last nightly ISO builds are green (a red nightly blocks releases)
         if: ${{ github.event_name == 'push' }}
         env:
@@ -63,6 +79,7 @@ jobs:
 
   build-release:
     needs: [verify-release]
+    if: ${{ github.event.inputs.dry_run != 'true' }}
     name: Build Release
     runs-on: [linux-cross-x86_64, image-build-x86_64]   # image/release build: the short test jobs of this repo may run on opportunistic guests, this one stays on rw-man (a label is claimed per repo)
     # Same multi-arch job image as ci.yml (the runner default is not pinned).
@@ -118,15 +135,22 @@ jobs:
           tar -czvf ../horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz *
           ls -l ../horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
 
+      - name: Checksum, sign and verify every file (release key; nothing unsigned is attached)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: bash ci/sign-and-verify-release.sh horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .forgejo/scripts/publish-release-assets.sh horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz
+        run: bash .forgejo/scripts/publish-release-assets.sh horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.asc horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256 horcrux-${{ github.ref_name }}-${{ matrix.target }}.tar.gz.sha256.asc
 
   build-ui-release:
     name: Build Web UI Release
     needs: [verify-release]
+    if: ${{ github.event.inputs.dry_run != 'true' }}
     runs-on: [linux-cross-x86_64, image-build-x86_64]   # image/release build: the short test jobs of this repo may run on opportunistic guests, this one stays on rw-man (a label is claimed per repo)
     container: catthehacker/ubuntu:act-26.04
     steps:
@@ -158,17 +182,24 @@ jobs:
           cd horcrux-api/horcrux-ui/dist
           tar -czvf ../../../horcrux-ui-${{ github.ref_name }}.tar.gz *
 
+      - name: Checksum, sign and verify every file (release key; nothing unsigned is attached)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: bash ci/sign-and-verify-release.sh horcrux-ui-${{ github.ref_name }}.tar.gz
+
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .forgejo/scripts/publish-release-assets.sh horcrux-ui-${{ github.ref_name }}.tar.gz
+        run: bash .forgejo/scripts/publish-release-assets.sh horcrux-ui-${{ github.ref_name }}.tar.gz horcrux-ui-${{ github.ref_name }}.tar.gz.asc horcrux-ui-${{ github.ref_name }}.tar.gz.sha256 horcrux-ui-${{ github.ref_name }}.tar.gz.sha256.asc
 
   licenses-release:
     # The license inventory of the third-party crates, regenerated from the tagged Cargo.lock (not the
     # committed copy) and attached next to the binaries. Reproducible: ci/third-party-licenses.py.
     name: Third-party licenses
     needs: [verify-release]
+    if: ${{ github.event.inputs.dry_run != 'true' }}
     runs-on: linux-any
     timeout-minutes: 170  # was 20: no usual duration recorded (rare run); no fixed clock, the stall guard ends a stuck job
     container: catthehacker/ubuntu:act-26.04
@@ -185,11 +216,17 @@ jobs:
       - name: Generate THIRD-PARTY-LICENSES.txt
         run: python3 ci/third-party-licenses.py --out "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt"
 
+      - name: Checksum, sign and verify every file (release key; nothing unsigned is attached)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: bash ci/sign-and-verify-release.sh "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt"
+
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           FORGEJO_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bash .forgejo/scripts/publish-release-assets.sh "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt"
+        run: bash .forgejo/scripts/publish-release-assets.sh "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt" "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt.asc" "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt.sha256" "horcrux-${{ github.ref_name }}-THIRD-PARTY-LICENSES.txt.sha256.asc"
       - name: Job stall guard report
         if: always()
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
