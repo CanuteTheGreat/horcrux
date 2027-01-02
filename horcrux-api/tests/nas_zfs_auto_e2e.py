@@ -167,7 +167,11 @@ st, t1 = call("POST", "/nas/replication/tasks", {
 check(t1["transport"] == "local" and t1["target_host"] is None and t1["schedule"] in (None, ""), "empty target host = this node; empty schedule = manual")
 h, t = run_task_and_wait(t1["id"])
 check(t["last_status"] == "success" and t["last_message"].startswith("full"), f"first run is a full send ({t['last_message']})")
+# A global `zfs mount -a` would also bring this unrelated filesystem back online (75540).
+sh(f"zfs unmount {PA}/other")
 remount(f"{PC}/copy")
+check(sh(f"zfs get -H -o value mounted {PA}/other").strip() == "no",
+      "remount leaves unrelated filesystems offline")
 check(open(f"/{PC}/copy/f1").read().strip() == "one" and open(f"/{PC}/copy/sub/s1").read().strip() == "sub1",
       "the destination pool has the data, children included")
 sh(f"echo two > /{PA}/data/f2")
