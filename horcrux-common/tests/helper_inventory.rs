@@ -210,6 +210,7 @@ const SERVICE: &[&str] = &[
 const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-api-handlers/src/handlers/security/mod.rs", "GUARDED: grype/trivy via run_scanner (helper_guard::admit Scanner, cgroup limit, one at a time); scanner version query is QUERY"),
     ("crates/horcrux-api-handlers/src/handlers/security/pentest.rs", "GUARDED: 7z/xz unpack through helper_guard::limit_only(Archive); gpg is QUERY"),
+    ("crates/horcrux-helper/src/ops/engine/podman.rs", "RUNTIME: `podman system service` only (fixed arguments, the socket path is the helper's own root-only directory; the program is `podman` from PATH or the policy's `podman_program`), started on demand, ends when idle (--time); containers are the workload and the engine limits them by their own configuration"),
     ("crates/horcrux-helper/src/ops/falco.rs", "GUARDED: falco only (a program of the policy's falco_binaries), started by the helper in its own cgroup (memory.max, no swap), configuration rendered by the helper, one process at a time"),
     ("crates/horcrux-helper/src/ops/tar.rs", "GUARDED: tar only (`tar_extract`, `tar_create`), through helper_guard::limit_only(Archive), idle priority, cleared environment; fixed argument layouts, members of an archive checked before extraction"),
     ("crates/horcrux-backup/src/backup/archive.rs", "GUARDED: tar, compressors, qemu-img through command() (helper_guard::limit_only Archive)"),
