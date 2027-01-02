@@ -16,9 +16,40 @@ struct Lab {
 
 const ZFS_MP: &str = "@MP@";
 
+/// What a fake mount does to the directory `d`: a NEW directory takes its place. The new one is made while the old one still
+/// exists, so it can never get the old one's inode number (`rmdir; mkdir` may: ext4 and overlayfs reuse it at once, tmpfs does not).
+fn swap_for_new_directory(d: &str) -> String {
+    format!("mkdir '{d}.new'; mv '{d}' '{d}.old'; mv '{d}.new' '{d}'")
+}
+
+/// A script the tests can run at once. The tests of this file run in threads of one process, and another thread that forks while
+/// this one still holds the file open for writing keeps a copy of that descriptor until its own `exec`. An `exec` of the new
+/// script in that window fails with ETXTBSY ("Text file busy"); the helper then reports the tool as failed (75540, 75946: "the
+/// saved-state dataset ... does not exist", `Failed` instead of `Ok`/`Refused`, 1 run in 150). So the script is not handed out
+/// before it has been run once (`HX_PROBE` makes it exit at its first line) without that error.
 fn script(path: &Path, body: &str) {
-    std::fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\n[ -n \"$HX_PROBE\" ] && exit 0\n{body}"),
+    )
+    .unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let start = std::time::Instant::now();
+    loop {
+        match Command::new(path).env("HX_PROBE", "1").status() {
+            Err(e) if e.raw_os_error() == Some(nix::libc::ETXTBSY) => {
+                eprintln!("{} was busy (ETXTBSY), waiting", path.display());
+                assert!(
+                    start.elapsed() < std::time::Duration::from_secs(30),
+                    "{} stays busy",
+                    path.display()
+                );
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            Err(e) => panic!("{}: {e}", path.display()),
+            Ok(_) => break,
+        }
+    }
 }
 
 /// A tool that logs its arguments and what it is given on its standard input.
@@ -620,7 +651,7 @@ fn a_zfs_mount_that_landed_on_the_directory_is_handed_over() {
     let lab = Lab::new();
     let d = lab.s("data");
     // the fake mount puts a new directory in place (a new inode, as a mounted file system's root is one)
-    lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+    lab.zfs_unmounted(&swap_for_new_directory(&d));
     lab.mountinfo("data", "zfs", "rpool/horcrux/saved-state");
     let (code, msg) = lab.run(zfs_open_call(&lab));
     assert_eq!(code, Code::Ok, "{msg}");
@@ -672,21 +703,40 @@ fn a_replaced_directory_that_mountinfo_does_not_call_the_dataset_is_refused() {
         ("ext4", "rpool/horcrux/saved-state"),
         ("zfs", "rpool/other"),
     ] {
-        lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+        lab.zfs_unmounted(&swap_for_new_directory(&d));
         lab.mountinfo("data", ty, src);
         let (code, msg) = lab.run(zfs_open_call(&lab));
         assert_eq!(code, Code::Refused, "{ty} {src}: {msg}");
+        // refused by what mountinfo says, not by the directory's number (it is a new one here, by construction)
+        assert!(msg.contains("is not the mount of"), "{ty} {src}: {msg}");
         assert_ne!(mode_of(&lab.path("data")), 0o700);
     }
     // a device number that is not the directory's
-    lab.zfs_unmounted(&format!("rmdir '{d}'; mkdir '{d}'"));
+    lab.zfs_unmounted(&swap_for_new_directory(&d));
     std::fs::write(
         lab.path("mountinfo"),
         format!("36 25 0:999999 / {d} rw - zfs rpool/horcrux/saved-state rw\n"),
     )
     .unwrap();
-    let (code, _) = lab.run(zfs_open_call(&lab));
-    assert_eq!(code, Code::Refused);
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused, "{msg}");
+    assert!(msg.contains("is not the mount of"), "{msg}");
+    assert_ne!(mode_of(&lab.path("data")), 0o700);
+}
+
+#[test]
+fn a_directory_that_kept_its_inode_number_is_refused_even_when_mountinfo_agrees() {
+    // A swapped directory that got the old one's number (`rmdir; mkdir` on ext4) looks like "nothing was mounted" to the
+    // before/after comparison: refused and unmounted. The directory itself stays as it is, with mountinfo saying everything right.
+    let lab = Lab::new();
+    lab.zfs_unmounted("true");
+    lab.mountinfo("data", "zfs", "rpool/horcrux/saved-state");
+    let (code, msg) = lab.run(zfs_open_call(&lab));
+    assert_eq!(code, Code::Refused, "{msg}");
+    assert!(msg.contains("still the directory it was before"), "{msg}");
+    assert_ne!(mode_of(&lab.path("data")), 0o700);
+    let log = std::fs::read_to_string(lab.path("zfs.log")).unwrap();
+    assert!(log.contains("unmount --"), "{log}");
 }
 
 #[test]
