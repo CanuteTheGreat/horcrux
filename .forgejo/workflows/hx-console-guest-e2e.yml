@@ -37,7 +37,12 @@ on:
       - 'packaging/windows/**'
       - 'packaging/linux/**'
       - '.forgejo/workflows/hx-console-guest-e2e.yml'
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      print_repeat:
+        description: 'Only the Windows guest, print this many times in one guest (the Windows print path alone); empty = the full test'
+        required: false
+        default: ''
 
 concurrency:
   group: "replace:${{ github.workflow }}@${{ github.ref }}"
@@ -139,6 +144,7 @@ jobs:
           bash ci/build-guest-tools-iso.sh
 
       - name: Disposable Linux desktop (real QEMU, nft, and headless browser)
+        if: ${{ inputs.print_repeat == '' }}
         run: |
           HX_SANDBOX_UI_DIR=horcrux-api/horcrux-ui/dist \
             bash horcrux-api/tests/sandbox_e2e.sh target/debug/horcrux-api dist/linux/x86_64/horcrux-guest-tools.deb
@@ -147,9 +153,11 @@ jobs:
         run: HX_WINDOWS_CACHE_ONLY=1 bash ci/windows-test-image-cached.sh /tmp/hxw/win-test.qcow2
 
       - name: Debian test image (FFmpeg + qemu-guest-agent, no Horcrux tools)
+        if: ${{ inputs.print_repeat == '' }}
         run: python3 -u ci/linux-test-image.py /tmp/hxw/debian-test.qcow2
 
       - name: Linux desktop USB redirection (QEMU USB disk)
+        if: ${{ inputs.print_repeat == '' }}
         run: |
           set -o pipefail
           HXG_ONLY=usb HXG_LINUX_IMAGE=/tmp/hxw/debian-test.qcow2 \
@@ -157,9 +165,11 @@ jobs:
             bash horcrux-api/tests/hx_console_guest_e2e.sh target/debug/horcrux-api horcrux-api/horcrux-ui/dist 2>&1 | tee /tmp/hxg-usb.log
 
       - name: GNOME test image (Debian + gdm3, no Horcrux tools)
+        if: ${{ inputs.print_repeat == '' }}
         run: HXL_GNOME=1 python3 -u ci/linux-test-image.py /tmp/hxw/gnome-test.qcow2
 
       - name: GNOME guest reboots with a viewer attached (login screen, classic console and back, tools line)
+        if: ${{ inputs.print_repeat == '' }}
         run: |
           set -o pipefail
           HXG_ONLY=gnome HXG_TOOLS_ISO=dist/horcrux-guest-tools.iso HXG_GNOME_IMAGE=/tmp/hxw/gnome-test.qcow2 \
@@ -169,6 +179,7 @@ jobs:
       - name: Guest tools e2e (Windows + Debian through the browser client)
         run: |
           set -o pipefail
+          [ -z '${{ inputs.print_repeat }}' ] || export HXG_ONLY=windows HXG_PRINT_REPEAT='${{ inputs.print_repeat }}'
           HXG_TOOLS_ISO=dist/horcrux-guest-tools.iso HXG_WIN_IMAGE=/tmp/hxw/win-test.qcow2 \
           HXG_LINUX_IMAGE=/tmp/hxw/debian-test.qcow2 HXC_OUT=/tmp/hxg-e2e \
           HXG_DESKTOP_BIN=$PWD/target/debug/horcrux-console \

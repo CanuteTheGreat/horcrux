@@ -473,7 +473,7 @@ def windows(browser):
                      "$b = New-Object byte[] 1048589; (New-Object Random 7).NextBytes($b); [IO.File]::WriteAllBytes((Join-Path $h 'docs\\report.txt'), $b)"])
 
     def win_print():
-        # Budget 300 s, not 120: the script itself waits up to 90 s for the interactive task, and the Windows agent stalls up to ~60 s
+        # Budget 420 s, not 120: the script itself waits up to 240 s for the interactive task (green runs take 36 to 111 s, run 75450 went past 90 s and wrote no result), and the Windows agent stalls up to ~60 s
         # around a child exit (run 69453: empty stdout/stderr after exactly 120 s = the node's guest-exec timeout, not a printer error).
         # The guest agent runs as SYSTEM in session 0: Out-Printer (System.Drawing) rejects the
         # queue there (InvalidPrinterException, run 13041) although the spooler has it, so try the
@@ -495,10 +495,11 @@ def windows(browser):
                      "$a = New-ScheduledTaskAction -Execute powershell.exe -Argument ('-NoProfile -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($s))); "
                      "$pr = New-ScheduledTaskPrincipal -UserId $u -LogonType Interactive; "
                      "Register-ScheduledTask -TaskName hxprint -Action $a -Principal $pr -Force | Out-Null; Start-ScheduledTask -TaskName hxprint; "
-                     "$t0 = Get-Date; while (((Get-ScheduledTask -TaskName hxprint).State -eq 'Running' -or -not (Test-Path $log)) -and ((Get-Date) - $t0).TotalSeconds -lt 90) { Start-Sleep -Seconds 1 }; "
-                     "if (Test-Path $log) { $r = (Get-Content $log) -join ' '; $d += ' | ' + $r; $ok = $r -like '*out-printer ok*' } else { $d += ' | the print task wrote no result' }; "
+                     "$t0 = Get-Date; while (((Get-ScheduledTask -TaskName hxprint).State -eq 'Running' -or -not (Test-Path $log)) -and ((Get-Date) - $t0).TotalSeconds -lt 240) { Start-Sleep -Seconds 1 }; "
+                     "$d += ' | task waited ' + [int]((Get-Date) - $t0).TotalSeconds + ' s'; "
+                     "if (Test-Path $log) { $r = (Get-Content $log) -join ' '; $d += ' | ' + $r; $ok = $r -like '*out-printer ok*' } else { $ti = Get-ScheduledTaskInfo -TaskName hxprint -ErrorAction SilentlyContinue; $d += ' | the print task wrote no result: state ' + (Get-ScheduledTask -TaskName hxprint).State + ', last result ' + $ti.LastTaskResult + ', last run ' + $ti.LastRunTime + ', powershell in sessions ' + ((Get-Process powershell -ErrorAction SilentlyContinue | ForEach-Object { '' + $_.SessionId }) -join ',') + ', jobs ' + ((Get-PrintJob -PrinterName Horcrux -ErrorAction SilentlyContinue | ForEach-Object { $_.JobStatus }) -join ',') }; "
                      "Unregister-ScheduledTask -TaskName hxprint -Confirm:$false -ErrorAction SilentlyContinue; "
-                     "Write-Output $d; if (-not $ok) { exit 1 }"], 300)
+                     "Write-Output $d; if (-not $ok) { exit 1 }"], 420)
     def win_print_diag():
         # One line per fact (CI logs keep the first line of a multi-line message): every recent
         # PrintService/Admin event with its time, the job and printer/port the spooler holds,
@@ -649,6 +650,13 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd, print_diag=
     if hello.get("print"):
         n0 = page.evaluate("window.hxc.files.prints.length")
         pr = print_cmd()
+        if pr.get("exit_code") != 0 and print_diag:
+            # the check below ends the run, so the guest's own story comes first (run 75450 had none)
+            try:
+                pd = print_diag()
+                print(f"print diag ({name}, the print command failed):\n{(pd.get('stdout', '') + pd.get('stderr', ''))[-6000:]}", flush=True)
+            except Exception as e:
+                print(f"print diag ({name}) failed: {e}", flush=True)
         check(pr.get("exit_code") == 0, f"{name}: printed to the Horcrux printer in the guest "
                                         f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-1500:]!r} timed_out={pr.get('timed_out')} "
                                         f"after {pr.get('duration_ms')} ms)")
@@ -668,6 +676,23 @@ def files_e2e(page, ctx, vm, name, guest_sha, guest_prep, print_cmd, print_diag=
         check(bool(toast) and "Printed in the guest" in toast, f"{name}: the page shows the print job with Open and Save ({toast!r})")
         page.screenshot(path=f"{OUT}/{name}-print-job.png")
         RESULTS[f"{name}_print"] = {"bytes": (job or {}).get("size")}
+        # HXG_PRINT_REPEAT=N (dispatch input print_repeat): print N times in this one guest, each job must arrive and
+        # the seconds are listed, so a slow printer path shows as a number, not as one red run in a hundred.
+        secs = []
+        for i in range(2, int(os.environ.get("HXG_PRINT_REPEAT", "1") or "1") + 1):
+            n1 = page.evaluate("window.hxc.files.prints.length")
+            t0 = time.time()
+            pr = print_cmd()
+            if pr.get("exit_code") != 0 and print_diag:
+                pd = print_diag()
+                print(f"print diag ({name}, repeat {i}):\n{(pd.get('stdout', '') + pd.get('stderr', ''))[-6000:]}", flush=True)
+            got = wait_js(page, f"window.hxc.files.prints.length > {n1} ? 1 : null", 120, 1)
+            secs.append(round(time.time() - t0, 1))
+            check(pr.get("exit_code") == 0 and bool(got),
+                  f"{name}: print {i} of {os.environ.get('HXG_PRINT_REPEAT')} reaches the browser after {secs[-1]} s "
+                  f"({(pr.get('stdout', '') + pr.get('stderr', ''))[-600:]!r})")
+        if secs:
+            print(f"PRINT_SECONDS {name} {secs}", flush=True)
     else:
         check(False, f"{name}: the guest tools report the Horcrux printer (print cap)")
     st = session_stats(vm)
