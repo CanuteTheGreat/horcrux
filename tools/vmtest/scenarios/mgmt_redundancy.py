@@ -226,6 +226,13 @@ def define(args):
         rc, doc = n.execute("horcrux doctor", 60)
         m.check("doctor-sees-the-missing-address", rc == 1 and re.search(r"(?m)^FAIL +address", doc) is not None and "FIX:" in doc, doc[-500:])
         rc, doc = n.execute("horcrux doctor --repair", 240)
+        if not (rc == 0 and "All checks passed." in doc):
+            # run 23936 (openrc): the repair ran ~100 s and the address did not come back; the 700-char tail names no cause. Print the whole output
+            # and what the guest saw (addresses, dhcpcd and its service state, the guard's log, dhcpcd lines of the system log).
+            print("== repair diagnostics\n" + doc + "\n--\n" + n.execute(
+                f"(ip -4 -o addr show; ip route; pidof dhcpcd; ps ax | grep -i [d]hcpcd; {n.init.status_all()} | grep -i -E 'dhcpcd|net\\.|netguard'; "
+                "tail -40 /var/log/horcrux-netguard.log; grep -a -i -E 'dhcpcd|netifrc|net\\.' /var/log/messages /var/log/syslog 2>/dev/null | tail -40; "
+                "cat /etc/dhcpcd.conf /etc/conf.d/net 2>/dev/null | grep -v '^#' | grep -v '^$') 2>&1", 90)[1][-6000:], flush=True)
         m.check("doctor-repair-restores-address-and-route", rc == 0 and "All checks passed." in doc, doc[-700:])
         ip = node_ip(60)
         s.wait_until(lambda: https_from_sw(ip) == "200", 120, 5, f"web UI answers on {ip} after the repair")
