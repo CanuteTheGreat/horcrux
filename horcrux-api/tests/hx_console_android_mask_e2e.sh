@@ -10,6 +10,7 @@ OUT=${HXA_OUT:-/tmp/hxa-mask}
 API_LEVEL=${HXA_API:-34}
 SDK=${ANDROID_HOME:-$HOME/android-sdk}
 mkdir -p "$OUT"
+. "$HERE/android-emulator-lib.sh"
 [ -w /dev/kvm ] || chmod 666 /dev/kvm 2>/dev/null || true
 [ -r /dev/kvm ] || { echo "FAIL /dev/kvm is needed for the Android emulator"; exit 1; }
 SM="$SDK/cmdline-tools/latest/bin/sdkmanager"
@@ -20,9 +21,12 @@ DATA=$(mktemp -d /tmp/hxa-mask-data.XXXXXX)
 export ANDROID_SDK_ROOT="$SDK" ANDROID_AVD_HOME="$DATA/avd"
 export HXA_ADB="$SDK/platform-tools/adb" HXA_OUT="$OUT"
 ADB="$HXA_ADB"
+hxa_capacity_gate "$HERE" "$OUT"     # a host without idle cores: NOT RUN (exit 75), not a red
+EMU_CORES=$(hxa_emu_cores); EMU_MB=${HXA_EMU_MB:-2048}
+hxa_host_facts "$OUT" "$EMU_CORES" "$EMU_MB"
 echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n hxm -k "$IMG" -d pixel_6 --force >/dev/null
 "$SDK/emulator/emulator" -avd hxm -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
-  -memory 2048 -cores 2 -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
+  -memory "$EMU_MB" -cores "$EMU_CORES" -netdelay none -netspeed full > "$OUT/emulator.log" 2>&1 &
 EMU=$!
 trap '"$ADB" emu kill >/dev/null 2>&1 || true; sleep 2; kill $EMU 2>/dev/null || true; rm -rf "$DATA"' EXIT
 "$ADB" wait-for-device
@@ -30,7 +34,7 @@ for i in $(seq 1 180); do
   [ "$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
   sleep 2
 done
-sleep 5
+hxa_settle "$ADB" "$OUT"     # by condition: system UI answers, no ANR dialog, guest >= 70 % idle; else NOT RUN
 "$ADB" shell settings put global window_animation_scale 0 || true
 "$ADB" shell settings put global transition_animation_scale 0 || true
 "$ADB" shell settings put global animator_duration_scale 0 || true
