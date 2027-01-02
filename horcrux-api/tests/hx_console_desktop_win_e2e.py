@@ -32,6 +32,8 @@ import time
 import urllib.error
 import urllib.request
 
+import hx_guest_file
+
 EXE = os.environ["HXD_EXE"]
 MSI = os.environ.get("HXD_MSI", "")
 ADDR = os.environ["HXD_NODE_ADDR"]
@@ -234,26 +236,11 @@ class Qga:
                 time.sleep(2)
 
     def put(self, local, remote, chunk=1 << 20, grace=FILE_GRACE):
-        def once():
-            h = self("guest-file-open", {"path": remote, "mode": "wb"}, timeout=60)
-            done = False
-            try:
-                with open(local, "rb") as f:
-                    while True:
-                        b = f.read(chunk)
-                        if not b:
-                            break
-                        w = self("guest-file-write", {"handle": h, "buf-b64": base64.b64encode(b).decode()},
-                                 timeout=60)
-                        if w.get("count") != len(b):
-                            raise RuntimeError(f"short write {w} of {len(b)}")
-                done = True
-            finally:
-                if not done:
-                    self._close(h)
-            # the written file is read next (SHA-256, run): its handle must be closed
-            self._close(h, confirm=True)
-        self._transfer(f"guest-file write of {remote}", once, grace)
+        # shared with every guest-file writer (hx_guest_file.py): a close that only answers late never leads to a second
+        # open of the same, still open file (run 76258: "being used by another process")
+        with open(local, "rb") as f:
+            data = f.read()
+        hx_guest_file.put(self, [data[i:i + chunk] for i in range(0, len(data), chunk)], remote, grace=grace)
 
     def get(self, remote, chunk=1 << 20, grace=FILE_GRACE):
         def once():

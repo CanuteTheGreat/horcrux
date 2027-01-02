@@ -160,19 +160,24 @@ def qga_retry(path, cmd, args=None, timeout=60, tries=8):
 
 
 def guest_write(path, dest, data):
-    """Write a small file in one guest-file-write; the whole open/write/close is
-    repeated until reading it back gives the same bytes (a stalled reply can
-    hide a write that happened)."""
-    import base64
+    """Write a small file in one guest-file-write through the shared helper (a close that answers late never reopens the
+    still open file), then read it back: a stalled reply can hide a write that happened."""
+    sys.path.insert(0, os.path.join(HERE, "..", "horcrux-api", "tests"))
+    import hx_guest_file
+
+    def call(cmd, args, timeout):
+        r = qga(path, cmd, args, timeout)
+        if "error" in r:
+            raise RuntimeError(f"{cmd}: {r['error']}")
+        return r["return"]
+
     for _ in range(5):
         try:
-            h = qga_retry(path, "guest-file-open", {"path": dest, "mode": "wb"})
-            qga_retry(path, "guest-file-write", {"handle": h, "buf-b64": base64.b64encode(data).decode()}, tries=1)
-            qga_retry(path, "guest-file-close", {"handle": h})
+            hx_guest_file.put(call, [data], dest, grace=180)
             if guest_read(path, dest, len(data) + 1) == data:
                 return
-        except SystemExit:
-            pass
+        except (RuntimeError, TimeoutError, OSError, ValueError, KeyError) as e:
+            print(f"NOTE writing {dest}: {e!r}", flush=True)
         time.sleep(5)
     raise SystemExit(f"FAIL could not write {dest} in the guest")
 
