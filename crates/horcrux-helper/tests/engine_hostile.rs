@@ -452,7 +452,8 @@ fn image_and_volume_inspect_refuse_bad_names_before_the_engine_is_asked() {
 
 #[test]
 fn image_and_volume_inspect_read_only_and_keep_to_a_fixed_set_of_fields() {
-    let f = fake(|m, p, _| match (m, p) {
+    let f = fake(|m, p, _| {
+        match (m, p) {
         ("GET", p) if p.starts_with("/images/busybox/json") => (
             200,
             json!({"Id":"sha256:aa","RepoTags":["busybox:latest"],"Size":5,"History":["x"],"RootFS":{"Layers":["l"]},
@@ -465,6 +466,7 @@ fn image_and_volume_inspect_read_only_and_keep_to_a_fixed_set_of_fields() {
                 .to_string(),
         ),
         _ => (404, String::new()),
+    }
     });
     let i = f.docker(json!({"verb":"image_inspect","image":"busybox"}));
     assert_eq!(i.code, Code::Ok, "{i:?}");
