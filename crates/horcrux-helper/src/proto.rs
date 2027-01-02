@@ -1432,7 +1432,7 @@ service_names!(ServiceUnit,
     Guests => "horcrux-guests", ZramSwap => "zram-swap", Corosync => "corosync", Pacemaker => "pacemaker", Smbd => "smbd",
     Nmbd => "nmbd", Winbind => "winbind", Slapd => "slapd", Nslcd => "nslcd", Chronyd => "chronyd", Ntpd => "ntpd",
     NfsServer => "nfs-server", NfsKernelServer => "nfs-kernel-server",
-    Rsync => "rsync", Tgt => "tgt", Netatalk => "netatalk",
+    Rsync => "rsync", Tgt => "tgt", Target => "target", Netatalk => "netatalk",
     Docker => "docker", Incus => "incus",
     Proftpd => "proftpd", Nginx => "nginx", AvahiDaemon => "avahi-daemon", Sshd => "sshd",
     Rpcbind => "rpcbind", NfsMountd => "nfs-mountd",
@@ -2446,6 +2446,20 @@ pub enum Op {
         iqn: IscsiIqn,
         lun_id: u16,
     },
+    /// One step on a local iSCSI target the policy manages (create, delete, ACL, CHAP, block LUN, ...).
+    NasTarget {
+        iqn: IscsiIqn,
+        verb: TargetVerb,
+    },
+    /// Linux disk quotas (`setquota` and its kin) on a path below a NAS root.
+    NasFsQuota {
+        path: AbsPath,
+        step: FsQuotaStep,
+    },
+    /// The local target as a whole: list, sessions, save, restore.
+    NasTargetGlobal {
+        step: TargetGlobal,
+    },
     NvmeLoadTransport {
         transport: NvmeTr,
     },
@@ -2698,6 +2712,9 @@ impl Op {
             Op::IscsiSessions { .. } => "iscsi_sessions",
             Op::IscsiSetChap { .. } => "iscsi_set_chap",
             Op::TargetLunCreate { .. } => "target_lun_create",
+            Op::NasTarget { .. } => "nas_target",
+            Op::NasFsQuota { .. } => "nas_fs_quota",
+            Op::NasTargetGlobal { .. } => "nas_target_global",
             Op::TargetLunDelete { .. } => "target_lun_delete",
             Op::NvmeLoadTransport { .. } => "nvme_load_transport",
             Op::NvmeEnsureHostnqn { .. } => "nvme_ensure_hostnqn",
@@ -2746,9 +2763,10 @@ impl Op {
             | Op::IscsiSetChap { iqn, portal, .. } => {
                 Some(format!("iscsi:{}:{}", iqn.as_str(), portal.as_str()))
             }
-            Op::TargetLunCreate { iqn, .. } | Op::TargetLunDelete { iqn, .. } => {
-                Some(format!("target:{}", iqn.as_str()))
-            }
+            Op::TargetLunCreate { iqn, .. }
+            | Op::TargetLunDelete { iqn, .. }
+            | Op::NasTarget { iqn, .. } => Some(format!("target:{}", iqn.as_str())),
+            Op::NasFsQuota { path, .. } => Some(format!("fsquota:{}", path.as_str())),
             Op::NvmeConnect { subnqn, .. } => Some(format!("nvme:{}", subnqn.as_str())),
             Op::LvmLock { vg, .. }
             | Op::LvmActivate { vg, .. }
@@ -3004,6 +3022,9 @@ impl Op {
             | Op::IscsiSetChap { .. }
             | Op::TargetLunCreate { .. }
             | Op::TargetLunDelete { .. }
+            | Op::NasTarget { .. }
+            | Op::NasFsQuota { .. }
+            | Op::NasTargetGlobal { .. }
             | Op::NvmeLoadTransport { .. }
             | Op::NvmeEnsureHostnqn { .. }
             | Op::NvmeDiscover { .. }
@@ -3261,6 +3282,16 @@ fn bound(r: Request) -> Result<Request, ProtoError> {
         {
             return Err(ProtoError::Refused(
                 "LUN size must be a multiple of 512 bytes, between 1 MiB and 1 EiB".into(),
+            ));
+        }
+        Op::NasFsQuota {
+            step: FsQuotaStep::Set {
+                soft_kb, hard_kb, ..
+            },
+            ..
+        } if *soft_kb > MAX_QUOTA_KB || *hard_kb > MAX_QUOTA_KB => {
+            return Err(ProtoError::Refused(
+                "a quota limit is at most 2^50 blocks (1 EiB)".into(),
             ));
         }
         Op::SanConfWrite {

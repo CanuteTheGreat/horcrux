@@ -228,10 +228,10 @@ pub fn zfs() -> Result<(), ApiError> {
 
 pub fn iscsi_target() -> Result<(), ApiError> {
     missing_tool(
-        "tgtadm",
+        "targetcli",
         "iscsi-target-missing",
-        "The iSCSI target framework (tgtadm) isn't installed on this node.",
-        "Install sys-block/tgt and start the tgtd service, then check again.",
+        "The iSCSI target tool (targetcli) isn't installed on this node.",
+        "Install targetcli (LIO) and start the target service, then check again.",
     )
 }
 

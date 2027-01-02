@@ -22,6 +22,8 @@ pub mod mgmt;
 pub mod mounts;
 pub mod nas;
 pub mod nas_config;
+pub mod nasquota;
+pub mod nastarget;
 pub mod naszfs;
 pub mod net;
 pub mod ovs;
@@ -663,6 +665,9 @@ pub fn execute(ctx: &Ctx, req: Request) -> Reply {
             size_bytes,
         } => iscsi::lun_create(ctx, iqn, *lun_id, *size_bytes),
         Op::TargetLunDelete { iqn, lun_id } => iscsi::lun_delete(ctx, iqn, *lun_id),
+        Op::NasTarget { iqn, verb } => nastarget::target(ctx, iqn, verb),
+        Op::NasFsQuota { path, step } => nasquota::run(ctx, path, step),
+        Op::NasTargetGlobal { step } => nastarget::global(ctx, *step),
         Op::NvmeLoadTransport { transport } => san::nvme_load_transport(ctx, *transport),
         Op::NvmeEnsureHostnqn {} => san::nvme_ensure_hostnqn(ctx),
         Op::NvmeDiscover {

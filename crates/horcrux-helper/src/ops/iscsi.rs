@@ -363,7 +363,7 @@ pub fn sessions(ctx: &Ctx, detail: bool, secs: u32) -> OpResult {
 
 // ------------------------------------------------------------------ local target
 
-fn target_ok(ctx: &Ctx, iqn: &IscsiIqn) -> Result<(), OpError> {
+pub(super) fn target_ok(ctx: &Ctx, iqn: &IscsiIqn) -> Result<(), OpError> {
     if ctx.enforce && !listed(&ctx.policy.iscsi_targets, iqn.as_str()) {
         return Err(OpError::refused(format!(
             "{} is not a local target the policy manages (iscsi_targets)",
@@ -373,7 +373,7 @@ fn target_ok(ctx: &Ctx, iqn: &IscsiIqn) -> Result<(), OpError> {
     Ok(())
 }
 
-fn target_root(ctx: &Ctx) -> Result<PathBuf, OpError> {
+pub(super) fn target_root(ctx: &Ctx) -> Result<PathBuf, OpError> {
     let r = ctx
         .policy
         .iscsi_target_roots
@@ -382,7 +382,7 @@ fn target_root(ctx: &Ctx) -> Result<PathBuf, OpError> {
     Ok(ctx.store.root.join(r.strip_prefix("/").unwrap_or(r)))
 }
 
-fn marker(root: &Path, iqn: &IscsiIqn, lun: u16) -> PathBuf {
+pub(super) fn marker(root: &Path, iqn: &IscsiIqn, lun: u16) -> PathBuf {
     root.join(format!(".horcrux-lun-{}-{lun}", iqn.as_str()))
 }
 

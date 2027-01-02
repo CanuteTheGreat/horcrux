@@ -3,18 +3,17 @@
 //! Handles ZFS snapshots, Btrfs snapshots, and LVM snapshots with
 //! automatic scheduling, retention policies, and lifecycle management.
 
-#[cfg(feature = "nas-zfs")]
 use crate::nas::hx;
 use crate::nas::storage::NasSnapshot;
 use chrono::Datelike;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{AbsPath, LvName, LvmWhat, Op, VgName, ZfsName};
 #[cfg(feature = "nas-zfs")]
-use horcrux_helper::proto::{AbsPath, HoldTag, NasZfsRead, Op, SnapLabel, ZfsName, ZfsQuery};
+use horcrux_helper::proto::{HoldTag, NasZfsRead, SnapLabel, ZfsQuery};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 #[cfg(any(feature = "nas-btrfs", feature = "nas-lvm"))]
 use std::path::Path;
-use tokio::process::Command;
 
 #[cfg(feature = "nas-zfs")]
 fn zname(s: &str) -> Result<ZfsName> {
@@ -196,23 +195,13 @@ impl SnapshotManager {
             return Ok(SnapshotType::Zfs);
         }
 
-        // Check if path is on Btrfs
-        let btrfs_check = Command::new("btrfs")
-            .args(["subvolume", "show", target])
-            .output()
-            .await;
-
-        if btrfs_check.map(|o| o.status.success()).unwrap_or(false) {
+        // Check if path is on Btrfs (the root directory of a subvolume, on a btrfs mount)
+        if is_btrfs_subvolume(target) {
             return Ok(SnapshotType::Btrfs);
         }
 
         // Check if it's an LVM logical volume
-        let lvm_check = Command::new("lvs")
-            .args(["--noheadings", target])
-            .output()
-            .await;
-
-        if lvm_check.map(|o| o.status.success()).unwrap_or(false) {
+        if lv_exists(target).await {
             return Ok(SnapshotType::Lvm);
         }
 
@@ -569,81 +558,89 @@ fn parse_zfs_snapshot_list(output: &str) -> Vec<NasSnapshot> {
 // Btrfs Snapshot Functions
 // ============================================================================
 
-/// List Btrfs snapshots in a directory
+/// Is `path` the root of a Btrfs subvolume? (a directory with inode 256 on a mount of type btrfs)
+#[cfg(any(feature = "nas-btrfs", feature = "nas-lvm"))]
+fn is_btrfs_subvolume(path: &str) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let Ok(m) = std::fs::metadata(&real) else {
+        return false;
+    };
+    if !m.is_dir() || m.ino() != 256 {
+        return false;
+    }
+    let mounts = std::fs::read_to_string("/proc/self/mounts").unwrap_or_default();
+    mounts
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (_, mp, ty) = (f.next()?, f.next()?, f.next()?);
+            Some((mp.replace("\\040", " "), ty.to_string()))
+        })
+        .filter(|(mp, _)| real.starts_with(mp))
+        .max_by_key(|(mp, _)| mp.len())
+        .is_some_and(|(_, ty)| ty == "btrfs")
+}
+
+/// List Btrfs snapshots in a directory: the subvolumes directly below it (a subvolume's root directory has inode 256)
 #[cfg(feature = "nas-btrfs")]
 pub async fn list_btrfs_snapshots(subvolume: &str) -> Result<Vec<NasSnapshot>> {
+    use std::os::unix::fs::MetadataExt;
     let mut snapshots = Vec::new();
-
-    // List snapshots using btrfs subvolume list
-    let output = Command::new("btrfs")
-        .args(["subvolume", "list", "-s", "-o", subvolume])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("btrfs subvolume list failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Ok(rd) = std::fs::read_dir(subvolume) else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-
-    for line in stdout.lines() {
-        // Parse: ID xxx gen yyy top level zzz path <path>
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 9 {
-            let path = parts[8..].join(" ");
-
-            // Get snapshot info
-            if let Ok(info) = get_btrfs_snapshot_info(&format!("{}/{}", subvolume, path)).await {
+    };
+    for e in rd.flatten() {
+        let Ok(m) = std::fs::symlink_metadata(e.path()) else {
+            continue;
+        };
+        if m.is_dir() && m.ino() == 256 {
+            if let Ok(info) = get_btrfs_snapshot_info(&e.path().to_string_lossy()).await {
                 snapshots.push(info);
             }
         }
     }
-
     Ok(snapshots)
+}
+
+/// The bytes of the files below a directory (symbolic links are not followed; what cannot be read counts for nothing)
+#[cfg(feature = "nas-btrfs")]
+fn tree_bytes(p: &Path, depth: u32) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(m) = std::fs::symlink_metadata(p) else {
+        return 0;
+    };
+    if m.is_dir() && depth < 64 {
+        let Ok(rd) = std::fs::read_dir(p) else {
+            return 0;
+        };
+        rd.flatten().map(|e| tree_bytes(&e.path(), depth + 1)).sum()
+    } else {
+        m.size()
+    }
 }
 
 /// Get Btrfs snapshot info
 #[cfg(feature = "nas-btrfs")]
 async fn get_btrfs_snapshot_info(path: &str) -> Result<NasSnapshot> {
-    let output = Command::new("btrfs")
-        .args(["subvolume", "show", path])
-        .output()
+    let m = std::fs::metadata(path)
+        .map_err(|e| Error::Internal(format!("Failed to get snapshot info: {e}")))?;
+    let name = Path::new(path)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let created_at = m
+        .created()
+        .or_else(|_| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let p = path.to_string();
+    let du_output = tokio::task::spawn_blocking(move || tree_bytes(Path::new(&p), 0))
         .await
-        .map_err(|e| Error::Internal(format!("btrfs subvolume show failed: {}", e)))?;
-
-    if !output.status.success() {
-        return Err(Error::Internal("Failed to get snapshot info".to_string()));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut name = String::new();
-    let mut created_at = 0i64;
-
-    for line in stdout.lines() {
-        let line = line.trim();
-        if line.starts_with("Name:") {
-            name = line.strip_prefix("Name:").unwrap_or("").trim().to_string();
-        } else if line.starts_with("Creation time:") {
-            let ts = line.strip_prefix("Creation time:").unwrap_or("").trim();
-            created_at = chrono::DateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S %z")
-                .map(|dt| dt.timestamp())
-                .unwrap_or(0);
-        }
-    }
-
-    // Get disk usage
-    let du_output = Command::new("du")
-        .args(["-sb", path])
-        .output()
-        .await
-        .map(|o| {
-            String::from_utf8_lossy(&o.stdout)
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0)
-        })
         .unwrap_or(0);
 
     Ok(NasSnapshot {
@@ -661,97 +658,93 @@ async fn get_btrfs_snapshot_info(path: &str) -> Result<NasSnapshot> {
     })
 }
 
-/// Create a Btrfs snapshot
+/// Create a Btrfs snapshot (of a subvolume the helper made, below a write root of its policy)
 #[cfg(feature = "nas-btrfs")]
 pub async fn create_btrfs_snapshot(
     source: &str,
     dest: &str,
     readonly: bool,
 ) -> Result<NasSnapshot> {
-    let mut args = vec!["subvolume", "snapshot"];
-
-    if readonly {
-        args.push("-r");
-    }
-
-    args.push(source);
-    args.push(dest);
-
-    let output = Command::new("btrfs")
-        .args(&args)
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("btrfs snapshot failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!(
-            "btrfs snapshot failed: {}",
-            stderr
-        )));
-    }
-
+    hx::call(Op::BtrfsSnapshot {
+        source: AbsPath::new(source).map_err(hx::bad)?,
+        dest: AbsPath::new(dest).map_err(hx::bad)?,
+        readonly,
+    })
+    .await?;
     get_btrfs_snapshot_info(dest).await
 }
 
 /// Delete a Btrfs snapshot
 #[cfg(feature = "nas-btrfs")]
 pub async fn delete_btrfs_snapshot(path: &str) -> Result<()> {
-    let output = Command::new("btrfs")
-        .args(["subvolume", "delete", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("btrfs subvolume delete failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!(
-            "btrfs subvolume delete failed: {}",
-            stderr
-        )));
-    }
-
-    Ok(())
+    hx::call(Op::BtrfsSubvolDelete {
+        path: AbsPath::new(path).map_err(hx::bad)?,
+    })
+    .await
+    .map(|_| ())
 }
 
 // ============================================================================
 // LVM Snapshot Functions
 // ============================================================================
 
-/// List LVM snapshots
+/// `vg/lv` or `/dev/vg/lv` as the two typed names
+fn vg_lv(path: &str) -> Result<(VgName, LvName)> {
+    let t = path.strip_prefix("/dev/").unwrap_or(path);
+    let (vg, lv) = t
+        .split_once('/')
+        .ok_or_else(|| Error::Validation(format!("'{path}' is not VG/LV")))?;
+    Ok((
+        VgName::new(vg).map_err(hx::bad)?,
+        LvName::new(lv).map_err(hx::bad)?,
+    ))
+}
+
+/// Is `path` a logical volume (`/dev/VG/LV`)?
+async fn lv_exists(path: &str) -> bool {
+    if !path.starts_with("/dev/") {
+        return false;
+    }
+    let Ok((vg, lv)) = vg_lv(path) else {
+        return false;
+    };
+    hx::text(Op::LvmQuery {
+        query: LvmWhat::Lvs { vg },
+    })
+    .await
+    .is_some_and(|t| {
+        t.lines()
+            .any(|l| l.trim().split('|').next() == Some(lv.as_str()))
+    })
+}
+
+/// List LVM snapshots (the helper's listing has no creation time: it reads as 0)
 #[cfg(feature = "nas-lvm")]
 pub async fn list_lvm_snapshots(volume_group: &str) -> Result<Vec<NasSnapshot>> {
-    let output = Command::new("lvs")
-        .args([
-            "--noheadings",
-            "-o",
-            "lv_name,origin,lv_size,lv_time,lv_attr",
-            volume_group,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("lvs failed: {}", e)))?;
-
-    if !output.status.success() {
+    let vg =
+        VgName::new(volume_group.strip_prefix("/dev/").unwrap_or(volume_group)).map_err(hx::bad)?;
+    let Some(stdout) = hx::text(Op::LvmQuery {
+        query: LvmWhat::Lvs { vg },
+    })
+    .await
+    else {
         return Ok(Vec::new());
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     let mut snapshots = Vec::new();
 
     for line in stdout.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 4 {
+        // name|size in bytes|origin
+        let parts: Vec<&str> = line.trim().split('|').collect();
+        if parts.len() >= 3 {
             let name = parts[0].to_string();
-            let origin = parts[1].to_string();
+            let origin = parts[2].to_string();
 
             // Skip if not a snapshot (origin is empty)
             if origin.is_empty() {
                 continue;
             }
 
-            let size = super::parse_size(parts[2]).unwrap_or(0);
-            let created_at = parse_lvm_timestamp(parts.get(3).unwrap_or(&"")).unwrap_or(0);
+            let size = parts[1].trim().parse::<u64>().unwrap_or(0);
 
             snapshots.push(NasSnapshot {
                 id: format!("{}_{}", volume_group.replace('/', "_"), name),
@@ -761,20 +754,12 @@ pub async fn list_lvm_snapshots(volume_group: &str) -> Result<Vec<NasSnapshot>> 
                 used_bytes: size,
                 referenced_bytes: size,
                 hold: false,
-                created_at,
+                created_at: 0,
             });
         }
     }
 
     Ok(snapshots)
-}
-
-/// Parse LVM timestamp
-fn parse_lvm_timestamp(ts: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_str(ts, "%Y-%m-%d %H:%M:%S %z")
-        .ok()
-        .map(|dt| dt.timestamp())
-        .or_else(|| ts.parse::<i64>().ok())
 }
 
 /// Create an LVM snapshot
@@ -784,23 +769,16 @@ pub async fn create_lvm_snapshot(
     snapshot_name: &str,
     size: &str,
 ) -> Result<NasSnapshot> {
-    let output = Command::new("lvcreate")
-        .args([
-            "--snapshot",
-            "--name",
-            snapshot_name,
-            "--size",
-            size,
-            source_lv,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("lvcreate failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("lvcreate failed: {}", stderr)));
-    }
+    let (vg, origin) = vg_lv(source_lv)?;
+    let size_bytes = super::parse_size(size)
+        .ok_or_else(|| Error::Validation(format!("'{size}' is not a size")))?;
+    hx::call(Op::LvSnapshot {
+        vg,
+        origin,
+        name: LvName::new(snapshot_name).map_err(hx::bad)?,
+        size_bytes,
+    })
+    .await?;
 
     // Extract VG from source_lv path
     let vg = Path::new(source_lv)
@@ -819,17 +797,8 @@ pub async fn create_lvm_snapshot(
 /// Delete an LVM snapshot
 #[cfg(feature = "nas-lvm")]
 pub async fn delete_lvm_snapshot(snapshot_path: &str) -> Result<()> {
-    let output = Command::new("lvremove")
-        .args(["-f", snapshot_path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("lvremove failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("lvremove failed: {}", stderr)));
-    }
-
+    let (vg, lv) = vg_lv(snapshot_path)?;
+    hx::call(Op::LvRemove { vg, lv }).await?;
     Ok(())
 }
 

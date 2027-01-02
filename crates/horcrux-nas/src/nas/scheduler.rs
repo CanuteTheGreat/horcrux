@@ -1018,7 +1018,7 @@ impl NasScheduler {
         let mut results = HashMap::new();
 
         // Check services
-        let services = vec!["smb", "nfs", "ftp", "minio", "tgtd"];
+        let services = vec!["smb", "nfs", "ftp", "minio", "target"];
         for service in services {
             let running = crate::nas::services::is_service_running(service).await;
             results.insert(

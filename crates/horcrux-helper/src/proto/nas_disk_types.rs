@@ -244,3 +244,91 @@ pub enum NasZfsRead {
         to: SnapLabel,
     },
 }
+
+/// What is done to one local iSCSI target (LIO, `targetcli`). Every variant is a fixed command line; the target must be one the
+/// policy manages (`iscsi_targets`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "do", deny_unknown_fields)]
+pub enum TargetVerb {
+    /// `/iscsi create IQN`, then the portal group attributes (no authentication, generated node ACLs, writable), then save.
+    Create,
+    /// `/iscsi delete IQN`, then save.
+    Delete,
+    /// `demo_mode_write_protect` 0 (on) or 1 (off) on the first portal group, then save.
+    Enable { on: bool },
+    /// Add or remove one initiator ACL, then save.
+    Acl {
+        initiator: super::IscsiIqn,
+        add: bool,
+    },
+    /// Read the ACL list of the target.
+    AclList,
+    /// Set the CHAP user and secret of the portal group and turn authentication on. The secret goes to `targetcli` on its standard
+    /// input, never into an argument list.
+    Chap { chap: super::IscsiChap },
+    /// Back LUN `lun_id` with a zvol of a marked dataset (`/dev/zvol/NAME`): a block backstore, then the LUN, then save.
+    LunBlock { lun_id: u16, zvol: super::ZfsName },
+    /// Remove LUN `lun_id` (made by the helper: it carries the mark), then save.
+    LunRemove { lun_id: u16 },
+    /// Remove the backstore of a LUN that is gone, and the image file or mark it had.
+    BackingRemove { lun_id: u16 },
+}
+
+/// A question or step that is about the local target as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetGlobal {
+    /// `targetcli ls /iscsi -d 1`
+    List,
+    /// `targetcli sessions detail`
+    Sessions,
+    /// `targetcli saveconfig`
+    Save,
+    /// `targetcli restoreconfig` (the saved file of the system)
+    Restore,
+}
+
+/// Whose quota a file-system quota call is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FsQuotaKind {
+    User,
+    Group,
+}
+
+impl FsQuotaKind {
+    pub fn flag(self) -> &'static str {
+        match self {
+            FsQuotaKind::User => "-u",
+            FsQuotaKind::Group => "-g",
+        }
+    }
+}
+
+/// One step of the Linux disk quota tools on a NAS path (`setquota`, `quota`, `repquota`, `quotaon`, `quotacheck`). The path lies
+/// below a NAS root; the step is one fixed command line for that path only (never `-a`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", tag = "do", deny_unknown_fields)]
+pub enum FsQuotaStep {
+    /// `setquota -u|-g NAME BSOFT BHARD 0 0 PATH` (limits in 1 KiB blocks)
+    Set {
+        kind: FsQuotaKind,
+        name: QuotaAccount,
+        soft_kb: u64,
+        hard_kb: u64,
+    },
+    /// `quota -u|-g NAME -w -p -f PATH`
+    Get {
+        kind: FsQuotaKind,
+        name: QuotaAccount,
+    },
+    /// `repquota -u|-g -n -p PATH`
+    Report { kind: FsQuotaKind },
+    /// `quotaon -p PATH`; when it is off, `quotaon -vug PATH`.
+    On,
+    /// `quotacheck -vugm PATH`
+    Check,
+}
+
+/// The most blocks (1 KiB) a quota limit may name: 2^50 (1 EiB).
+pub const MAX_QUOTA_KB: u64 = 1 << 50;

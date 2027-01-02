@@ -46,8 +46,8 @@ pub enum NasService {
     Sshd,
     /// MinIO (S3 gateway)
     Minio,
-    /// iSCSI target daemon
-    Tgtd,
+    /// iSCSI target (LIO's `target` unit)
+    Target,
     /// Rsync daemon
     Rsyncd,
 }
@@ -67,7 +67,7 @@ impl NasService {
             NasService::Sshd,
             // MinIO is not an init-system service: Horcrux supervises it
             // itself (NAS > S3 Gateway, services::s3).
-            NasService::Tgtd,
+            NasService::Target,
             NasService::Rsyncd,
         ]
     }
@@ -85,7 +85,7 @@ impl NasService {
             NasService::Proftpd => "proftpd",
             NasService::Sshd => "sshd",
             NasService::Minio => "minio",
-            NasService::Tgtd => "tgtd",
+            NasService::Target => "target",
             NasService::Rsyncd => "rsyncd",
         }
     }
@@ -103,7 +103,7 @@ impl NasService {
             NasService::Proftpd => "proftpd",
             NasService::Sshd => "sshd",
             NasService::Minio => "minio",
-            NasService::Tgtd => "tgtd",
+            NasService::Target => "target",
             NasService::Rsyncd => "rsyncd",
         }
     }
@@ -159,7 +159,7 @@ pub fn unit_name(service: &NasService) -> &'static str {
     match service {
         NasService::Winbindd => "winbind",
         NasService::Rsyncd => "rsync",
-        NasService::Tgtd => "tgt",
+        NasService::Target => "target",
         s => s.service_name(),
     }
 }
