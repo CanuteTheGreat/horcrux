@@ -24,11 +24,26 @@ def fetch(path):
     ]).decode(errors="replace")
 
 
+STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+
+
 def passed(log):
     # FFmpeg stderr can share the end of a libtest line. The runner also
     # masks "admin" inside identifiers. Match the full name before the status.
-    names = [name.replace("***", "admin") for name in
-             re.findall(r"\btest (\S+) \.\.\. ok", log)]
+    # A program that a test runs may print between "test NAME ..." and the
+    # "ok" (run 76720: mount), which then stands alone on a later line of the
+    # same test: before the next test or the summary of the binary.
+    names = []
+    starts = list(re.finditer(r"\btest (\S+) \.\.\.(?= |$)", log, re.M))
+    for i, m in enumerate(starts):
+        end = starts[i + 1].start() if i + 1 < len(starts) else len(log)
+        rest = log[m.end():end].split("test result:", 1)[0]
+        lines = rest.split("\n")
+        alone = [STAMP.sub("", line).strip() for line in lines[1:]]
+        done = next((x for x in alone if x in ("ok", "FAILED")), None)
+        if lines[0].startswith(" ok") or (
+                not re.match(r" (FAILED|ignored)", lines[0]) and done == "ok"):
+            names.append(m.group(1).replace("***", "admin"))
     count = sum(map(int, re.findall(r"test result: ok\. (\d+) passed", log)))
     if len(names) != count:
         sys.exit(f"libtest output incomplete: {len(names)} names for {count} passes")
