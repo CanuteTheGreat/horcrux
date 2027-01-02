@@ -9,9 +9,9 @@
 use horcrux_common::{ContainerConfig, Error, Result};
 use horcrux_helper::client::{backend, HelperError};
 pub use horcrux_helper::proto::{
-    CmdArg, ContainerInfo, ContainerList, MountFact, ContainerSpec, ContainerStats, Created, EngineCall,
+    CmdArg, ContainerInfo, ContainerList, ContainerSpec, ContainerStats, Created, EngineCall,
     EngineEvent, EngineKind, EngineMount, EngineName, EngineVersion, EnvPair, ExecResult, ImageRef,
-    ImageSummary, LabelKey, LabelPair, LogText, NetworkSpec, NetworkSummary, PortMap,
+    ImageSummary, LabelKey, LabelPair, LogText, MountFact, NetworkSpec, NetworkSummary, PortMap,
     VolumeSummary,
 };
 use horcrux_helper::proto::{Code, Op, LEGACY_LABEL as HORCRUX_ID_LABEL_KEY};

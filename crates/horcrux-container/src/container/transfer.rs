@@ -475,8 +475,12 @@ impl ContainerManager {
         let r = self.delete_container(id).await;
         let _ = tokio::fs::remove_dir_all(stage).await;
         if let Some(tag) = image {
-            let _ = super::engine::Engine::DOCKER.remove_image(&tag, false).await;
-            let _ = super::engine::Engine::PODMAN.remove_image(&tag, false).await;
+            let _ = super::engine::Engine::DOCKER
+                .remove_image(&tag, false)
+                .await;
+            let _ = super::engine::Engine::PODMAN
+                .remove_image(&tag, false)
+                .await;
         }
         r
     }
