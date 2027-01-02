@@ -1,0 +1,9 @@
+[package]
+name = "horcrux-occ-win"
+description = "Occlumency desktop, host side core: parser of the guest's window messages, title cleaning, limits and border compositing (docs/design/occlumency-desktop.md). No I/O, no unsafe, no dependencies."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
