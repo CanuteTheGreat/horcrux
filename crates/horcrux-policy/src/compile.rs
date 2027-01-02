@@ -67,54 +67,21 @@ impl Compiled {
             None => (Decision::Deny, None),
         }
     }
-    fn label_of(&self, id: &str) -> Option<&str> {
-        self.domains
-            .iter()
-            .find(|x| x.id == id)
-            .map(|x| x.label.as_str())
+    /// The device rules with the labels of the domains this policy was compiled for.
+    pub fn device_rules(&self) -> crate::devices::DeviceRules {
+        crate::devices::DeviceRules {
+            usb: self.usb.clone(),
+            mic: self.mic.clone(),
+            labels: self.domains.iter().map(|x| (x.id.clone(), x.label.clone())).collect(),
+        }
     }
     /// May this device be handed to this domain? A domain the policy does not know, and a vault, get nothing.
-    pub fn decide_usb(
-        &self,
-        domain: &str,
-        q: &crate::devices::UsbQuery,
-    ) -> crate::devices::Verdict {
-        match self.label_of(domain) {
-            None => crate::devices::Verdict {
-                decision: Decision::Deny,
-                line: None,
-                reason: format!("{domain:?} is not a known domain"),
-            },
-            Some("black") => crate::devices::Verdict {
-                decision: Decision::Deny,
-                line: None,
-                reason: "a vault accepts no device".into(),
-            },
-            Some(label) => crate::devices::usb_verdict(
-                &self.usb,
-                &crate::devices::UsbQuery {
-                    domain,
-                    label,
-                    ..*q
-                },
-            ),
-        }
+    pub fn decide_usb(&self, domain: &str, q: &crate::devices::UsbQuery) -> crate::devices::Verdict {
+        self.device_rules().decide_usb(domain, q)
     }
     /// May this domain record from the microphone?
     pub fn decide_mic(&self, domain: &str) -> crate::devices::Verdict {
-        match self.label_of(domain) {
-            None => crate::devices::Verdict {
-                decision: Decision::Deny,
-                line: None,
-                reason: format!("{domain:?} is not a known domain"),
-            },
-            Some("black") => crate::devices::Verdict {
-                decision: Decision::Deny,
-                line: None,
-                reason: "a vault never records".into(),
-            },
-            Some(label) => crate::devices::mic_verdict(&self.mic, domain, label),
-        }
+        self.device_rules().decide_mic(domain)
     }
     pub fn vsock_for_cid(&self, cid: u32) -> Option<&VsockAllow> {
         self.vsock.iter().find(|v| v.cid == cid)

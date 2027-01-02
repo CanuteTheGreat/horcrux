@@ -71,7 +71,6 @@ fn default_deny_and_a_clear_reason() {
             false,
             &doms(),
             &g,
-            "t",
             100,
             &mut out,
         )
@@ -93,7 +92,6 @@ fn allow_starts_only_on_the_owners_request_and_only_for_a_running_domain() {
             false,
             &doms(),
             &g,
-            "t",
             100,
             &mut out
         )
@@ -106,7 +104,6 @@ fn allow_starts_only_on_the_owners_request_and_only_for_a_running_domain() {
             false,
             &doms(),
             &g,
-            "t",
             100,
             &mut out
         )
@@ -120,7 +117,6 @@ fn allow_starts_only_on_the_owners_request_and_only_for_a_running_domain() {
             false,
             &doms(),
             &g,
-            "tok1",
             100,
             &mut out
         ),
@@ -128,18 +124,14 @@ fn allow_starts_only_on_the_owners_request_and_only_for_a_running_domain() {
     );
     assert_eq!(out.len(), 1);
     assert!(
-        matches!(&out[0], Effect::Export { token, read_only: true, domain, .. } if token == "tok1" && domain == "work")
+        matches!(&out[0], Effect::Export { read_only: true, domain, .. } if domain == "work")
     );
-    assert_eq!(f.token_of(&stick("1-1", "A").key()), Some("tok1"));
     // on its own nothing changes: a report that still shows the device does not start or stop anything
     let mut o2 = vec![];
     f.on_report(&[stick("1-1", "A")], 101, &mut o2);
     assert!(o2.is_empty());
     assert!(f.attached(&stick("1-1", "A").key()));
-    assert!(
-        f.token_of(&stick("1-1", "A").key()).is_none(),
-        "the token is spent once attached"
-    );
+    assert!(!f.attached(&stick("1-1", "A").key()), "attached once");
 }
 
 #[test]
@@ -154,7 +146,6 @@ fn one_device_never_goes_to_two_domains() {
         false,
         &doms(),
         &g,
-        "t1",
         1,
         &mut out,
     )
@@ -167,7 +158,6 @@ fn one_device_never_goes_to_two_domains() {
             false,
             &doms(),
             &g,
-            "t2",
             2,
             &mut out,
         )
@@ -189,7 +179,6 @@ fn ask_is_drawn_answered_and_re_checked() {
             false,
             &doms(),
             &g,
-            "t",
             10,
             &mut out,
         )
@@ -213,7 +202,6 @@ fn ask_is_drawn_answered_and_re_checked() {
             &[stick("1-1", "A")],
             &doms(),
             &deny,
-            "t",
             11,
             &mut o
         )
@@ -228,7 +216,6 @@ fn ask_is_drawn_answered_and_re_checked() {
             false,
             &doms(),
             &g,
-            "t",
             12,
             &mut out,
         )
@@ -242,7 +229,6 @@ fn ask_is_drawn_answered_and_re_checked() {
         &[stick("1-1", "A")],
         &doms(),
         &g,
-        "tok",
         13,
         &mut o,
     )
@@ -256,7 +242,6 @@ fn ask_is_drawn_answered_and_re_checked() {
             &[stick("1-1", "A")],
             &doms(),
             &g,
-            "tok",
             14,
             &mut o
         )
@@ -275,7 +260,6 @@ fn no_answer_is_no_and_no_is_no() {
         false,
         &doms(),
         &g,
-        "t",
         10,
         &mut out,
     )
@@ -291,7 +275,6 @@ fn no_answer_is_no_and_no_is_no() {
             false,
             &doms(),
             &g,
-            "t",
             500,
             &mut out,
         )
@@ -305,7 +288,6 @@ fn no_answer_is_no_and_no_is_no() {
         &[stick("1-1", "A")],
         &doms(),
         &g,
-        "t",
         501,
         &mut out,
     )
@@ -326,7 +308,6 @@ fn identity_change_or_an_added_interface_cuts_the_forwarding_and_asks_again() {
             false,
             &doms(),
             &g,
-            "t",
             1,
             &mut out,
         )
@@ -376,7 +357,7 @@ fn identity_change_or_an_added_interface_cuts_the_forwarding_and_asks_again() {
         });
         if change == 0 {
             assert!(f
-                .request(&d2, "work", false, false, &doms(), &g, "t", 6, &mut o2)
+                .request(&d2, "work", false, false, &doms(), &g, 6, &mut o2)
                 .is_err());
         }
     }
@@ -395,7 +376,6 @@ fn unplug_and_replug_leave_no_permission_behind() {
             false,
             &doms(),
             &g,
-            "t",
             1,
             &mut out,
         )
@@ -409,7 +389,6 @@ fn unplug_and_replug_leave_no_permission_behind() {
         &[stick("1-1", "A")],
         &doms(),
         &g,
-        "tok",
         2,
         &mut out,
     )
@@ -430,7 +409,6 @@ fn unplug_and_replug_leave_no_permission_behind() {
             false,
             &doms(),
             &g,
-            "t",
             5,
             &mut o
         ),
@@ -451,7 +429,6 @@ fn a_question_about_a_device_that_changed_is_void() {
             false,
             &doms(),
             &g,
-            "t",
             1,
             &mut out,
         )
@@ -466,7 +443,7 @@ fn a_question_about_a_device_that_changed_is_void() {
         proto: 1,
     });
     let e = f
-        .answer(&ask, true, &[d], &doms(), &g, "t", 2, &mut out)
+        .answer(&ask, true, &[d], &doms(), &g, 2, &mut out)
         .unwrap_err();
     assert!(e.contains("changed"), "{e}");
     assert!(out.is_empty());
@@ -503,7 +480,7 @@ fn input_devices_and_hubs_never_get_a_question_or_a_forwarding() {
         let mut f = Forwarder::new();
         let mut out = vec![];
         assert!(
-            f.request(&d, "work", false, false, &doms(), &g, "t", 1, &mut out)
+            f.request(&d, "work", false, false, &doms(), &g, 1, &mut out)
                 .is_err(),
             "{}",
             d.key()
@@ -525,7 +502,6 @@ fn domain_stop_usbvm_restart_and_policy_deny_cut_everything() {
             false,
             &doms(),
             &g,
-            "t1",
             1,
             &mut out,
         )
@@ -537,7 +513,6 @@ fn domain_stop_usbvm_restart_and_policy_deny_cut_everything() {
             false,
             &doms(),
             &g,
-            "t2",
             1,
             &mut out,
         )
@@ -593,7 +568,6 @@ fn a_start_nobody_connects_to_is_cut() {
         false,
         &doms(),
         &g,
-        "t",
         100,
         &mut out,
     )
@@ -619,7 +593,6 @@ fn thousands_of_plug_events_stay_bounded() {
             false,
             &doms(),
             &g,
-            "t",
             1000 + u64::from(i),
             &mut out,
         )
@@ -641,68 +614,47 @@ fn thousands_of_plug_events_stay_bounded() {
 // ---- the relay
 
 #[test]
-fn hello_is_strict() {
-    let ok = format!("HXU1 {}\n", "a".repeat(32));
-    assert!(parse_hello(ok.as_bytes()).is_ok());
+fn export_reply_is_strict() {
+    assert_eq!(parse_export_reply(r#"{"ok":true,"devid":65538,"speed":3}"#), Ok(Export { devid: 65538, speed: 3 }));
     for bad in [
-        "HXU1 short\n".to_string(),
-        format!("HXU1 {}", "a".repeat(32)),
-        format!("HXU2 {}\n", "a".repeat(32)),
-        format!("HXU1 {}\n", "A".repeat(32)),
-        format!("HXU1  {}\n", "a".repeat(31)),
-        format!("HXU1 {}\nextra", "a".repeat(32)),
-        format!("HXU1 {}\n", "a".repeat(33)),
-        "x".repeat(10_000),
-        String::new(),
+        r#"{"ok":false}"#,
+        r#"{"ok":true,"devid":0,"speed":3}"#,
+        r#"{"ok":true,"devid":65538,"speed":4}"#,
+        r#"{"ok":true,"devid":65538,"speed":7}"#,
+        r#"{"ok":true,"devid":-1,"speed":3}"#,
+        r#"{"ok":true,"devid":065538,"speed":3}"#,
+        r#"{"ok":true,"devid":4294967296,"speed":3}"#,
+        r#"{"ok":true,"devid":2147483648,"speed":3}"#,
+        r#"{"ok":true,"devid":1,"speed":3,"x":1}"#,
+        r#"{"ok":true,"devid":1,"speed":3} "#,
+        r#"{"ok":true,"speed":3,"devid":1}"#,
+        "",
     ] {
-        assert!(parse_hello(bad.as_bytes()).is_err(), "{bad:?}");
+        assert!(parse_export_reply(bad).is_err(), "{bad:?}");
     }
-    assert!(parse_hello(&[0xff, 0xfe, b'\n']).is_err());
+    assert!(parse_export_reply(&"x".repeat(1000)).is_err());
 }
 
 #[test]
-fn pairing_needs_the_right_cids_once_each_and_in_time() {
-    let mut p: Pairing<&'static str> = Pairing::new();
-    p.expect("tok", 11, 40, 100);
-    assert_eq!(
-        p.offer("nope", Side::UsbVm, 11, "u", 1),
-        Err(PairError::UnknownToken)
-    );
-    assert_eq!(
-        p.offer("tok", Side::UsbVm, 12, "u", 1),
-        Err(PairError::WrongCid),
-        "another guest cannot be the USB VM"
-    );
-    assert_eq!(
-        p.offer("tok", Side::Domain, 41, "d", 1),
-        Err(PairError::WrongCid),
-        "another domain cannot take the device"
-    );
-    assert_eq!(
-        p.offer("tok", Side::Domain, 11, "d", 1),
-        Err(PairError::WrongCid),
-        "the USB VM cannot play the domain"
-    );
-    assert_eq!(p.offer("tok", Side::Domain, 40, "d", 1), Ok(None));
-    assert_eq!(
-        p.offer("tok", Side::Domain, 40, "d2", 2),
-        Err(PairError::SideTwice)
-    );
-    assert_eq!(
-        p.offer("tok", Side::UsbVm, 11, "u", 3),
-        Ok(Some(("u", "d")))
-    );
-    assert_eq!(
-        p.offer("tok", Side::UsbVm, 11, "u", 4),
-        Err(PairError::UnknownToken),
-        "a token is spent when paired"
-    );
-    p.expect("late", 11, 40, 10);
-    assert_eq!(
-        p.offer("late", Side::UsbVm, 11, "u", 10),
-        Err(PairError::Expired)
-    );
-    assert!(p.is_empty());
+fn domain_answer_and_header() {
+    assert_eq!(parse_domain_answer("OK"), Ok(()));
+    assert_eq!(parse_domain_answer("NO no free virtual USB port").unwrap_err(), "no free virtual USB port");
+    assert!(parse_domain_answer("NO \u{1b}[31mred\u{7}").unwrap_err().chars().all(|c| c.is_ascii() && !c.is_control()));
+    assert!(parse_domain_answer("whatever").is_err());
+    assert_eq!(domain_header(&Export { devid: 65538, speed: 3 }), "HXD1 65538 3\n");
+    assert_eq!(export_request("1-1.4").unwrap(), r#"{"op":"export","path":"1-1.4"}"#);
+    assert!(export_request("../../x").is_err() && unexport_request("1-1\"").is_err());
+}
+
+#[test]
+fn read_line_consumes_nothing_after_the_newline() {
+    let mut c = std::io::Cursor::new(b"OK\nSTREAMBYTES".to_vec());
+    assert_eq!(read_line_exact(&mut c, 160).unwrap(), "OK");
+    let mut rest = vec![];
+    c.read_to_end(&mut rest).unwrap();
+    assert_eq!(rest, b"STREAMBYTES");
+    assert!(read_line_exact(&mut std::io::Cursor::new(vec![b'a'; 500]), 160).is_err(), "endless line");
+    assert!(read_line_exact(&mut std::io::Cursor::new(b"no newline".to_vec()), 160).is_err());
 }
 
 #[test]

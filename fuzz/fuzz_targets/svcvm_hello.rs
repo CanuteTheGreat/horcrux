@@ -1,20 +1,24 @@
 #![no_main]
-//! The first line an untrusted end (the USB VM's agent or a domain's agent) sends to the host's USB relay: it must never panic, and anything it
-//! accepts is exactly `HXU1 ` plus 32 lowercase hex digits and an end of line. What it accepts is then offered to the pairing table, whose
-//! answers must follow the rules (wrong CID, twice, unknown token) whatever the bytes.
-use horcrux_svcvm::relay::{parse_hello, PairError, Pairing, Side};
+//! The two short lines the host reads from untrusted ends of a forwarding (the USB VM's export reply, the domain's answer), and the byte-at-a-time line reader:
+//! never a panic, a reply that is accepted has exactly the documented shape, and the line reader never consumes a byte after the newline.
+use horcrux_svcvm::relay::*;
 use libfuzzer_sys::fuzz_target;
+use std::io::Read;
 
 fuzz_target!(|data: &[u8]| {
-    let mut p: Pairing<u8> = Pairing::new();
-    p.expect(&"ab".repeat(16), 11, 1010, 100);
-    match parse_hello(data) {
-        Ok(h) => {
-            assert_eq!(data.len(), 5 + 32 + 1);
-            assert!(h.token.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)));
-            // a CID that is neither the USB VM's nor the domain's never pairs
-            assert_eq!(p.offer(&h.token, Side::Domain, 77, 0, 1), Err(if h.token == "ab".repeat(16) { PairError::WrongCid } else { PairError::UnknownToken }));
+    if let Ok(t) = std::str::from_utf8(data) {
+        if let Ok(x) = parse_export_reply(t) {
+            assert!(x.devid > 0 && x.devid <= 0x7fff_ffff && matches!(x.speed, 1 | 2 | 3 | 5 | 6));
+            assert_eq!(t, format!(r#"{{"ok":true,"devid":{},"speed":{}}}"#, x.devid, x.speed));
         }
-        Err(_) => {}
+        if let Err(e) = parse_domain_answer(t) {
+            assert!(e.len() <= 60 && e.chars().all(|c| c.is_ascii() && !c.is_control()));
+        }
+    }
+    let mut c = std::io::Cursor::new(data.to_vec());
+    if let Ok(line) = read_line_exact(&mut c, LINE_MAX) {
+        let mut rest = vec![];
+        c.read_to_end(&mut rest).unwrap();
+        assert_eq!(line.len() + 1 + rest.len(), data.len());
     }
 });

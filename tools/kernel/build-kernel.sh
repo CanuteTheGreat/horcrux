@@ -25,7 +25,7 @@ cd "linux-$VER"
 make -s allnoconfig
 if [ "$PROFILE" = guest ]; then
   cp "$HERE/guest.config" "$W/merged.config"
-elif [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; then
+elif [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ] || [ "$PROFILE" = usbdomain ]; then
   # the product kernels of the USB VM and the audio VM (packages sys-apps/horcrux-usbvm-image, horcrux-audiovm-image): what each needs and nothing else
   cat "$HERE/svcvm-base.config" "$HERE/$PROFILE.config" > "$W/merged.config"
 else
@@ -35,8 +35,8 @@ fi
 scripts/kconfig/merge_config.sh -m -O . .config "$W/merged.config" >/dev/null
 # the kernel build key must not be generated per build into a shared tree: a throwaway key signs modules (lockdown refuses unsigned ones)
 make -s olddefconfig
-if [ "$PROFILE" = guest ] || [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; then
-  FR_G="$HERE/guest.config"; { [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ]; } && FR_G="$HERE/svcvm-base.config $HERE/$PROFILE.config"
+if [ "$PROFILE" = guest ] || [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ] || [ "$PROFILE" = usbdomain ]; then
+  FR_G="$HERE/guest.config"; { [ "$PROFILE" = usbvm ] || [ "$PROFILE" = audiovm ] || [ "$PROFILE" = usbdomain ]; } && FR_G="$HERE/svcvm-base.config $HERE/$PROFILE.config"
   python3 "$HERE/check-fragment.py" .config $FR_G | tee "$OUT/fragment-check.txt" || { cp .config "$OUT/config.failed"; exit 3; }
   [ -z "${CONFIG_ONLY:-}" ] || { cp .config "$OUT/config"; echo "$PROFILE config checked (CONFIG_ONLY: not compiled)"; exit 0; }
   make -s -j"$J" bzImage 2>&1 | tail -n 40

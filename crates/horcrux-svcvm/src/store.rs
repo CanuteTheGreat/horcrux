@@ -72,6 +72,23 @@ pub struct AudioRule {
     pub capture: bool,
 }
 
+/// What the owner asked for, waiting for the daemon (the daemon alone holds the forwardings; the CLI and the API only queue a wish and read the answer).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "cmd", rename_all = "kebab-case")]
+pub enum FwdCmd {
+    Request { id: u64, key: String, domain: String, by: String, at: u64 },
+    Answer { id: u64, ask: String, yes: bool, by: String, at: u64 },
+    Stop { id: u64, key: String, by: String, at: u64 },
+}
+impl FwdCmd {
+    pub fn id(&self) -> u64 {
+        match self {
+            FwdCmd::Request { id, .. } | FwdCmd::Answer { id, .. } | FwdCmd::Stop { id, .. } => *id,
+        }
+    }
+}
+pub const MAX_CMDS: usize = 64;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct State {
     #[serde(default)]
@@ -87,6 +104,9 @@ pub struct State {
     pub audio: BTreeMap<String, AudioRule>,
     #[serde(default)]
     pub next_id: u64,
+    /// the owner's forwarding wishes not yet taken by the daemon
+    #[serde(default)]
+    pub cmds: Vec<FwdCmd>,
 }
 
 impl Default for State {
@@ -98,6 +118,7 @@ impl Default for State {
             grants: BTreeMap::new(),
             audio: BTreeMap::new(),
             next_id: 1,
+            cmds: vec![],
         }
     }
 }

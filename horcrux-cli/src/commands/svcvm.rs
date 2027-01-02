@@ -64,6 +64,34 @@ pub enum SvcvmCommands {
         #[arg(long, default_value = CONFIG_PATH)]
         config: PathBuf,
     },
+    /// Send one plugged-in USB device (a stick) to ONE domain you name. The policy (`[[usb]]` rules, default deny) decides: allow, deny, or ask you (see `forwards`, `answer`).
+    /// A keyboard or mouse never goes this way. The device is not mounted or used by the host or by the USB VM.
+    Forward {
+        /// the device key from `status` (vendor:product:serial@port)
+        key: String,
+        /// the domain that gets the device
+        #[arg(long)]
+        domain: String,
+        /// not possible for a forwarded device (refused with the reason)
+        #[arg(long, hide = true)]
+        read_only: bool,
+    },
+    /// Devices sent to domains right now, questions waiting for your answer, and what was cut off and why
+    Forwards {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a question from `forwards`: --yes sends the device, --no (or no answer in two minutes) does not
+    Answer {
+        /// the question number, like u3
+        ask: String,
+        #[arg(long, conflicts_with = "no")]
+        yes: bool,
+        #[arg(long)]
+        no: bool,
+    },
+    /// Stop sending a device to its domain (the domain loses it at once)
+    Unforward { key: String },
     /// Kill both VMs and start fresh ones; gives the restart budget back (domains are not touched)
     Restart,
     /// Stop both VMs and keep them down (no USB device and no sound for any domain)
@@ -176,6 +204,7 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
             | SvcvmCommands::Setup { .. }
             | SvcvmCommands::Run { .. }
             | SvcvmCommands::Image { .. }
+            | SvcvmCommands::Forwards { .. }
     ) && !Path::new(CONFIG_PATH).exists()
     {
         bail!("USB and audio VMs are not configured on this host (no {CONFIG_PATH}); nothing to do, nothing was changed");
@@ -361,6 +390,55 @@ pub fn run(cmd: &SvcvmCommands) -> Result<()> {
         SvcvmCommands::Stop => {
             signal_supervisor(libc::SIGUSR2)?;
             println!("stop requested: no USB device and no sound for any domain until `horcrux svcvm restart`");
+            Ok(())
+        }
+        SvcvmCommands::Forward { key, domain, read_only } => {
+            println!("{}", ops::forward(&store, &rd, &who(), key, domain, *read_only).map_err(err)?);
+            Ok(())
+        }
+        SvcvmCommands::Answer { ask, yes, no } => {
+            if *yes == *no {
+                bail!("say --yes or --no");
+            }
+            println!("{}", ops::forward_answer(&store, &rd, &who(), ask, *yes).map_err(err)?);
+            Ok(())
+        }
+        SvcvmCommands::Unforward { key } => {
+            println!("{}", ops::forward_stop(&store, &rd, &who(), key).map_err(err)?);
+            Ok(())
+        }
+        SvcvmCommands::Forwards { json } => {
+            let f = ops::forwards(&rd);
+            if *json {
+                println!("{f}");
+                return Ok(());
+            }
+            if f["daemon"] != true {
+                println!("the USB and audio supervisor has published nothing (is horcrux-svcvm running?)");
+                return Ok(());
+            }
+            let list = |k: &str| f[k].as_array().cloned().unwrap_or_default();
+            if list("sessions").is_empty() && list("asks").is_empty() {
+                println!("no device is sent to a domain and no question is waiting");
+            }
+            for s in list("sessions") {
+                println!("{} -> domain {}: {}", s["key"].as_str().unwrap_or("?"), s["domain"].as_str().unwrap_or("?"), s["state"].as_str().unwrap_or("?"));
+            }
+            for a in list("asks") {
+                println!(
+                    "QUESTION {}: send {} ({} {}:{}) to domain {}?  `horcrux svcvm answer {} --yes` or `--no` (no answer in two minutes is no)",
+                    a["id"].as_str().unwrap_or("?"),
+                    a["key"].as_str().unwrap_or("?"),
+                    a["class"].as_str().unwrap_or("?"),
+                    a["vid"].as_str().unwrap_or("?"),
+                    a["pid"].as_str().unwrap_or("?"),
+                    a["domain"].as_str().unwrap_or("?"),
+                    a["id"].as_str().unwrap_or("?")
+                );
+            }
+            for n in list("notices") {
+                println!("note: {}", n["text"].as_str().unwrap_or(""));
+            }
             Ok(())
         }
         SvcvmCommands::Pending => {

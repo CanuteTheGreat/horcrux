@@ -3,6 +3,10 @@
  *   {"op":"list"}                                   -> {"ok":true,"devices":[{"path","vid","pid","serial","product","ifaces":[[class,sub,proto],..]}]}
  *   {"op":"authorize","path":"1-1.2"[,"ifaces":[0]]} -> {"ok":true}   (device authorized; only the listed interface INDEXES when given)
  *   {"op":"deauthorize","path":"1-1.2"}             -> {"ok":true}
+ *   {"op":"export","path":"1-1.2"}                  -> {"ok":true,"devid":N,"speed":S}\n  and then THIS CONNECTION is the device's data stream: the agent hands the
+ *                                                      socket to the kernel's usbip-host stub (usbip_sockfd) and the host relays the bytes to one domain's vhci_hcd. The agent
+ *                                                      never reads or writes that stream again, and no interface of the device ever gets a driver in this VM.
+ * Only the HOST connects to this port, so only the host can start an export; nothing here starts one by itself.
  * The kernel of this VM starts every device UNAUTHORIZED (usbcore.authorized_default=0) and every interface unauthorized (interface_authorized_default=0, set here):
  * no driver binds to anything the host did not approve. The host decides; this program reads descriptors and writes sysfs `authorized` files, nothing else.
  * It executes nothing it is sent and takes no file name from the network except a port path that is checked against the sysfs naming pattern.
@@ -163,6 +167,56 @@ static void deauthorize(const char *path) {
 	wr(f, "0");
 }
 
+static int rdint(const char *path) {
+	char b[32];
+	if (rd(path, b, sizeof b)) return -1;
+	return atoi(b);
+}
+static int speed_enum(const char *s) { /* enum usb_device_speed of the kernel (the domain's vhci_hcd wants it) */
+	if (!strcmp(s, "1.5")) return 1;
+	if (!strcmp(s, "12")) return 2;
+	if (!strcmp(s, "480")) return 3;
+	if (!strcmp(s, "5000")) return 5;
+	if (!strcmp(s, "10000") || !strcmp(s, "20000")) return 6;
+	return 0;
+}
+/* Export: authorize the DEVICE (so it is configured), keep every INTERFACE unauthorized (no driver of this VM ever touches the data), give the device to
+ * the usbip-host stub, and answer with what the domain's side needs (devid = busnum<<16|devnum, speed). Returns 0 and leaves the stub bound; the
+ * caller then writes the connection's fd to usbip_sockfd. */
+static int export_prepare(const char *path, int *devid, int *speed) {
+	char f[220], v[32];
+	snprintf(f, sizeof f, SYS "/%s/authorized", path);
+	if (access(f, F_OK)) return -1;
+	wr(f, "1");
+	snprintf(f, sizeof f, SYS "/%s/speed", path);
+	if (rd(f, v, sizeof v)) return -1;
+	*speed = speed_enum(v);
+	snprintf(f, sizeof f, SYS "/%s/busnum", path);
+	int bus = rdint(f);
+	snprintf(f, sizeof f, SYS "/%s/devnum", path);
+	int dev = rdint(f);
+	if (*speed == 0 || bus < 0 || dev < 0) return -1;
+	*devid = (bus << 16) | dev;
+	/* the device driver of the USB core ("usb") lets go of the device; the stub takes it */
+	char cmd[64]; snprintf(cmd, sizeof cmd, "add %s", path);
+	if (wr("/sys/bus/usb/drivers/usbip-host/match_busid", cmd)) return -1;
+	wr("/sys/bus/usb/drivers/usb/unbind", path);
+	if (wr("/sys/bus/usb/drivers/usbip-host/bind", path)) return -1;
+	return 0;
+}
+static int export_attach(const char *path, int c) {
+	char f[220], v[16];
+	snprintf(f, sizeof f, SYS "/%s/usbip_sockfd", path);
+	snprintf(v, sizeof v, "%d", c);
+	return wr(f, v);
+}
+static void unexport(const char *path) {
+	char cmd[64];
+	deauthorize(path);
+	snprintf(cmd, sizeof cmd, "del %s", path);
+	wr("/sys/bus/usb/drivers/usbip-host/match_busid", cmd);
+}
+
 static void handle(int c, char *buf) {
 	char out[24 * 1024];
 	if (strstr(buf, "\"ping\"")) {
@@ -193,7 +247,16 @@ static void handle(int c, char *buf) {
 	char path[32] = "";
 	if (p) { p += 8; char *e = strchr(p, '"'); if (e && e - p < 30) { memcpy(path, p, e - p); path[e - p] = 0; } }
 	int ok = valid_path(path);
-	if (ok && strstr(buf, "\"authorize\"")) {
+	if (ok && strstr(buf, "\"export\"")) {
+		int devid = 0, speed = 0;
+		if (export_prepare(path, &devid, &speed)) { unexport(path); ok = 0; }
+		else {
+			int l = snprintf(out, sizeof out, "{\"ok\":true,\"devid\":%d,\"speed\":%d}\n", devid, speed);
+			if (write(c, out, l) != l || export_attach(path, c)) unexport(path);
+			return;
+		}
+	} else if (ok && strstr(buf, "\"unexport\"")) unexport(path);
+	else if (ok && strstr(buf, "\"authorize\"")) {
 		int want[16], nw = 0, have = 0;
 		char *q = strstr(buf, "\"ifaces\":[");
 		if (q) { have = 1; q += 10; while (*q && *q != ']' && nw < 16) { want[nw++] = atoi(q); while (*q && *q != ',' && *q != ']') q++; if (*q == ',') q++; } }

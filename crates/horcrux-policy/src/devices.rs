@@ -133,3 +133,53 @@ pub fn mic_verdict(rules: &[MicRule], domain: &str, label: &str) -> Verdict {
         ),
     }
 }
+
+/// The device rules together with the labels of the domains that exist: all a caller that only decides USB and microphone questions needs (the service VM daemon
+/// reads `policy.toml` and `domains.json`; it does not need the network ruleset). A rule that names a domain that does not exist never matches.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceRules {
+    pub usb: Vec<UsbRule>,
+    pub mic: Vec<MicRule>,
+    /// domain id -> label
+    pub labels: std::collections::BTreeMap<String, String>,
+}
+
+impl DeviceRules {
+    pub fn from_policy(policy: &Policy, domains: &[(String, String)]) -> DeviceRules {
+        DeviceRules {
+            usb: policy.usb.clone(),
+            mic: policy.mic.clone(),
+            labels: domains.iter().cloned().collect(),
+        }
+    }
+    /// Parse the text of a policy file. A file that does not parse gives rules that deny everything, and the reason.
+    pub fn from_text(text: &str, domains: &[(String, String)]) -> (DeviceRules, Option<String>) {
+        match crate::parse::parse(text) {
+            Ok(p) => (Self::from_policy(&p, domains), None),
+            Err(e) => (
+                DeviceRules { usb: vec![], mic: vec![], labels: domains.iter().cloned().collect() },
+                Some(e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; ")),
+            ),
+        }
+    }
+    fn refusal(&self, domain: &str, what: &str) -> Option<Verdict> {
+        match self.labels.get(domain).map(String::as_str) {
+            None => Some(Verdict::deny(format!("{domain:?} is not a known domain"))),
+            Some("black") => Some(Verdict::deny(format!("a vault accepts no device and never records ({what})"))),
+            Some(_) => None,
+        }
+    }
+    pub fn decide_usb(&self, domain: &str, q: &UsbQuery) -> Verdict {
+        if let Some(v) = self.refusal(domain, "usb") {
+            return v;
+        }
+        let label = &self.labels[domain];
+        usb_verdict(&self.usb, &UsbQuery { domain, label, ..*q })
+    }
+    pub fn decide_mic(&self, domain: &str) -> Verdict {
+        if let Some(v) = self.refusal(domain, "mic") {
+            return v;
+        }
+        mic_verdict(&self.mic, domain, &self.labels[domain])
+    }
+}

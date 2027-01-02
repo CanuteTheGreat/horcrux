@@ -13,10 +13,8 @@ pub const AUDIOVM_CID: u32 = 12;
 /// host -> USB VM agent: `list`, `authorize`, `deauthorize`
 pub const PORT_USB_AGENT: u32 = 4300;
 /// host -> audio VM agent: one connection per domain stream (header line, then raw PCM)
-/// the USB VM's agent connects here (USB VM CID only) to hand one exported device to the host's relay
-pub const PORT_USB_RELAY: u32 = 4320;
-/// a domain's agent connects here (its own CID only) to receive the one device the owner sent to it
-pub const PORT_DOMAIN_USB: u32 = 4321;
+/// host -> a domain's USB agent (the domain only LISTENS here, and only takes a connection from the host): the header line, then the device's data stream
+pub const PORT_DOMAIN_USB: u32 = 4322;
 pub const PORT_AUDIO_AGENT: u32 = 4310;
 /// domain -> host: playback stream of the domain (the host relay listens; identity = the peer's CID)
 pub const PORT_AUDIO_PLAY: u32 = 4311;

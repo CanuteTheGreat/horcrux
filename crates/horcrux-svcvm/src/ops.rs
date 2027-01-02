@@ -3,7 +3,7 @@
 
 use crate::audio::{self, DomainRef};
 use crate::config::Config;
-use crate::store::{Store, Verdict};
+use crate::store::{FwdCmd, Store, Verdict, MAX_CMDS};
 use crate::usb;
 use horcrux_netvm::status::RUN_DIR;
 use serde_json::{json, Value};
@@ -72,6 +72,67 @@ pub fn set_audio(
         json!({"domain": domain, "play": play, "capture": capture}),
     );
     Ok(())
+}
+
+/// Queue one wish of the owner for the daemon (the daemon alone holds the forwardings). Returns the number to look the answer up by.
+fn fwd_queue(store: &Store, mk: impl FnOnce(u64) -> FwdCmd) -> Result<u64, String> {
+    store.update(|st| {
+        if st.cmds.len() >= MAX_CMDS {
+            return Err("too many requests are waiting for the daemon: is horcrux-svcvm running?".into());
+        }
+        let id = st.next_id;
+        st.next_id += 1;
+        st.cmds.push(mk(id));
+        Ok(id)
+    })
+}
+
+/// Send the plugged-in device `key` to the ONE domain `domain`. The daemon asks the policy; the answer is `Ok(message)` or the plain reason.
+pub fn forward(store: &Store, run: &Path, who: &str, key: &str, domain: &str, read_only: bool) -> Result<String, String> {
+    if read_only {
+        return Err("read-only cannot be enforced on a forwarded USB device (the domain talks to the device itself): mount it read-only inside the domain, or use a write-protected stick".into());
+    }
+    if !audio::valid_domain_id(domain) {
+        return Err(format!("{domain:?} is not a domain name"));
+    }
+    if ["host", "console", "any", "all", "*", "none"].contains(&domain) {
+        return Err(format!("{domain:?} is not a domain: a device goes to ONE domain you name, never to the host or to everybody"));
+    }
+    let (key, domain, who) = (key.to_string(), domain.to_string(), who.to_string());
+    let id = fwd_queue(store, |id| FwdCmd::Request { id, key, domain, by: who, at: now() })?;
+    fwd_result(run, id)
+}
+pub fn forward_answer(store: &Store, run: &Path, who: &str, ask: &str, yes: bool) -> Result<String, String> {
+    let (ask, who) = (ask.to_string(), who.to_string());
+    let id = fwd_queue(store, |id| FwdCmd::Answer { id, ask, yes, by: who, at: now() })?;
+    fwd_result(run, id)
+}
+pub fn forward_stop(store: &Store, run: &Path, who: &str, key: &str) -> Result<String, String> {
+    let (key, who) = (key.to_string(), who.to_string());
+    let id = fwd_queue(store, |id| FwdCmd::Stop { id, key, by: who, at: now() })?;
+    fwd_result(run, id)
+}
+
+/// Wait (up to 15 s) for the daemon's answer to one queued wish.
+fn fwd_result(run: &Path, id: u64) -> Result<String, String> {
+    for _ in 0..60 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let doc = read_json(&run.join("usb-forwards.json"));
+        if let Some(r) = doc["results"].get(id.to_string()) {
+            let msg = r["message"].as_str().unwrap_or("").to_string();
+            return if r["ok"] == true { Ok(msg) } else { Err(msg) };
+        }
+    }
+    Err("the daemon did not answer in 15 seconds: is horcrux-svcvm running (and is the USB VM up)?".into())
+}
+
+/// What is forwarded, what is being asked, and what was cut and why (plain sentences), as the daemon last published it.
+pub fn forwards(run: &Path) -> Value {
+    let d = read_json(&run.join("usb-forwards.json"));
+    if d.is_null() {
+        return json!({"sessions": [], "asks": [], "notices": [], "daemon": false});
+    }
+    json!({"sessions": d["sessions"], "asks": d["asks"], "notices": d["notices"], "at": d["at"], "daemon": true})
 }
 
 fn read_json(p: &Path) -> Value {
@@ -165,6 +226,7 @@ pub fn overview(store: &Store, run: &Path, cfg: Option<&Config>) -> Result<Value
         "domains": doms.iter().map(|d| d.id.clone()).collect::<Vec<_>>(),
         "pending": st.pending.values().map(|p| json!({"id": p.id, "key": p.key, "kind": p.kind, "flags": p.flags, "since": p.since, "expires": p.expires,
             "product": p.device.product, "classes": crate::store::class_names(&p.device.classes())})).collect::<Vec<_>>(),
+        "forwards": forwards(run),
         "note": "keyboards and pointers type into the console and are never handed to a domain; storage goes only to the one domain you choose; sound is muted by default for untrusted and vault domains; the microphone is not available in this version",
         "run_dir": RUN_DIR,
     }))

@@ -24,7 +24,7 @@ fuzz_target!(|data: &[u8]| {
     assert!(out.is_empty(), "a report alone exports nothing");
     for (i, d) in devs.iter().enumerate() {
         let before = out.len();
-        let r = f.request(d, "work", false, false, &doms, &AllowAll, &format!("{i:032x}"), 2, &mut out);
+        let r = f.request(d, "work", false, false, &doms, &AllowAll, 2, &mut out);
         let (_, has_input) = device_class(d);
         if has_input {
             assert!(r.is_err() && out.len() == before, "input device exported: {}", d.key());

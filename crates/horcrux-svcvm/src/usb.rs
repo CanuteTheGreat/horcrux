@@ -221,21 +221,12 @@ pub fn evaluate(
         return Decision::deny("denied by the owner");
     }
     if input && storage {
-        // BadUSB shape: a "disk" that types. Only the storage interfaces can ever be authorized, and only after the owner chose a domain.
-        let flags = vec!["hid+storage".to_string()];
-        let storage_ifaces = dev.ifaces_of(Class::Storage);
-        if let Some(g) = st.grants.get(&key) {
-            if g.only_ifaces.as_deref() == Some(&storage_ifaces[..]) {
-                return allow_storage(rt, &key, g, Some(storage_ifaces), flags);
-            }
-            let mut f = flags;
-            f.push("class-changed".into());
-            return hold(st, &key, PendingKind::ClassChanged, dev, f, now, timeout);
-        }
-        if rt.timed_out.contains(&key) {
-            return Decision::deny("prompt timed out");
-        }
-        return hold(st, &key, PendingKind::Composite, dev, flags, now, timeout);
+        // BadUSB shape: a "disk" that types. Never handed to a domain, never given a driver here.
+        return Decision {
+            action: Action::Deny,
+            reason: "storage that also shows a keyboard or mouse interface is never forwarded (input reaches the host only through the input rule)".into(),
+            flags: vec!["hid+storage".to_string()],
+        };
     }
     if input {
         return match st.known.get(&key) {
@@ -270,17 +261,12 @@ pub fn evaluate(
         };
     }
     if storage {
-        if classes.iter().any(|c| !matches!(c, Class::Storage)) {
-            // storage plus something that is neither HID nor storage (audio, vendor): not a disk we hand out
-            return Decision::deny("storage combined with other classes");
-        }
-        if let Some(g) = st.grants.get(&key) {
-            return allow_storage(rt, &key, g, None, vec![]);
-        }
-        if rt.timed_out.contains(&key) {
-            return Decision::deny("prompt timed out");
-        }
-        return hold(st, &key, PendingKind::Storage, dev, vec![], now, timeout);
+        // no driver of the USB VM ever binds to storage: it is only ever EXPORTED, as a whole, to the one domain the owner sends it to (policy: [[usb]] rules, `horcrux secure svcvm forward`)
+        return Decision::deny(if classes.iter().any(|c| !matches!(c, Class::Storage)) {
+            "storage combined with other classes"
+        } else {
+            "not bound in the USB VM: send it to a domain with `horcrux secure svcvm forward`"
+        });
     }
     if classes.iter().all(|c| *c == Class::Hub) {
         return Decision {
@@ -298,31 +284,6 @@ pub fn evaluate(
         "class {} is not allowed (sound goes through the audio VM)",
         names.join("+")
     ))
-}
-
-fn allow_storage(
-    rt: &mut Runtime,
-    key: &str,
-    g: &Grant,
-    ifaces: Option<Vec<u8>>,
-    flags: Vec<String>,
-) -> Decision {
-    // never to two domains at once: the grant names one domain; if the device is somehow attached to another one, refuse
-    if let Some(d) = rt.attached.get(key) {
-        if d != &g.domain {
-            return Decision::deny("already attached to another domain");
-        }
-    }
-    rt.attached.insert(key.into(), g.domain.clone());
-    Decision {
-        action: Action::Allow {
-            target: Target::Domain(g.domain.clone()),
-            ifaces,
-            read_only: g.read_only,
-        },
-        reason: format!("the owner chose domain {}", g.domain),
-        flags,
-    }
 }
 
 /// Prompts nobody answered in time are DENIED: removed, and not asked again while the device stays plugged in.
@@ -602,7 +563,7 @@ mod tests {
             proto: 0x50,
         });
         let d = ev(&mut st, &mut rt, &changed);
-        assert!(matches!(d.action, Action::Hold { .. }));
+        assert_eq!(d.action, Action::Deny, "a keyboard that grew a disk gets nothing at all");
         assert!(d.flags.contains(&"hid+storage".to_string()), "{d:?}");
         // and one that turns from keyboard into a pointer only
         let mut ptr = kbd("A", "1-1");
@@ -616,96 +577,17 @@ mod tests {
         assert!(d.flags.contains(&"class-changed".to_string()));
     }
     #[test]
-    fn storage_that_also_types_is_held_and_only_its_storage_interface_can_ever_be_authorized() {
+    fn storage_that_also_types_gets_nothing_and_plain_storage_is_never_bound_in_the_usb_vm() {
         let (mut st, mut rt) = (State::default(), Runtime::default());
         let d = ev(&mut st, &mut rt, &badusb());
-        let Action::Hold { pending } = d.action else {
-            panic!("{d:?}")
-        };
+        assert_eq!(d.action, Action::Deny, "{d:?}");
         assert!(d.flags.contains(&"hid+storage".to_string()));
-        assert_eq!(st.pending[&pending].kind, PendingKind::Composite);
-        assert!(approve(&mut st, &pending, None, false, &doms(), 1).is_err());
-        approve(&mut st, &pending, Some("work"), true, &doms(), 1).unwrap();
-        let d = ev(&mut st, &mut rt, &badusb());
-        assert_eq!(
-            d.action,
-            Action::Allow {
-                target: Target::Domain("work".into()),
-                ifaces: Some(vec![0]),
-                read_only: true
-            },
-            "interface 1 is the HID part and must stay dead"
-        );
-        // if it later shows a different layout, it is held again
-        let mut other = badusb();
-        other.ifaces.swap(0, 1);
-        assert!(matches!(
-            ev(&mut st, &mut rt, &other).action,
-            Action::Hold { .. }
-        ));
-    }
-    #[test]
-    fn storage_goes_only_to_the_domain_the_owner_chose() {
-        let (mut st, mut rt) = (State::default(), Runtime::default());
-        let Action::Hold { pending } = ev(&mut st, &mut rt, &disk("S1")).action else {
-            panic!()
-        };
-        for bad in ["", "host", "console", "any", "*", "nope"] {
-            assert!(
-                approve(&mut st, &pending, Some(bad), false, &doms(), 1).is_err(),
-                "{bad}"
-            );
-        }
-        assert!(
-            approve(&mut st, &pending, None, false, &doms(), 1).is_err(),
-            "no domain, no storage"
-        );
-        approve(&mut st, &pending, Some("personal"), false, &doms(), 1).unwrap();
+        assert!(d.reason.contains("never forwarded"), "{}", d.reason);
+        // plain storage: no driver of the USB VM ever binds to it (the host exports it whole to one domain, see forward.rs) and no prompt is opened here
         let d = ev(&mut st, &mut rt, &disk("S1"));
-        assert_eq!(
-            d.action,
-            Action::Allow {
-                target: Target::Domain("personal".into()),
-                ifaces: None,
-                read_only: false
-            }
-        );
-        assert_eq!(rt.attached.get(&disk("S1").key()), Some(&"personal".into()));
-    }
-    #[test]
-    fn a_device_is_never_offered_to_two_domains() {
-        let (mut st, mut rt) = (State::default(), Runtime::default());
-        let Action::Hold { pending } = ev(&mut st, &mut rt, &disk("S1")).action else {
-            panic!()
-        };
-        approve(&mut st, &pending, Some("work"), false, &doms(), 1).unwrap();
-        ev(&mut st, &mut rt, &disk("S1"));
-        // a second prompt for the same device (replug) cannot move the grant to another domain without a revoke
-        let key = disk("S1").key();
-        st.pending.insert(
-            "px".into(),
-            Pending {
-                id: "px".into(),
-                key: key.clone(),
-                kind: PendingKind::Storage,
-                device: disk("S1"),
-                flags: vec![],
-                since: 1,
-                expires: 999,
-            },
-        );
-        let e = approve(&mut st, "px", Some("personal"), false, &doms(), 2).unwrap_err();
-        assert!(e.contains("revoke"), "{e}");
-        // the runtime check: attached to work, a grant that says personal is refused
-        rt.attached.insert(key.clone(), "work".into());
-        st.grants.get_mut(&key).unwrap().domain = "personal".into();
-        assert_eq!(ev(&mut st, &mut rt, &disk("S1")).action, Action::Deny);
-        // revoke takes it away
-        assert!(revoke(&mut st, &key));
-        assert!(matches!(
-            ev(&mut st, &mut rt, &disk("S1")).action,
-            Action::Hold { .. } | Action::Deny
-        ));
+        assert_eq!(d.action, Action::Deny);
+        assert!(d.reason.contains("forward"), "{}", d.reason);
+        assert!(st.pending.is_empty() && st.grants.is_empty());
     }
     #[test]
     fn hubs_are_authorized_inside_the_usb_vm_only_and_everything_else_is_denied() {
@@ -760,18 +642,9 @@ mod tests {
     #[test]
     fn unplugging_forgets_prompts_and_attachments_but_not_decisions() {
         let (mut st, mut rt) = (State::default(), Runtime::default());
-        let Action::Hold { pending } = ev(&mut st, &mut rt, &disk("S1")).action else {
-            panic!()
-        };
-        approve(&mut st, &pending, Some("work"), false, &doms(), 1).unwrap();
-        ev(&mut st, &mut rt, &disk("S1"));
         ev(&mut st, &mut rt, &kbd("A", "1-1"));
+        assert_eq!(st.pending.len(), 1);
         drop_absent(&mut st, &mut rt, &BTreeSet::new());
         assert!(st.pending.is_empty() && rt.attached.is_empty());
-        assert_eq!(
-            st.grants.len(),
-            1,
-            "the grant is the owner's decision and stays"
-        );
     }
 }

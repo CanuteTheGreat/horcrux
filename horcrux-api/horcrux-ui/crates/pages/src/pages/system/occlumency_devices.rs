@@ -54,6 +54,8 @@ struct Overview {
     audio: Value,
     #[serde(default)]
     note: String,
+    #[serde(default)]
+    forwards: Value,
 }
 
 /// device keys hold `:` and `@` (vendor:product:serial@port): percent-encode everything but unreserved characters
@@ -121,12 +123,20 @@ pub fn DevicesPage() -> impl IntoView {
             load();
         });
     };
+    let forward_stop = move |key: String| {
+        spawn_local(async move {
+            if let Err(e) = api::delete_json(&format!("/occlumency/svcvm/usb/forwards/{}", enc(&key))).await {
+                set_err.set(Some(e.message));
+            }
+            load();
+        });
+    };
     view! {
         <div class="page system-devices">
             <div class="page-header"><h1>"USB and sound"</h1></div>
             <p class="help">
                 "USB controllers and the sound chip belong to two small helper VMs, not to the host. A keyboard or mouse you never used before waits for your answer here; "
-                "a USB disk goes only to the one domain you choose; sound is muted for untrusted and vault domains until you allow it; the microphone is not available. "
+                "a USB disk goes only to the one domain you choose, and only when the policy allows it or you say yes to the question drawn here; sound is muted for untrusted and vault domains until you allow it; recording with the microphone needs its own permission. "
                 "What is tested and what is not: "<code>"docs/OCCLUMENCY-USB-AUDIO.md"</code>"."
             </p>
             {move || err.get().map(|m| view! { <div class="alert alert-error" id="devices-error"><pre style="white-space:pre-wrap;margin:0">{m}</pre></div> })}
@@ -134,6 +144,7 @@ pub fn DevicesPage() -> impl IntoView {
             {move || ov.get().map(|o| {
                 let doms = o.domains.clone();
                 let doms2 = o.domains.clone();
+                let doms3 = o.domains.clone();
                 let usb_state = state_of(&o.usb["status"]);
                 let audio_state = state_of(&o.audio["status"]);
                 // why a helper VM is not doing its job (an image that failed its check, a crash loop): plain words with the real reason, never hidden behind a state name
@@ -144,12 +155,45 @@ pub fn DevicesPage() -> impl IntoView {
                 let known: Vec<Known> = serde_json::from_value(o.usb["known"].clone()).unwrap_or_default();
                 let audio_rows: Vec<AudioRow> = serde_json::from_value(o.audio["domains"].clone()).unwrap_or_default();
                 let devs: Vec<Value> = o.usb["devices"]["devices"].as_array().cloned().unwrap_or_default();
+                let fw_sessions: Vec<Value> = o.forwards["sessions"].as_array().cloned().unwrap_or_default();
+                let fw_asks: Vec<Value> = o.forwards["asks"].as_array().cloned().unwrap_or_default();
+                let fw_notes: Vec<Value> = o.forwards["notices"].as_array().cloned().unwrap_or_default();
                 view! {
                     <section class="card" id="devices-state">
                         <h2>"Helper VMs"</h2>
                         <p>"USB VM: "<strong>{usb_state}</strong>", audio VM: "<strong>{audio_state}</strong>"."</p>
                         {problems.into_iter().map(|m| view! { <div class="alert alert-error" id="devices-vm-problem"><pre style="white-space:pre-wrap;margin:0">{m}</pre></div> }).collect_view()}
                         <p class="help">{o.note.clone()}</p>
+                    </section>
+                    <section class="card" id="devices-asks">
+                        <h2>"Questions about USB devices"</h2>
+                        {if fw_asks.is_empty() { view! { <p class="empty">"No question is waiting."</p> }.into_view() } else {
+                            fw_asks.iter().map(|a| {
+                                let id = a["id"].as_str().unwrap_or("").to_string();
+                                let (i1, i2) = (id.clone(), id.clone());
+                                view! {
+                                    <div class="notice device-prompt" style="margin:.5rem 0;padding:.5rem;border:1px solid #888">
+                                        <p><strong>"Send this USB device to domain "{a["domain"].as_str().unwrap_or("?").to_string()}"?"</strong></p>
+                                        <p>{a["product"].as_str().unwrap_or("").to_string()}" ("{a["class"].as_str().unwrap_or("").to_string()}", "{a["vid"].as_str().unwrap_or("").to_string()}":"{a["pid"].as_str().unwrap_or("").to_string()}") "<code>{a["key"].as_str().unwrap_or("").to_string()}</code></p>
+                                        <p class="help">"Only that domain will see the device. No answer in two minutes is no."</p>
+                                        <button class="btn btn-primary" on:click=move |_| act(format!("/occlumency/svcvm/usb/forwards/{}/answer", enc(&i1)), json!({"yes": true}), false)>"Yes, send it"</button>" "
+                                        <button class="btn" on:click=move |_| act(format!("/occlumency/svcvm/usb/forwards/{}/answer", enc(&i2)), json!({"yes": false}), false)>"No"</button>
+                                    </div>
+                                }
+                            }).collect_view()
+                        }}
+                    </section>
+                    <section class="card" id="devices-forwards">
+                        <h2>"Devices sent to domains"</h2>
+                        {if fw_sessions.is_empty() { view! { <p class="empty">"No device is sent to a domain."</p> }.into_view() } else {
+                            fw_sessions.iter().filter(|s| s["state"] != "asking").map(|s| {
+                                let key = s["key"].as_str().unwrap_or("").to_string();
+                                let key2 = key.clone();
+                                view! { <p><code>{key}</code>" goes to domain "<strong>{s["domain"].as_str().unwrap_or("?").to_string()}</strong>" ("{s["state"].as_str().unwrap_or("").to_string()}") "
+                                    <button class="btn" on:click=move |_| forward_stop(key2.clone())>"Stop"</button></p> }
+                            }).collect_view()
+                        }}
+                        {fw_notes.into_iter().map(|n| view! { <p class="help" id="devices-forward-note">{n["text"].as_str().unwrap_or("").to_string()}</p> }).collect_view()}
                     </section>
                     <section class="card" id="devices-pending">
                         <h2>"Waiting for you"</h2>
@@ -186,13 +230,24 @@ pub fn DevicesPage() -> impl IntoView {
                     </section>
                     <section class="card" id="devices-usb">
                         <h2>"Plugged in"</h2>
-                        <table class="table"><thead><tr><th>"Port"</th><th>"Device"</th><th>"Kind"</th><th>"Decision"</th></tr></thead><tbody>
-                        {devs.into_iter().map(|d| view! { <tr>
+                        <table class="table"><thead><tr><th>"Port"</th><th>"Device"</th><th>"Kind"</th><th>"Decision"</th><th>"Send to a domain"</th></tr></thead><tbody>
+                        {devs.into_iter().map(|d| {
+                            let key = d["key"].as_str().unwrap_or("").to_string();
+                            let forwardable = d["classes"].as_array().is_some_and(|c| c.len() == 1 && c[0] == "storage");
+                            let (choice, set_choice) = create_signal(doms3.first().cloned().unwrap_or_default());
+                            let options = doms3.clone();
+                            view! { <tr>
                             <td>{d["path"].as_str().unwrap_or("").to_string()}</td>
                             <td>{d["product"].as_str().unwrap_or("").to_string()}</td>
                             <td>{d["classes"].to_string()}</td>
                             <td>{d["decision"].as_str().unwrap_or("").to_string()}" "{d["reason"].as_str().unwrap_or("").to_string()}</td>
-                        </tr> }).collect_view()}
+                            <td>{forwardable.then(|| view! {
+                                <select on:change=move |e| set_choice.set(event_target_value(&e))>
+                                    {options.iter().map(|x| view! { <option value=x.clone()>{x.clone()}</option> }).collect_view()}
+                                </select>" "
+                                <button class="btn" on:click=move |_| act("/occlumency/svcvm/usb/forward".to_string(), json!({"key": key.clone(), "domain": choice.get_untracked()}), false)>"Send"</button>
+                            })}</td>
+                        </tr> } }).collect_view()}
                         </tbody></table>
                         <h3>"Devices you decided about"</h3>
                         <table class="table"><thead><tr><th>"Device"</th><th>"Answer"</th><th>"Domain"</th><th></th></tr></thead><tbody>

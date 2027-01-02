@@ -31,6 +31,12 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(revoke),
         )
         .route("/api/occlumency/svcvm/audio/:domain", put(set_audio))
+        .route("/api/occlumency/svcvm/usb/forward", post(forward))
+        .route(
+            "/api/occlumency/svcvm/usb/forwards/:ask/answer",
+            post(forward_answer),
+        )
+        .route("/api/occlumency/svcvm/usb/forwards/:key", delete(forward_stop))
 }
 
 fn config() -> Result<Config, ApiError> {
@@ -134,6 +140,50 @@ async fn set_audio(
     ))
 }
 
+#[derive(Deserialize)]
+struct ForwardBody {
+    key: String,
+    domain: String,
+}
+/// Send one plugged-in device to ONE domain. The policy decides (allow, deny, or a question the page shows). The daemon answers within 15 s.
+async fn forward(Json(b): Json<ForwardBody>) -> Result<Json<Value>, ApiError> {
+    config()?;
+    let msg = tokio::task::spawn_blocking(move || {
+        ops::forward(&Store::system(), Path::new(RUN_DIR), who(), &b.key, &b.domain, false)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(bad)?;
+    Ok(Json(json!({"message": msg})))
+}
+#[derive(Deserialize)]
+struct AnswerBody {
+    yes: bool,
+}
+async fn forward_answer(
+    UrlPath(ask): UrlPath<String>,
+    Json(b): Json<AnswerBody>,
+) -> Result<Json<Value>, ApiError> {
+    config()?;
+    let msg = tokio::task::spawn_blocking(move || {
+        ops::forward_answer(&Store::system(), Path::new(RUN_DIR), who(), &ask, b.yes)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(bad)?;
+    Ok(Json(json!({"message": msg})))
+}
+async fn forward_stop(UrlPath(key): UrlPath<String>) -> Result<Json<Value>, ApiError> {
+    config()?;
+    let msg = tokio::task::spawn_blocking(move || {
+        ops::forward_stop(&Store::system(), Path::new(RUN_DIR), who(), &key)
+    })
+    .await
+    .map_err(|e| ApiError::Internal(e.to_string()))?
+    .map_err(ApiError::NotFound)?;
+    Ok(Json(json!({"message": msg})))
+}
+
 async fn restart() -> Result<Json<Value>, ApiError> {
     config()?;
     let pid: i32 =
@@ -191,6 +241,18 @@ mod tests {
                 })
             )
             .await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            forward(Json(ForwardBody { key: "a".into(), domain: "work".into() })).await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            forward_answer(UrlPath("u1".into()), Json(AnswerBody { yes: true })).await,
+            Err(ApiError::NotAvailable { .. })
+        ));
+        assert!(matches!(
+            forward_stop(UrlPath("k".into())).await,
             Err(ApiError::NotAvailable { .. })
         ));
         assert!(matches!(

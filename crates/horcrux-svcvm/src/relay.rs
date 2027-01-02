@@ -1,149 +1,93 @@
-//! The host's part of the data path: two untrusted ends (the USB VM's agent and one domain's agent) connect to the HOST over vsock, say a one-line hello
-//! with the one-time token the host gave them, and the host copies opaque bytes between them. The host never looks inside the stream (it is the
-//! kernel USB/IP protocol between the USB VM's stub driver and the domain's virtual host controller): it does not parse descriptors and binds no
-//! driver. What it does own is who may connect, how long they may take, and that a dead end ends the other.
+//! The host's part of the data path. The HOST makes both connections, so nothing in the USB VM or in a domain can start one: it connects to the USB VM's agent
+//! (vsock 4300, the same port as the other ops), asks it to export one device, and that very connection becomes the device's stream; it connects to the chosen
+//! domain's agent (vsock 4322, which only listens) and gives it the header. Then it copies opaque bytes between the two (`pump`). The stream is the kernel USB/IP
+//! protocol between the USB VM's stub and the domain's vhci_hcd: the host never looks inside it, parses no descriptor and binds no driver.
 //!
-//! * `parse_hello`: the only thing the host parses from an untrusted end. 80 bytes at most, strict alphabet, a fuzz target.
-//! * [`Pairing`]: a token is valid for exactly one USB VM end and one domain end, is used at most once per side, and dies when paired or expired. The
-//!   domain end must come from the CID the host gave that domain (a guest cannot choose its CID), the USB end from the USB VM's CID.
-//! * [`pump`]: copy with bounded chunks until either end closes; the end that is left is shut down too.
+//! What the host parses from an untrusted end is two short lines, both with a strict alphabet and a size cap, both fuzz targets:
+//! * `parse_export_reply`: the USB agent's answer (`{"ok":true,"devid":N,"speed":S}`), read one byte at a time so that no stream byte is consumed;
+//! * `parse_domain_answer`: the domain agent's `OK` or `NO reason`.
 
-use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 
-pub const HELLO_MAX: usize = 80;
-pub const TOKEN_LEN: usize = 32;
+/// longest line the host reads from an untrusted end
+pub const LINE_MAX: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Side {
-    UsbVm,
-    Domain,
+pub struct Export {
+    /// busnum<<16 | devnum in the USB VM
+    pub devid: u32,
+    /// kernel enum usb_device_speed: 1 low, 2 full, 3 high, 5 super, 6 super plus
+    pub speed: u8,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Hello {
-    pub token: String,
-}
-
-/// `HXU1 <32 lowercase hex digits>\n` and nothing else. Anything else is refused, with no detail given back to the peer.
-pub fn parse_hello(line: &[u8]) -> Result<Hello, &'static str> {
-    if line.len() > HELLO_MAX {
-        return Err("hello too long");
+pub fn export_request(path: &str) -> Result<String, String> {
+    if !crate::proto::valid_path(path) {
+        return Err("bad port path".into());
     }
-    let s = std::str::from_utf8(line).map_err(|_| "hello is not text")?;
-    let s = s.strip_suffix('\n').ok_or("hello has no end of line")?;
-    let t = s
-        .strip_prefix("HXU1 ")
-        .ok_or("hello does not start with HXU1")?;
-    if t.len() != TOKEN_LEN
-        || !t
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
-        return Err("bad token");
+    Ok(format!(r#"{{"op":"export","path":"{path}"}}"#))
+}
+
+pub fn unexport_request(path: &str) -> Result<String, String> {
+    if !crate::proto::valid_path(path) {
+        return Err("bad port path".into());
     }
-    Ok(Hello { token: t.into() })
+    Ok(format!(r#"{{"op":"unexport","path":"{path}"}}"#))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairError {
-    UnknownToken,
-    WrongCid,
-    SideTwice,
-    Expired,
+/// The line the host sends the domain's agent.
+pub fn domain_header(x: &Export) -> String {
+    format!("HXD1 {} {}\n", x.devid, x.speed)
 }
 
-struct Slot<C> {
-    usb_cid: u32,
-    domain_cid: u32,
-    until: u64,
-    usb: Option<C>,
-    dom: Option<C>,
+fn digits(s: &str, max: u64) -> Option<u64> {
+    if s.is_empty() || s.len() > 10 || !s.bytes().all(|c| c.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+        return None;
+    }
+    s.parse::<u64>().ok().filter(|n| *n <= max)
 }
 
-/// Tokens the host handed out, waiting for their two ends.
-pub struct Pairing<C> {
-    slots: BTreeMap<String, Slot<C>>,
+/// `{"ok":true,"devid":N,"speed":S}` exactly (the agent prints it with one format string); anything else, including any other field, is refused.
+pub fn parse_export_reply(line: &str) -> Result<Export, &'static str> {
+    if line.len() > LINE_MAX {
+        return Err("reply too long");
+    }
+    let rest = line.strip_prefix(r#"{"ok":true,"devid":"#).ok_or("the USB VM did not say ok")?;
+    let (d, rest) = rest.split_once(r#","speed":"#).ok_or("no speed")?;
+    let sp = rest.strip_suffix('}').ok_or("bad end")?;
+    let devid = digits(d, 0x7fff_ffff).filter(|n| *n > 0).ok_or("bad devid")? as u32;
+    let speed = digits(sp, 6).filter(|n| matches!(n, 1 | 2 | 3 | 5 | 6)).ok_or("bad speed")? as u8;
+    Ok(Export { devid, speed })
 }
 
-impl<C> Default for Pairing<C> {
-    fn default() -> Self {
-        Pairing {
-            slots: BTreeMap::new(),
+/// `OK` or `NO <reason>`; the reason is printable ASCII only and is cut (it ends up in a message for the owner, never in a command).
+pub fn parse_domain_answer(line: &str) -> Result<(), String> {
+    if line == "OK" {
+        return Ok(());
+    }
+    let why = line.strip_prefix("NO ").unwrap_or("no answer in the expected form");
+    Err(crate::proto::sanitize(why, 60))
+}
+
+/// Read one line (without the newline) a byte at a time: a byte after the newline belongs to the stream and must not be consumed.
+pub fn read_line_exact<R: Read>(r: &mut R, cap: usize) -> Result<String, String> {
+    let mut out = Vec::new();
+    let mut b = [0u8; 1];
+    loop {
+        match r.read(&mut b) {
+            Ok(0) => return Err("the other end closed the connection".into()),
+            Ok(_) => {
+                if b[0] == b'\n' {
+                    return String::from_utf8(out).map_err(|_| "the answer is not text".to_string());
+                }
+                if out.len() >= cap {
+                    return Err("the answer is too long".into());
+                }
+                out.push(b[0]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("no answer: {e}")),
         }
-    }
-}
-
-impl<C> Pairing<C> {
-    pub fn new() -> Self {
-        Self::default()
-    }
-    /// The host starts a forwarding: `usb_cid` is the USB VM's CID, `domain_cid` the one the host gave the chosen domain.
-    pub fn expect(&mut self, token: &str, usb_cid: u32, domain_cid: u32, until: u64) {
-        self.slots.insert(
-            token.into(),
-            Slot {
-                usb_cid,
-                domain_cid,
-                until,
-                usb: None,
-                dom: None,
-            },
-        );
-    }
-    pub fn forget(&mut self, token: &str) {
-        self.slots.remove(token);
-    }
-    pub fn len(&self) -> usize {
-        self.slots.len()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.slots.is_empty()
-    }
-    /// One end connected. `Ok(Some((usb, domain)))` when both are here (the token is then spent), `Ok(None)` while the other is awaited.
-    pub fn offer(
-        &mut self,
-        token: &str,
-        side: Side,
-        peer_cid: u32,
-        conn: C,
-        now: u64,
-    ) -> Result<Option<(C, C)>, PairError> {
-        let slot = self.slots.get_mut(token).ok_or(PairError::UnknownToken)?;
-        if slot.until <= now {
-            self.slots.remove(token);
-            return Err(PairError::Expired);
-        }
-        let (want, mine) = match side {
-            Side::UsbVm => (slot.usb_cid, &mut slot.usb),
-            Side::Domain => (slot.domain_cid, &mut slot.dom),
-        };
-        if peer_cid != want {
-            return Err(PairError::WrongCid);
-        }
-        if mine.is_some() {
-            return Err(PairError::SideTwice);
-        }
-        *mine = Some(conn);
-        if slot.usb.is_some() && slot.dom.is_some() {
-            let s = self.slots.remove(token).expect("slot was just used");
-            return Ok(Some((s.usb.expect("usb end"), s.dom.expect("domain end"))));
-        }
-        Ok(None)
-    }
-    /// Drop what expired; returns the tokens.
-    pub fn expire(&mut self, now: u64) -> Vec<String> {
-        let gone: Vec<String> = self
-            .slots
-            .iter()
-            .filter(|(_, s)| s.until <= now)
-            .map(|(t, _)| t.clone())
-            .collect();
-        for t in &gone {
-            self.slots.remove(t);
-        }
-        gone
     }
 }
 

@@ -10,7 +10,7 @@
 //!   permission with it; a replug (same or other port) is a new device, because nothing is kept for an absent one.
 //! * **Input never goes this way.** A device with an input interface is refused here, whatever the policy says (it types into the console through the
 //!   input rule only).
-//! * **Nothing is persisted.** Forwardings, questions and tokens live as long as the daemon: a restart of the daemon, of the USB VM or a stop of the
+//! * **Nothing is persisted.** Forwardings and questions live as long as the daemon: a restart of the daemon, of the USB VM or a stop of the
 //!   domain leaves no permission behind. Every cut leaves a plain sentence (`Notice`) that the page and the command line show.
 //!
 //! The host never parses the device's descriptors: it sees only what the USB VM's agent reports (ids and interface class triples, already validated
@@ -97,8 +97,8 @@ pub fn identity(d: &Device) -> String {
 pub enum SessState {
     /// a question is open (`ask` in `asks`)
     Asking { ask: String },
-    /// the USB VM was told to export and waits for both ends on the relay; gives up at `until`
-    Starting { token: String, until: u64 },
+    /// the host is connecting both ends; gives up at `until`
+    Starting { until: u64 },
     /// both ends are connected
     Attached,
 }
@@ -147,12 +147,11 @@ pub struct Notice {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// tell the USB VM's agent to export `path` over the relay with this token (the host gave the same token to the domain's side)
+    /// connect to the USB VM's agent and the domain's agent and relay between them
     Export {
         path: String,
         key: String,
         domain: String,
-        token: String,
         read_only: bool,
     },
     /// tell the USB VM's agent to stop exporting `path`, and the domain's agent to detach
@@ -221,7 +220,6 @@ impl Forwarder {
         disposable: bool,
         domains: &[String],
         gate: &dyn Gate,
-        token: &str,
         now: u64,
         out: &mut Vec<Effect>,
     ) -> Result<Requested, String> {
@@ -248,7 +246,7 @@ impl Forwarder {
         match a.kind {
             GateKind::Deny => Err(format!("not allowed: {}", a.reason)),
             GateKind::Allow => {
-                self.start(dev, domain, read_only, false, token, now, out);
+                self.start(dev, domain, read_only, false, now, out);
                 Ok(Requested::Started)
             }
             GateKind::Ask => {
@@ -304,7 +302,6 @@ impl Forwarder {
         domain: &str,
         read_only: bool,
         asked: bool,
-        token: &str,
         now: u64,
         out: &mut Vec<Effect>,
     ) {
@@ -320,7 +317,6 @@ impl Forwarder {
                 asked,
                 since: now,
                 state: SessState::Starting {
-                    token: token.into(),
                     until: now + START_TTL,
                 },
             },
@@ -329,7 +325,6 @@ impl Forwarder {
             path: dev.path.clone(),
             key,
             domain: domain.into(),
-            token: token.into(),
             read_only,
         });
     }
@@ -344,7 +339,6 @@ impl Forwarder {
         present: &[Device],
         domains: &[String],
         gate: &dyn Gate,
-        token: &str,
         now: u64,
         out: &mut Vec<Effect>,
     ) -> Result<(), String> {
@@ -394,7 +388,7 @@ impl Forwarder {
             );
             return Err(format!("not allowed any more: {}", g.reason));
         }
-        self.start(dev, &a.domain, a.read_only, true, token, now, out);
+        self.start(dev, &a.domain, a.read_only, true, now, out);
         Ok(())
     }
 
@@ -537,14 +531,6 @@ impl Forwarder {
             .collect();
         for k in stuck {
             self.cut_session(&k, now, "the domain side did not answer in time", out);
-        }
-    }
-
-    /// The token the relay accepts for this device, if it is still starting.
-    pub fn token_of(&self, key: &str) -> Option<&str> {
-        match self.sessions.get(key).map(|s| &s.state) {
-            Some(SessState::Starting { token, .. }) => Some(token),
-            _ => None,
         }
     }
 }
