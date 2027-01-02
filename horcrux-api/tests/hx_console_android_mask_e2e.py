@@ -113,15 +113,39 @@ def tap(n):
     adb("shell", "input", "tap", str(n["cx"]), str(n["cy"]))
 
 
-def rotate(n):
-    """Lock the display rotation to n (0 portrait, 1 landscape) and return the rotation the UI reports."""
+def read_rotation():
+    """(rotation, raw text) from a uiautomator dump: None when the dump could not be read."""
+    adb("shell", "uiautomator", "dump", "--compressed", "/sdcard/hxa-rot.xml", check_rc=False)
+    xml = adb("exec-out", "cat", "/sdcard/hxa-rot.xml", check_rc=False)
+    m = re.search(r'<hierarchy rotation="(\d)"', xml or "")
+    return (int(m.group(1)) if m else None), (xml or "")
+
+
+def rotate(n, timeout=60):
+    """Lock the display rotation to n (0 portrait, 1 landscape) and return the rotation the UI reports.
+    Run 76256: the one dump taken 3 s after the lock could not be read on a loaded emulator ("rotation None") while the
+    device had turned. So: ask again until the rotation is READABLE and the expected one (the lock is repeated every
+    ~10 s); a value that is still not the expected one after `timeout` is returned as it is (None: unreadable), with the
+    raw text of the dump and of the display state printed, so the check below stays as strict as before."""
     adb("shell", "settings", "put", "system", "accelerometer_rotation", "0")
     adb("shell", "settings", "put", "system", "user_rotation", str(n))
-    adb("shell", "cmd", "window", "user-rotation", "lock", str(n))
-    time.sleep(3)
-    xml = adb("shell", "uiautomator", "dump", "--compressed", "/sdcard/hxa-rot.xml") and adb("exec-out", "cat", "/sdcard/hxa-rot.xml")
-    m = re.search(r'<hierarchy rotation="(\d)"', xml)
-    return int(m.group(1)) if m else None
+    end = time.time() + timeout
+    last_lock = 0
+    rot, raw = None, ""
+    while True:
+        if time.time() - last_lock > 10:
+            adb("shell", "cmd", "window", "user-rotation", "lock", str(n), check_rc=False)
+            last_lock = time.time()
+        time.sleep(3)
+        rot, raw = read_rotation()
+        if rot == n or time.time() > end:
+            break
+    if rot != n:
+        disp = adb("shell", "dumpsys", "window", "displays", check_rc=False)
+        lines = [l.strip() for l in disp.splitlines() if re.search(r"rotation|Rotation|mCurrentRotation|userRotation", l)][:12]
+        print(f"DIAG rotate({n}): uiautomator rotation={rot!r}; dump text ({len(raw)} chars)={raw[:300]!r}\n"
+              f"DIAG rotate({n}): dumpsys window displays: {lines}", flush=True)
+    return rot
 
 
 def secure_flag():
