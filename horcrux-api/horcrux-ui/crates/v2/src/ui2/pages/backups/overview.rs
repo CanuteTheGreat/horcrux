@@ -218,7 +218,7 @@ pub fn Overview() -> impl IntoView {
     // ---- offsite copies: one menu entry per target
     let offsite = create_rw_signal(Vec::<bk::Target>::new());
     spawn_local(async move {
-        if let Ok(t) = crate::api::backup::list_backup_targets().await {
+        if let Ok(t) = super::add::list_targets().await {
             offsite.try_set(t);
         }
     });

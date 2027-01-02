@@ -125,7 +125,7 @@ pub fn JobDrawer(
     let f_copy = create_rw_signal(Vec::<String>::new());
     let offsite = create_rw_signal(Vec::<bk::Target>::new());
     spawn_local(async move {
-        if let Ok(t) = bk::list_backup_targets().await {
+        if let Ok(t) = super::add::list_targets().await {
             offsite.try_set(t);
         }
     });

@@ -94,18 +94,6 @@
   "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
   "route": "GET /api/backup-targets",
   "web": {
-    "ui2/pages/backups/overview.rs#list_backup_targets": [
-      "<option value=\"\"",
-      "<option value=\"\"",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(true)"
-    ]
+    "ui2/pages/backups/add.rs#list_backup_targets": []
   }
 }

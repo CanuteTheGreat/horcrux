@@ -7,8 +7,8 @@ use super::super::super::{clock, fmt};
 use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
-    delete_backup_target, list_backup_targets, list_copies, list_target_backups,
-    prune_backup_target, restore_from_target, test_backup_target, update_backup_target,
+    delete_backup_target, list_copies, list_target_backups, prune_backup_target,
+    restore_from_target, test_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -32,7 +32,7 @@ pub fn Offsite() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            match list_backup_targets().await {
+            match super::add::list_targets().await {
                 Ok(t) => {
                     targets.try_set(t);
                     load_err.try_set(None);
@@ -387,7 +387,7 @@ fn AddTarget(
         let existing = editing.get_untracked();
         spawn_local(async move {
             let r = match &existing {
-                Some(t) => update_backup_target(&t.id, &input).await,
+                Some(t) => super::add::update_target(&t.id, &input).await,
                 None => super::add::add_target(&input).await,
             };
             busy.try_set(false);
