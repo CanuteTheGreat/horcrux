@@ -13,7 +13,10 @@
       "text": "Stop sending a device to its domain (the domain loses it at once)"
     }
   },
+  "exception": {
+    "reason": "Both interfaces can stop sending a device to its domain: the button \"Stop\" in \"Devices sent to domains\" on the page USB and sound does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm unforward",
-  "open": "P2",
   "web": {}
 }

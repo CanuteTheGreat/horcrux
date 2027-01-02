@@ -15,7 +15,10 @@
       "text": "Devices sent to domains right now, questions waiting for your answer, and what was cut off and why"
     }
   },
+  "exception": {
+    "reason": "Both interfaces can show what is sent to domains, the open questions and what was cut off: the sections \"Questions about USB devices\" and \"Devices sent to domains\" on the page USB and sound does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm forwards",
-  "open": "P2",
   "web": {}
 }

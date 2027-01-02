@@ -1,7 +1,10 @@
 {
   "commands": {},
+  "exception": {
+    "reason": "Both interfaces can stop sending a device to its domain: horcrux svcvm unforward does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "DELETE /api/occlumency/svcvm/usb/forwards/:key",
-  "open": "P2",
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "DELETE /api/occlumency/svcvm/usb/forwards/:key",
   "web": {

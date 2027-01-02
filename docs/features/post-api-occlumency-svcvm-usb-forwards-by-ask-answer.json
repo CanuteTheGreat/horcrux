@@ -1,7 +1,10 @@
 {
   "commands": {},
+  "exception": {
+    "reason": "Both interfaces can answer a question about a USB device: horcrux svcvm answer does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "POST /api/occlumency/svcvm/usb/forwards/:ask/answer",
-  "open": "P2",
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "POST /api/occlumency/svcvm/usb/forwards/:ask/answer",
   "web": {}

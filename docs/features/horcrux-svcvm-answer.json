@@ -29,7 +29,10 @@
       "text": "Answer a question from `forwards`: --yes sends the device, --no (or no answer in two minutes) does not"
     }
   },
+  "exception": {
+    "reason": "Both interfaces can answer a question about a USB device: the buttons \"Yes\" and \"No\" of the questions on the page USB and sound does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm answer",
-  "open": "P2",
   "web": {}
 }

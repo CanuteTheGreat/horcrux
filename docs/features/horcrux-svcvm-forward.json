@@ -19,7 +19,10 @@
       "text": "Send one plugged-in USB device (a stick) to ONE domain you name. The policy (`[[usb]]` rules, default deny) decides: allow, deny, or ask you (see `forwards`, `answer`). A keyboard or mouse never goes this way. The device is not mounted or used by the host or by the USB VM"
     }
   },
+  "exception": {
+    "reason": "Both interfaces can send one USB device to one domain: the select and button \"Send to a domain\" in the table \"Plugged in\" on the page USB and sound does it on the other side. The web control calls the route through one shared helper with a path built at run time, which the mapping tool cannot follow to this entry; the entry stays until the tool reads such paths (open, P2)",
+    "review": "2027-03-30"
+  },
   "feature": "horcrux svcvm forward",
-  "open": "P2",
   "web": {}
 }
