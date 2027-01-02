@@ -1092,9 +1092,15 @@ def run_stages(inst, only=None):
         st = BY_ID[i]
         if not st.applies(inst.ctx()):
             continue
+        if i in getattr(inst, "resume_done", ()) and i not in ("disk", "extract"):
+            inst.log(f"== stage: {st.id} ({st.title}): finished by the earlier run, not repeated")
+            done.append(i)
+            continue
         inst.log(f"== stage: {st.id} ({st.title})")
         st.apply(inst)
         done.append(i)
+        if hasattr(inst, "journal"):
+            inst.journal(i)
     return done
 
 

@@ -69,18 +69,44 @@ def _unpack(src, dest):
     return dest
 
 
+def _download(src, tmp, token, timeout, log=print):
+    """src (https) -> tmp, complete or not at all: tries again with growing pauses for as long as the network is away (DownloadError when the
+    server says no for good: wrong address or token), a file shorter than the server announced is a failed try, not a profile"""
+    import urllib.error
+    from . import dlwait
+    E = dlwait.engine()
+
+    def attempt(_m):
+        req = urllib.request.Request(src, headers={"User-Agent": "live-installer/1"})
+        if token:
+            req.add_header("Authorization", "Bearer " + token)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as o:
+                want = r.headers.get("Content-Length")
+                shutil.copyfileobj(r, o)
+            got = os.path.getsize(tmp)
+            if want and want.isdigit() and got != int(want):
+                return False, f"truncated download: got {got} of {want} bytes from {src}"
+            return True, ""
+        except urllib.error.HTTPError as e:
+            if e.code in (400, 401, 403, 404, 410):
+                raise E.DownloadError("machine profile", src, f"the server answered HTTP {e.code} {e.reason}",
+                                      "check the address and the token of the profile (profile.source / profile_token), then start the installer again")
+            return False, f"HTTP Error {e.code}: {e.reason} ({src})"
+        except Exception as e:      # noqa - URLError, timeout, reset, TLS: the network's business
+            return False, f"{type(e).__name__}: {e} ({src})"
+    E.retry_download("machine profile bundle", attempt, (), True, log, address=src, unknown="network",
+                     cleanup=lambda: os.path.exists(tmp) and os.remove(tmp))
+
+
 def fetch(src, dest=None, token=None, timeout=60):
     dest = dest or BUNDLE
     if src.startswith("http://"):
         raise ValueError("machine profiles are fetched over https only")
     if src.startswith("https://"):
-        req = urllib.request.Request(src, headers={"User-Agent": "live-installer/1"})
-        if token:
-            req.add_header("Authorization", "Bearer " + token)
         name = "bundle.tar.gz" if not src.split("?")[0].endswith(".toml") else "profile.toml"
         tmp = os.path.join("/run", "live-installer-profile-" + name)
-        with urllib.request.urlopen(req, timeout=timeout) as r, open(tmp, "wb") as o:
-            shutil.copyfileobj(r, o)
+        _download(src, tmp, token, timeout, log=lambda s: print(s, flush=True))
         try:
             return _unpack(tmp, dest)
         finally:
@@ -231,18 +257,36 @@ def choose_layers(inst):
     return sel
 
 
-def _wait_index(uri, wait_s, sleep=time.sleep, fetch=None):
+def _wait_index(uri, wait_s, sleep=time.sleep, fetch=None, patient=False, log=print):
     """(Packages text or None, last error): the autoinstall starts as soon as DHCP is *started*, with a clock that is still wrong (TLS
-    certificates not yet valid), so an unreachable binhost is retried for wait_s seconds before it counts as unreachable"""
-    from . import hwlayers
-    end, err = time.time() + wait_s, ""
+    certificates not yet valid), so an unreachable binhost is retried for wait_s seconds before it counts as unreachable.
+    patient: once wait_s is over and the machine HAS a default route (a network is configured, the line or the server is having a bad minute) it
+    keeps trying with growing pauses, with no time limit (the wait is shown; cancel: touch /run/horcrux-download/cancel)."""
+    from . import hwlayers, dlwait
+    end, err, n, said = time.time() + wait_s, "", 0, False
     while True:
         try:
             return (fetch or hwlayers.binrepo_index)(uri), ""
         except Exception as e:
             err = f"{type(e).__name__}: {e}"[:120]
+        if not said and time.time() < end:
+            said = True
+            log(f"DOWNLOAD-WAIT binhost package index: {err} [address: {uri}]; trying again every 5 s for {wait_s} s"
+                + (", then with growing pauses and no time limit" if patient else ""))
         if time.time() >= end:
-            return None, err
+            if not (patient and dlwait.default_route()):
+                return None, err
+            n += 1
+            E = dlwait.engine()
+            pause = E.dl_backoff(n)
+            log(f"DOWNLOAD-WAIT binhost package index: {err} [address: {uri}]; try again in {pause:.0f} s (no time limit while the network is away; "
+                f"cancel: touch {dlwait.CONTROL}/cancel)")
+            t_end = time.time() + pause
+            while time.time() < t_end:
+                if os.path.exists(os.path.join(dlwait.CONTROL, "cancel")):
+                    return None, "cancelled by the person at the machine"
+                time.sleep(1)
+            continue
         sleep(5)
 
 
@@ -252,12 +296,13 @@ def kernel_preflight(inst, layers, has=None, wait_s=None, sleep=time.sleep, fetc
     An offline profile uses its staged binary package index. Other profiles
     wait for the layer's binhost, unless the ISO already boots the T2 kernel.
     """
-    from . import hwlayers, t2
+    from . import hwlayers, t2, dlwait
     out = []
     config = getattr(inst, "c", {})
     profile = config.get("machine_profile") or {}
     offline = profile.get("offline", {}).get("dir")
     offline_index = None
+    patient = wait_s is None and "binhost_wait_s" not in config      # the answer file / a test can still ask for a fixed wait
     if wait_s is None:
         wait_s = int(config.get("binhost_wait_s", 300))
     for lay in layers:
@@ -284,9 +329,10 @@ def kernel_preflight(inst, layers, has=None, wait_s=None, sleep=time.sleep, fetc
         uri = b.get("uri", "")
         idx = None
         if has is None:
-            idx, err = _wait_index(uri, wait_s, sleep, fetch)
+            idx, err = _wait_index(uri, wait_s, sleep, fetch, patient=patient, log=lambda s: (getattr(inst, "log", print)(s), dlwait.show(inst, 3, s)))
             if idx is None:
-                out.append(f"hardware layer {lay['id']}: cannot reach {uri or 'its binhost'} after {wait_s} s ({err}): is the network up and the clock set?")
+                out.append(f"hardware layer {lay['id']}: cannot reach {uri or 'its binhost'} ({err}; tried for at least {wait_s} s): is the network up and the clock set? "
+                           f"Fix the network, then start the installer again; nothing was written to the disk")
                 continue
         for a in k["packages"]:
             if not (has(uri, a) if has is not None else hwlayers.index_has(idx, a)):
@@ -369,11 +415,22 @@ def stage(inst):
         inst.machine_skipped = ids or "none"
         inst.log(f"machine profile NOT applied (no network, no offline payload; layers: {ids or 'none'}): stored for the first update once online")
         return 0.0
+    from . import dlwait, system as S
+    dlwait.clear(inst)
+    seen = []
     try:
-        inst.run(cmd, chroot=True)
+        rc = inst.run(cmd, chroot=True, check=False, line_cb=dlwait.line_cb(inst, 88, seen))
     finally:
         shutil.rmtree(f"{T}/var/tmp/horcrux-profile", ignore_errors=True)
         drop_offline_payload(mp, st)
+    if rc:
+        msg = dlwait.failed_message(seen)
+        # the engine's own words: what failed, at which address, why, what to do (not "command failed (1)")
+        raise S.InstallError(msg or f"the machine profile could not be applied (exit status {rc}); the lines above say why")
+    if os.path.exists(f"{st}/deferred.json"):
+        # the image already had every package: the tree snapshot and the package update were left for the installed system (first-boot hook)
+        inst.c["_profile_deferred"] = True
+        inst.log("machine profile: applied without a download; the installed system does the network part at its first start")
     inst.log(f"machine profile applied in {time.time() - t0:.0f} s (layers: {ids or 'none'})")
     return time.time() - t0
 

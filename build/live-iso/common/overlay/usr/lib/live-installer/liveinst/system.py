@@ -650,9 +650,10 @@ def find_answer_file(proj, cmdline):
         src = m.group(1)
         dst = "/run/live-installer-answers.toml"
         if src.startswith(("http://", "https://")):
-            import urllib.request
-            with urllib.request.urlopen(src, timeout=30) as r:
-                open(dst, "wb").write(r.read())
+            from . import machineprofile
+            # a bad minute on the line must not end the unattended install before it began: waits with growing pauses, no time limit (skip/cancel
+            # files in /run/horcrux-download); a file shorter than the server announced counts as a failed try
+            machineprofile._download(src, dst, None, 30, log=lambda l: print(l, flush=True))
             return dst
         if os.path.exists(src):
             return src
@@ -1206,12 +1207,16 @@ class Installer:
             cmd = ["chroot", self.target] + (cmd if isinstance(cmd, list) else ["sh", "-c", cmd])
         self.log("$ " + (cmd if isinstance(cmd, str) else " ".join(shquote(x) if " " in x else x for x in cmd)))
         pr = subprocess.Popen(cmd, shell=isinstance(cmd, str), stdin=subprocess.PIPE if input_ is not None else subprocess.DEVNULL,
-                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=bool(getattr(self, "watch_idle", None)),
                               env={**os.environ, **(env or {})})
         if input_ is not None:
             pr.stdin.write(input_)
             pr.stdin.close()
+        wd = getattr(self, "watch_idle", None)     # (idle seconds, directories): a download that moves no byte and prints nothing that long hangs
+        if wd:
+            self._watchdog(pr, *wd)
         for line in pr.stdout:
+            self._last_output = time.time()
             if line_cb:
                 line_cb(line)
             else:
@@ -1220,6 +1225,42 @@ class Installer:
         if rc != 0 and check:
             raise InstallError(f"command failed ({rc}): {cmd if isinstance(cmd, str) else ' '.join(cmd)}")
         return rc
+
+    def _watchdog(self, pr, idle_s, dirs):
+        """stop the process group of a download command that is silent and whose cache directories do not grow for idle_s seconds (a mirror that
+        accepts the connection and never answers); the reader then sees the end of the output and the retry loop takes the next mirror"""
+        import signal
+        import threading
+        self._last_output = time.time()
+
+        def size():
+            n = 0
+            for d in dirs:
+                try:
+                    for e in os.scandir(d):
+                        try:
+                            n += e.stat().st_size
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
+            return n
+
+        def watch():
+            seen = size()
+            while pr.poll() is None:
+                time.sleep(1)
+                now = size()
+                if now != seen:
+                    seen, self._last_output = now, time.time()
+                if time.time() - self._last_output > idle_s:
+                    self.log(f"no data for {idle_s:.0f} s: the server hangs; the command is stopped and tried again")
+                    try:
+                        os.killpg(pr.pid, signal.SIGKILL)
+                    except OSError:
+                        pr.kill()
+                    return
+        threading.Thread(target=watch, daemon=True).start()
 
     def write(self, rel, text, mode=0o644, append=False):
         p = os.path.join(self.target, rel.lstrip("/"))
@@ -1340,9 +1381,29 @@ class Installer:
         if rc != 0 or "could not be found by inherit" in text or "ebuild failed" in text:
             self.log("warning: the package search index (eix) could not be built; run eix-update once the system is on the network")
 
+    def journal(self, stage_id):
+        """after a finished stage: remember it on the new root file system once the copy is complete (resume.py)"""
+        from . import resume
+        self._stages_done = getattr(self, "_stages_done", [])
+        if stage_id not in self._stages_done:
+            self._stages_done.append(stage_id)
+        if "extract" in self._stages_done and resume.eligible(self):
+            resume.save(self, self._stages_done)
+
     def stage_disk(self):
         self.release_stale_target()
         portableswap.resolve(self)       # portable (battery / laptop chassis / desktop / Surface) = hibernate swap, server = none
+        from . import resume
+        rec = resume.find(self)
+        if rec:
+            # an earlier run of this very install stopped after the copy (a download that could not go on): keep the disk, do the rest
+            self.log("== resuming the interrupted install: the disk holds the system the earlier run copied; finished stages: " + ", ".join(rec["done"]))
+            self.swap_mb = self.swap_mb if self.swap_mode == "hibernate" else 0
+            self.prog(12, "Mounting the disk of the interrupted install")
+            self.mount()
+            self.resume_done = set(rec["done"])
+            self._stages_done = list(rec["done"])
+            return
         self.prog(2, "Partitioning")
         self.partition()
         incomplete.mark(self)            # from here on the disk says "installation not finished" (power cut, H-30..H-32) until finish()
@@ -1354,6 +1415,10 @@ class Installer:
             incomplete.esp_notice(self, self.target + "/boot/efi")
 
     def stage_extract(self):
+        if "extract" in getattr(self, "resume_done", ()):
+            self.prog(78, "Preparing the new system (the copy is from the earlier run)")
+            self.prepare_chroot()
+            return
         self.prog(14, "Copying the system (this takes a few minutes)")
         self.copy_system()
         self.prog(78, "Preparing the new system")
@@ -1576,6 +1641,12 @@ class Installer:
         for src in ("dev", "proc", "sys"):
             self.run(["mount", "--rbind", "/" + src, f"{T}/{src}"], check=False)
             self.run(["mount", "--make-rslave", f"{T}/{src}"], check=False)
+        # the skip / cancel files of a waiting download (dlwait.py): one directory, seen from the live system (a person at a shell, the screens)
+        # and from the download commands that run inside the new system
+        os.makedirs("/run/horcrux-download", exist_ok=True)
+        os.makedirs(f"{T}/run/horcrux-download", exist_ok=True)
+        if not os.path.ismount(f"{T}/run/horcrux-download"):
+            self.run(["mount", "--bind", "/run/horcrux-download", f"{T}/run/horcrux-download"], check=False)
 
     def cfg_locale(self):
         c, T = self.c, self.target
@@ -2134,7 +2205,7 @@ menuentry "{self.p['title']} (ZFS root)" {{
             self.log(f"rtc: skipped ({e})")
         incomplete.write_done_marker(self)
         self.run("sync", check=False)
-        for d in ("dev", "proc", "sys"):
+        for d in ("dev", "proc", "sys", "run/horcrux-download"):
             self.run(["umount", "-R", "-l", f"{T}/{d}"], check=False)
         self.run(f"umount -R {T}/boot 2>/dev/null; true", check=False)
         if self.zfs():
