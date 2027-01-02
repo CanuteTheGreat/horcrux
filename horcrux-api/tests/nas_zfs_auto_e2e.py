@@ -53,9 +53,13 @@ def on_b(cmd, check_rc=True):
 def remount(ds, run=None):
     """(Re)mount ds and its children: replication receives with -u, so nothing is mounted."""
     run = run or sh
-    for d in reversed(run(f"zfs list -H -o name -r {ds}").split()):
+    names = run(f"zfs list -H -t filesystem -o name -r {ds}").split()
+    for d in reversed(names):
         run(f"zfs umount {d} 2>/dev/null || true", check_rc=False)
-    run(f"zfs mount -a")
+    # Only this dataset tree: `zfs mount -a` also walks every other pool on the host (stale
+    # pools of earlier lanes in the same kernel answer "mountpoint or dataset is busy").
+    for d in names:  # parents first
+        run(f"zfs mount {d}")
 
 
 def wait(what, fn, secs=120, every=2):
