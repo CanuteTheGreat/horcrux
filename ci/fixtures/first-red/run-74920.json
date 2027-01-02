@@ -1,0 +1,385 @@
+{
+ "run": 74920,
+ "workflow": "migrate-old-installs.yml",
+ "source": "Forgejo action_run_job + the result.json of each leg's artifact (first 300 chars of each detail; only failed or advisory steps kept)",
+ "legs": [
+  {
+   "name": "baseline-openrc-ext4",
+   "status": "success",
+   "started": 1798836934,
+   "stopped": 1798840333,
+   "result": {
+    "ok": true,
+    "error": "",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=ext4\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612171228\nsys-apps/horcrux-be-1-r5\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "ages...EMPTY!\n[3] \"hx-local\" /etc/portage/hx-local-repo (cache: parse|ebuild*3.0.24#metadata-md5#metadata-flat#assign)\n     Reading up to 175 categories of packages...Finished\nApplying masks...\nCalculating hash tables...\nWriting database file /var/cache/eix/portage.eix...\nDatabase contains 19542 pac"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 5"
+     },
+     {
+      "step": "update-changed-snapshot-bodies",
+      "ok": true,
+      "advisory": true,
+      "detail": "names kept; before {\"web\": [{\"id\": \"c0ca824e-0aab-4edb-83fd-d9b529163dc5\", \"vm_id\": \"web\", \"name\": \"before-migrate\", \"description\": \"seed\", \"created_at\": 1798837255, \"parent_snapshot\": null, \"vm_state\": \"Stopped\", \"disk_snapshots\": [{\"disk_id\": \"disk-0\", \"storage_type\": \"Qcow2\", \"snapshot_name\": \"be"
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline-openrc-zfs",
+   "status": "failure",
+   "started": 1798839501,
+   "stopped": 1798847304,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: power-cut-migrate-before-snapshot: rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"di",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612171228\nsys-apps/horcrux-be-1-r5\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "ages...EMPTY!\n[3] \"hx-local\" /etc/portage/hx-local-repo (cache: parse|ebuild*3.0.24#metadata-md5#metadata-flat#assign)\n     Reading up to 175 categories of packages...Finished\nApplying masks...\nCalculating hash tables...\nWriting database file /var/cache/eix/portage.eix...\nDatabase contains 19542 pac"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 5"
+     },
+     {
+      "step": "update-changed-snapshot-bodies",
+      "ok": true,
+      "advisory": true,
+      "detail": "names kept; before {\"web\": [{\"id\": \"b87b31e0-b1a9-4f4b-8bed-6a71d631ad28\", \"vm_id\": \"web\", \"name\": \"before-migrate\", \"description\": \"seed\", \"created_at\": 1798840157, \"parent_snapshot\": null, \"vm_state\": \"Stopped\", \"disk_snapshots\": [{\"disk_id\": \"disk-0\", \"storage_type\": \"Qcow2\", \"snapshot_name\": \"be"
+     },
+     {
+      "step": "power-cut-migrate-before-snapshot",
+      "ok": false,
+      "advisory": false,
+      "detail": "rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\""
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-gnome-openrc-zfs",
+   "status": "failure",
+   "started": 1798839505,
+   "stopped": 1798844796,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: power-cut-migrate-before-snapshot: rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"di",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "d by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how "
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "power-cut-migrate-before-snapshot",
+      "ok": false,
+      "advisory": false,
+      "detail": "rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\""
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-gnome-systemd-zfs",
+   "status": "failure",
+   "started": 1798839573,
+   "stopped": 1798845325,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: power-cut-migrate-before-snapshot: rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"di",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "d by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how "
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "power-cut-migrate-before-snapshot",
+      "ok": false,
+      "advisory": false,
+      "detail": "rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\""
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-kde-openrc-zfs",
+   "status": "failure",
+   "started": 1798839894,
+   "stopped": 1798844481,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: power-cut-migrate-before-snapshot: rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"di",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (KDE)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "pendency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: plan try 3/3 failed (rc 1):  | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "power-cut-migrate-before-snapshot",
+      "ok": false,
+      "advisory": false,
+      "detail": "rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\""
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-kde-systemd-zfs",
+   "status": "success",
+   "started": 1798840336,
+   "stopped": 1798845568,
+   "result": {
+    "ok": true,
+    "error": "",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (KDE)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "pendency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: plan try 3/3 failed (rc 1):  | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-server-openrc-zfs",
+   "status": "failure",
+   "started": 1798840348,
+   "stopped": 1798843297,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: power-cut-migrate-before-snapshot: rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"di",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (Server)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "crux-restore-dev: plan try 3/3 failed (rc 1): (dependency required by \"app-emulation/horcrux-bin-0.1.0_p202612261737::horcrux\" [ebuild]) | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "power-cut-migrate-before-snapshot",
+      "ok": false,
+      "advisory": false,
+      "detail": "rc=0 phase=adopted differs=vms: [{\"id\": \"db\", \"name\": \"db\", \"memory\": 256, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\", \"size_gb\": 1, \"disk_type\": \"virtio\", \"cache\": \"\"}], \"h -> [{\"id\": \"db\", \"name\": \"db\", \"memory\": 384, \"cpus\": 1, \"disks\": [{\"path\": \"/var/lib/horcrux/vms/db.qcow2\""
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-server-systemd-zfs",
+   "status": "success",
+   "started": 1798840738,
+   "stopped": 1798846331,
+   "result": {
+    "ok": true,
+    "error": "",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (Server)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "crux-restore-dev: plan try 3/3 failed (rc 1): (dependency required by \"app-emulation/horcrux-bin-0.1.0_p202612261737::horcrux\" [ebuild]) | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     }
+    ]
+   }
+  }
+ ]
+}

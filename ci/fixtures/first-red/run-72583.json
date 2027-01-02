@@ -1,0 +1,409 @@
+{
+ "run": 72583,
+ "workflow": "migrate-old-installs.yml",
+ "source": "Forgejo action_run_job + the result.json of each leg's artifact (first 300 chars of each detail; only failed or advisory steps kept)",
+ "legs": [
+  {
+   "name": "baseline-openrc-ext4",
+   "status": "failure",
+   "started": 1798740177,
+   "stopped": 1798743848,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: non-zfs-nothing-changed: ",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=ext4\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612171228\nsys-apps/horcrux-be-1-r5\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "ages...EMPTY!\n[3] \"hx-local\" /etc/portage/hx-local-repo (cache: parse|ebuild*3.0.24#metadata-md5#metadata-flat#assign)\n     Reading up to 175 categories of packages...Finished\nApplying masks...\nCalculating hash tables...\nWriting database file /var/cache/eix/portage.eix...\nDatabase contains 19541 pac"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 5"
+     },
+     {
+      "step": "update-changed-snapshot-bodies",
+      "ok": true,
+      "advisory": true,
+      "detail": "names kept; before {\"web\": [{\"id\": \"3ea5d2ed-3aee-4669-9ea2-fff88129d5f8\", \"vm_id\": \"web\", \"name\": \"before-migrate\", \"description\": \"seed\", \"created_at\": 1798740492, \"parent_snapshot\": null, \"vm_state\": \"Stopped\", \"disk_snapshots\": [{\"disk_id\": \"disk-0\", \"storage_type\": \"Qcow2\", \"snapshot_name\": \"be"
+     },
+     {
+      "step": "non-zfs-nothing-changed",
+      "ok": false,
+      "advisory": false,
+      "detail": ""
+     }
+    ]
+   }
+  },
+  {
+   "name": "baseline-openrc-zfs",
+   "status": "failure",
+   "started": 1798740178,
+   "stopped": 1798744540,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: guests-identical-after-migrate: data",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612171228\nsys-apps/horcrux-be-1-r5\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "ages...EMPTY!\n[3] \"hx-local\" /etc/portage/hx-local-repo (cache: parse|ebuild*3.0.24#metadata-md5#metadata-flat#assign)\n     Reading up to 175 categories of packages...Finished\nApplying masks...\nCalculating hash tables...\nWriting database file /var/cache/eix/portage.eix...\nDatabase contains 19541 pac"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 5"
+     },
+     {
+      "step": "update-changed-snapshot-bodies",
+      "ok": true,
+      "advisory": true,
+      "detail": "names kept; before {\"web\": [{\"id\": \"e876939f-3742-48d3-9695-645a78301da8\", \"vm_id\": \"web\", \"name\": \"before-migrate\", \"description\": \"seed\", \"created_at\": 1798740606, \"parent_snapshot\": null, \"vm_state\": \"Stopped\", \"disk_snapshots\": [{\"disk_id\": \"disk-0\", \"storage_type\": \"Qcow2\", \"snapshot_name\": \"be"
+     },
+     {
+      "step": "guests-identical-after-migrate",
+      "ok": false,
+      "advisory": false,
+      "detail": "data"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-gnome-openrc-zfs",
+   "status": "failure",
+   "started": 1798740179,
+   "stopped": 1798741947,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: emaint-sync-ok: crux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how t",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "d by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how "
+     },
+     {
+      "step": "emaint-sync-try-1-failed",
+      "ok": false,
+      "advisory": true,
+      "detail": "RTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how to update config files.\nAction: sync for repo: gentoo, returned code = 1\nAction: sync for repo: horcrux, returned code = 0\n\n * An"
+     },
+     {
+      "step": "emaint-sync-try-2-failed",
+      "ok": false,
+      "advisory": true,
+      "detail": "RTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how to update config files.\nAction: sync for repo: gentoo, returned code = 1\nAction: sync for repo: horcrux, returned code = 0\n\n * An"
+     },
+     {
+      "step": "emaint-sync-try-3-failed",
+      "ok": false,
+      "advisory": true,
+      "detail": "RTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how to update config files.\nAction: sync for repo: gentoo, returned code = 1\nAction: sync for repo: horcrux, returned code = 0\n\n * An"
+     },
+     {
+      "step": "emaint-sync-ok",
+      "ok": false,
+      "advisory": false,
+      "detail": "crux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how to update config files.\nActio"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-gnome-systemd-zfs",
+   "status": "failure",
+   "started": 1798740210,
+   "stopped": 1798747713,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: migrate-cli-present: error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (GNOME)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "d by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base the restore on): skipped\n\n * IMPORTANT: config file '/etc/default/grub' needs updating.\n * See the CONFIGURATION FILES and CONFIGURATION FILES UPDATE TOOLS\n * sections of the emerge man page to learn how "
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "migrate-cli-present",
+      "ok": false,
+      "advisory": false,
+      "detail": "error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-kde-openrc-zfs",
+   "status": "failure",
+   "started": 1798740211,
+   "stopped": 1798752496,
+   "result": {
+    "ok": false,
+    "error": "Timeout: horcrux: timed out after 3600s waiting for restore-dev (last: False)",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (KDE)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": " if you have a lot of binary packages.)\n  .='update pass'  *='binary update'  #='/var/db update'  @='/var/db move'\n  s='/var/db SLOT move'  %='binary move'  S='binary SLOT move'\n  p='update /etc/portage/package.*'\n/var/db/repos/gentoo/profiles/updates/2Q-2026.....\n/var/db/repos/gentoo/profiles/updat"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-kde-systemd-zfs",
+   "status": "failure",
+   "started": 1798740212,
+   "stopped": 1798747785,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: migrate-cli-present: error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (KDE)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "pendency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: plan try 3/3 failed (rc 1):  | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "migrate-cli-present",
+      "ok": false,
+      "advisory": false,
+      "detail": "error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-server-openrc-zfs",
+   "status": "failure",
+   "started": 1798741949,
+   "stopped": 1798745006,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: migrate-cli-present: error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=openrc rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (Server)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "x-restore-dev: plan try 3/3 failed (rc 1): (dependency required by \"app-emulation/horcrux-bin-0.1.0_p202612260008::horcrux\" [installed]) | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "migrate-cli-present",
+      "ok": false,
+      "advisory": false,
+      "detail": "error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n"
+     }
+    ]
+   }
+  },
+  {
+   "name": "current-server-systemd-zfs",
+   "status": "failure",
+   "started": 1798742542,
+   "stopped": 1798746614,
+   "result": {
+    "ok": false,
+    "error": "StepFailed: migrate-cli-present: error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n",
+    "steps": [
+     {
+      "step": "old-install-state",
+      "ok": true,
+      "advisory": true,
+      "detail": "init=systemd rootfs=zfs\nNAME=\"Horcrux\"\nID=horcrux\nID_LIKE=gentoo\nPRETTY_NAME=\"Horcrux 0.1 (Server)\"\nVERSION=\"0.1.0\"\n6.18.68-gentoo-dist-bin\napp-emulation/horcrux-bin-0.1.0_p202612260008\nsys-apps/horcrux-be-1-r7\n/usr/bin/horcrux-be\n/usr/bin/zfs\n"
+     },
+     {
+      "step": "guest-bridge",
+      "ok": true,
+      "advisory": true,
+      "detail": "incusbr0"
+     },
+     {
+      "step": "seeded-snapshots",
+      "ok": true,
+      "advisory": true,
+      "detail": "snapshot create statuses [200, 200, 200]"
+     },
+     {
+      "step": "first-boot-finished",
+      "ok": true,
+      "advisory": true,
+      "detail": "x-restore-dev: plan try 3/3 failed (rc 1): (dependency required by \"app-emulation/horcrux-bin-0.1.0_p202612260008::horcrux\" [installed]) | (dependency required by \"@selected\" [set]) | (dependency required by \"@world\" [argument])\nhorcrux-restore-dev: the update does not resolve yet (nothing to base t"
+     },
+     {
+      "step": "bridge-changed-packages",
+      "ok": true,
+      "advisory": true,
+      "detail": "packages merged by the bridge: 3"
+     },
+     {
+      "step": "migrate-cli-present",
+      "ok": false,
+      "advisory": false,
+      "detail": "error: unrecognized subcommand 'migrate'\n\nUsage: horcrux role <COMMAND>\n\nFor more information, try '--help'.\n"
+     }
+    ]
+   }
+  }
+ ]
+}

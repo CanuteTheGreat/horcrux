@@ -242,6 +242,7 @@ jobs:
           python3 -I ci/check-vmtest-installs.py
           python3 -B -m unittest ci.test_vmt_case_guard   # two cases in a row with the same setup error stop the leg
           python3 -B -m unittest ci.test_vm_push_gate   # a push that only touches workflow files (retention, names, comments) starts no VM test
+          python3 -B -m unittest ci.test_first_red   # two finished legs red in the same step with the same message: the legs that have not started do not start; one red leg stops nothing (recorded runs 72583, 74920)
           cd tools/vmtest && python3 -B -m unittest tests.test_imgstore tests.test_imgchain
       - name: Every upload-artifact step sets retention-days (ci/check-artifact-retention.py; Ron 2026-12-23)
         run: |

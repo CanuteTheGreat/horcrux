@@ -67,18 +67,28 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
-      - name: Job stall guard
+      - name: 'First red (ci/first-red.py): two finished legs failed in the same step with the same message = this leg does not start'
+        id: fr
         if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 ci/first-red.py --prefix 'Migrate (' --artifact-prefix migrate- --me '${{ matrix.name }}'
+      - name: Not started (first red)
+        if: ${{ steps.fr.outputs.skip == 'true' }}
+        run: |
+          echo "RESULT: SKIPPED ${{ steps.fr.outputs.why }}"
+      - name: Job stall guard
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) && steps.fr.outputs.skip != 'true' }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" start
       - name: Host deps
-        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) && steps.fr.outputs.skip != 'true' }}
         run: |
           export DEBIAN_FRONTEND=noninteractive
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm
       - name: Prepared image, stage D (old install + bridge + restore-dev + the normal update, checked), the saved one or built now
-        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) && steps.fr.outputs.skip != 'true' }}
         env:
           # the daily run (schedule) walks the WHOLE road from the published image, stage by stage, and WRITES the image; every other run (dispatch, re-run after a fix,
           # push) takes the image saved on this runner. A stage whose steps (or ebuilds, or the day's package index) changed is built again and its checks run in
@@ -91,10 +101,10 @@ jobs:
             --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' --var fs=${{ matrix.fs }} --var cpus=4 --root "$GITHUB_WORKSPACE" \
             --out $OUT/${{ matrix.name }}-stages --env-prefix MIG
       - name: Migrate check, start, back, power cuts (on an overlay of the prepared image)
-        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
+        if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) && steps.fr.outputs.skip != 'true' }}
         run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg base=$MIG_DISK --arg key=$MIG_KEY --arg base_stage=D --arg from_stage=D --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
-        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) && steps.fr.outputs.skip != 'true' }}
         run: |
           R="$(ls $OUT/${{ matrix.name }}-stages/stage-*/result.json $OUT/${{ matrix.name }}/result.json 2>/dev/null || true)"
           cat $R 2>/dev/null | head -c 8000 || true
@@ -113,10 +123,10 @@ jobs:
           PY
           exit 0
       - name: Job stall guard report
-        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) && steps.fr.outputs.skip != 'true' }}
         run: bash "$GITHUB_WORKSPACE/ci/job-stall-guard.sh" report
       - uses: actions/upload-artifact@v3
-        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
+        if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) && steps.fr.outputs.skip != 'true' }}
         with:
           name: migrate-${{ matrix.name }}
           retention-days: 3
