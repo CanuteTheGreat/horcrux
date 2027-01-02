@@ -18,6 +18,13 @@ def read(*p):
         return f.read()
 
 
+def put(path, text):
+    """write and CLOSE: an unclosed file is three lines of ResourceWarning, and the tarballs here have 4000 files each. The 148000 lines
+    took a slow server longer to accept than the job may run, and a finished, green job was counted as red (76613, 76627, 76631)."""
+    with open(path, "w") as f:
+        f.write(text)
+
+
 class Wiring(unittest.TestCase):
     def test_the_script_parses_and_says_what_it_does(self):
         self.assertEqual(subprocess.run(["bash", "-n", os.path.join(HERE, "payload-publish.sh")]).returncode, 0)
@@ -95,7 +102,7 @@ class BumpAndEbuild(unittest.TestCase):
             for d in ("usr/bin", "usr/share/horcrux/ui"):
                 os.makedirs(os.path.join(tree, d))
             for b in ("usr/bin/horcrux-api", "usr/bin/horcrux"):
-                open(os.path.join(tree, b), "w").write("#!/bin/sh\n")
+                put(os.path.join(tree, b), "#!/bin/sh\n")
                 os.chmod(os.path.join(tree, b), 0o755)
             tb = os.path.join(w, "t.tar.zst")
             subprocess.run(["tar", "--zstd", "-cf", tb, "-C", tree, "."], check=True)
@@ -176,18 +183,18 @@ class PublishStep(unittest.TestCase):
         shutil.copy(os.path.join(HERE, "payload-paths.txt"), os.path.join(self.work, "ci"))
         shutil.copy(os.path.join(ROOT, "build/live-iso/common/sign-artifacts.sh"), os.path.join(self.work, "build/live-iso/common"))
         os.makedirs(os.path.join(self.work, ".forgejo/workflows"))
-        open(os.path.join(self.work, ".forgejo/workflows/bump-horcrux-bin.yml"), "w").write("name: x\n")
-        open(os.path.join(self.work, "packaged"), "w").write("1\n")
+        put(os.path.join(self.work, ".forgejo/workflows/bump-horcrux-bin.yml"), "name: x\n")
+        put(os.path.join(self.work, "packaged"), "1\n")
         g("add", "-A"); g("commit", "-q", "-m", "packaged commit")
         self.sha = g("rev-parse", "HEAD")
-        open(os.path.join(self.work, "later"), "w").write("2\n")   # the checkout (script ref) is a LATER commit than the packaged one
+        put(os.path.join(self.work, "later"), "2\n")   # the checkout (script ref) is a LATER commit than the packaged one
         g("add", "-A"); g("commit", "-q", "-m", "later")
         g("push", "-q", "origin", "main")
         # overlay with an older build
         self.ov = os.path.join(self.t, "overlay")
         os.makedirs(os.path.join(self.ov, "app-emulation/horcrux-bin"))
         subprocess.run(["git", "init", "-q", "-b", "main", self.ov], check=True)
-        open(os.path.join(self.ov, "app-emulation/horcrux-bin/horcrux-bin-0.2.0_pre202612261742.ebuild"), "w").write("x\n")
+        put(os.path.join(self.ov, "app-emulation/horcrux-bin/horcrux-bin-0.2.0_pre202612261742.ebuild"), "x\n")
         g("add", "-A", cwd=self.ov); g("commit", "-q", "-m", "o", cwd=self.ov)
         self.bin = os.path.join(self.t, "bin"); os.makedirs(self.bin)
         with open(os.path.join(self.bin, "curl"), "w") as f:
@@ -206,12 +213,12 @@ class PublishStep(unittest.TestCase):
         for f in files:
             if f != drop:
                 os.makedirs(os.path.dirname(os.path.join(root, f)), exist_ok=True)
-                open(os.path.join(root, f), "w").write("x")
+                put(os.path.join(root, f), "x")
         os.makedirs(os.path.join(root, "usr/share/horcrux"), exist_ok=True)
-        open(os.path.join(root, "usr/share/horcrux/build-info"), "w").write("COMMIT=%s\nCHANNEL=daily\n" % (commit or self.sha))
+        put(os.path.join(root, "usr/share/horcrux/build-info"), "COMMIT=%s\nCHANNEL=daily\n" % (commit or self.sha))
         for i in range(many):
             os.makedirs(os.path.join(root, "usr/share/horcrux/ui/assets"), exist_ok=True)
-            open(os.path.join(root, "usr/share/horcrux/ui/assets/f%05d.js" % i), "w").write("x")
+            put(os.path.join(root, "usr/share/horcrux/ui/assets/f%05d.js" % i), "x")
         os.makedirs(self.dir, exist_ok=True)
         out = os.path.join(self.dir, name)
         subprocess.run("tar -C %s -cf - usr | zstd -q -1 -o %s" % (root, out), shell=True, check=True)
@@ -256,7 +263,7 @@ class PublishStep(unittest.TestCase):
 
     def test_a_commit_that_is_not_on_main_or_has_no_green_ci_is_refused(self):
         self.good()
-        self.g("checkout", "-q", "-b", "side"); open(os.path.join(self.work, "s"), "w").write("s"); self.g("add", "-A"); self.g("commit", "-q", "-m", "side")
+        self.g("checkout", "-q", "-b", "side"); put(os.path.join(self.work, "s"), "s"); self.g("add", "-A"); self.g("commit", "-q", "-m", "side")
         side = self.g("rev-parse", "HEAD")
         r = self.publish({"PAYLOAD_SHA": side, "STUB_SHA": side})
         self.assertEqual(r.returncode, 1, r.stdout)
@@ -353,7 +360,7 @@ class GateStep(unittest.TestCase):
             shutil.copy(os.path.join(HERE, f), os.path.join(self.work, "ci", f))
         # only what the BUILD needs from the payload's commit: NOT tools/vmtest/scenarios/payload_update.py, NOT the workflow
         for f in ("build/live-iso/project/Dockerfile.app", "ci/job-stall-guard.sh", "ci/apt-install.sh", "tools/vmtest/x.py", "gentoo/app-emulation/horcrux-bin/b"):
-            open(os.path.join(self.work, f), "w").write("1\n")
+            put(os.path.join(self.work, f), "1\n")
         shutil.copy(os.path.join(ROOT, "Cargo.toml"), os.path.join(self.work, "Cargo.toml"))   # the real one: the version is read by ci/relkit.py only
         base = subprocess.run(["python3", "-I", os.path.join(HERE, "relkit.py"), "base"], cwd=self.work, capture_output=True, text=True, check=True).stdout.strip()
         self.PV = "%s_pre%s" % (base, self.STAMP)
@@ -363,7 +370,7 @@ class GateStep(unittest.TestCase):
         self.ov = os.path.join(self.t, "overlay")
         os.makedirs(os.path.join(self.ov, "app-emulation/horcrux-bin"))
         subprocess.run(["git", "init", "-q", "-b", "main", self.ov], check=True)
-        open(os.path.join(self.ov, "app-emulation/horcrux-bin/horcrux-bin-0.2.0_pre202612261742.ebuild"), "w").write("x\n")
+        put(os.path.join(self.ov, "app-emulation/horcrux-bin/horcrux-bin-0.2.0_pre202612261742.ebuild"), "x\n")
         self.g("add", "-A", cwd=self.ov); self.g("commit", "-q", "-m", "o", cwd=self.ov)
         self.bin = os.path.join(self.t, "bin"); os.makedirs(self.bin)
         with open(os.path.join(self.bin, "curl"), "w") as f:
@@ -405,7 +412,7 @@ class GateStep(unittest.TestCase):
         """a payload of the current commit is out since `hours_ago`; main then moves on by a commit that changes the product"""
         import time
         last, pv = self.sha, "0.2.0_pre202612311219"
-        open(os.path.join(self.work, "build/live-iso/project/Dockerfile.app"), "w").write("2\n")
+        put(os.path.join(self.work, "build/live-iso/project/Dockerfile.app"), "2\n")
         self.commit("product change"); self.g("push", "-q", "origin", "main"); self.sha = self.g("rev-parse", "HEAD")
         return {"STUB_ASSETS": self.json.dumps([{"name": "horcrux-payload-%s.meta" % pv, "id": 1}]),
                 "STUB_META": "version=%s\ncommit=%s\npublished=%d\n" % (pv, last, time.time() - hours_ago * 3600) if meta else ""}
@@ -477,7 +484,7 @@ class GateStep(unittest.TestCase):
 
     def test_the_scripts_hash_follows_the_check_paths_only(self):
         a = self.tools()
-        open(os.path.join(self.work, "tools/vmtest/x.py"), "w").write("changed\n"); self.commit("check script")
+        put(os.path.join(self.work, "tools/vmtest/x.py"), "changed\n"); self.commit("check script")
         b = self.tools()
         open(os.path.join(self.work, "Cargo.toml"), "a").write("# product\n"); self.commit("product")
         self.assertNotEqual(a, b)
