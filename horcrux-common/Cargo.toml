@@ -11,6 +11,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 chrono = { version = "0.4", features = ["serde"] }
+horcrux-private-tmp = { path = "../crates/horcrux-private-tmp" }
 
 # The power-action registry (power_ops) waits with tokio timers; the wasm UI
 # only uses its serde types.

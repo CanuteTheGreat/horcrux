@@ -6,8 +6,7 @@
 //! upset to find half written or missing after the power came back). The node database has its own
 //! rule (`synchronous=FULL`, crates/horcrux-core/src/db/mod.rs).
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 /// fsync a folder so that a rename or a new file in it is on the disk (best effort: some
 /// filesystems refuse to open a folder for sync; the file data itself was already synced).
@@ -22,48 +21,16 @@ pub fn sync_dir(dir: &Path) {
     }
 }
 
-fn tmp_name(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "x".into());
-    path.with_file_name(format!(".{name}.tmp{}", std::process::id()))
-}
-
 /// Atomically replace `path` with `data`. `mode` is the unix mode of the new file (None = 0644 like
-/// a normal create under umask 022). The temporary file never has a wider mode than the final one,
-/// so a key is never readable by others, not even for a moment.
+/// a normal create under umask 022). The temporary file is a new private file of its own (created new,
+/// 0600 while it is written, never a link somebody planted, a name no other writer of the same path can
+/// meet), so a key is never readable by others, not even for a moment.
 pub fn write_atomic(path: &Path, data: &[u8], mode: Option<u32>) -> std::io::Result<()> {
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     if !dir.as_os_str().is_empty() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = tmp_name(path);
-    let r = (|| -> std::io::Result<()> {
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(mode.unwrap_or(0o644));
-        }
-        let mut f = o.open(&tmp)?;
-        #[cfg(unix)]
-        if let Some(m) = mode {
-            use std::os::unix::fs::PermissionsExt;
-            f.set_permissions(std::fs::Permissions::from_mode(m))?;
-        }
-        f.write_all(data)?;
-        f.sync_all()?;
-        drop(f);
-        std::fs::rename(&tmp, path)?;
-        sync_dir(dir);
-        Ok(())
-    })();
-    if r.is_err() {
-        let _ = std::fs::remove_file(&tmp);
-    }
-    r
+    horcrux_private_tmp::write_atomic(path, data, Some(mode.unwrap_or(0o644)))
 }
 
 #[cfg(test)]
@@ -97,5 +64,30 @@ mod tests {
             0o600
         );
         assert_eq!(std::fs::read(&p).unwrap(), b"k2");
+    }
+
+    #[test]
+    fn sixteen_threads_writing_the_same_path_never_meet_and_leave_nothing() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("same.conf");
+        let hs: Vec<_> = (0..16)
+            .map(|n| {
+                let p = p.clone();
+                std::thread::spawn(move || {
+                    for k in 0..40 {
+                        write_atomic(&p, format!("writer {n} round {k}").as_bytes(), None).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hs {
+            h.join().unwrap();
+        }
+        assert!(std::fs::read_to_string(&p).unwrap().starts_with("writer "));
+        let names: Vec<_> = std::fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["same.conf".to_string()]);
     }
 }
