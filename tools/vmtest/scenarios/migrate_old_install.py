@@ -386,8 +386,14 @@ done
         # >>> recipe: C
         if seg("C") and do_update:
             if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
+                t_rd = int(n.succeed("date +%s").strip())
                 rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
+                # WHERE THE TIME GOES (item 2 of the prepared-image work: 36 min measured for ~450 binaries, target 12): emerge.log has a time stamp at the start and the end of every
+                # merge. Said as a note (never a check): packages merged, wall time, the sum of the merges (sum > wall = merges overlapped), the most that ran at once,
+                # the slowest ones; the version of horcrux-core that ran (r27 = --jobs) and the options it used
+                prof = n.execute("python3 - %d <<'PYEOF'\nimport re, sys, collections\nt0 = int(sys.argv[1]); st = {}; spans = []\nfor ln in open('/var/log/emerge.log', errors='replace'):\n    m = re.match(r'(\\d+): (>>> emerge|::: completed emerge) \\((\\d+) of (\\d+)\\) (\\S+)', ln)\n    if not m or int(m.group(1)) < t0: continue\n    t, kind, pkg = int(m.group(1)), m.group(2), m.group(5)\n    if kind == '>>> emerge': st[pkg] = t\n    elif pkg in st: spans.append((st.pop(pkg), t, pkg))\nif not spans: print('no merges in emerge.log'); sys.exit(0)\nev = sorted([(a, 1) for a, b, p in spans] + [(b, -1) for a, b, p in spans]); cur = peak = 0\nfor t, d in ev:\n    cur += d; peak = max(peak, cur)\nfirst, last = min(a for a, b, p in spans), max(b for a, b, p in spans)\nbusy = sum(b - a for a, b, p in spans)\nslow = sorted(spans, key=lambda x: x[0] - x[1])[:6]\nprint('merged=%%d wall=%%ds sum_of_merges=%%ds max_at_once=%%d first_to_last=%%ds' %% (len(spans), last - first, busy, peak, last - first))\nprint('slowest: ' + ', '.join('%%s %%ds' %% (p, b - a) for a, b, p in slow))\nPYEOF\nqlist -Iv sys-apps/horcrux-core; grep -h -E '^(EMERGE_DEFAULT_OPTS|FEATURES)=' /etc/portage/make.conf; nproc; free -m | sed -n 2p" % t_rd, 120)[1]
+                m.note("restore-dev-time-profile", True, prof[-1500:])
         # <<< recipe: C
 
         # >>> recipe: D
