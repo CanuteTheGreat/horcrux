@@ -95,6 +95,10 @@ jobs:
           # this job: a saved image never hides a broken step (tools/vmtest/vmtest/imgchain.py, tools/vmtest/chains/migrate-old-installs.json)
           VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
           VMT_IMG_MAX_GB: '24'
+          # the disk guard of the hosts stops their runners under 60 GB free and the job itself needs a copy of the image (measured: stage D 22.7 GB before the trim): nothing is saved
+          # unless 85 GB stay free after it (three of the five kvm hosts are under that today: they build in the job and keep nothing, as before)
+          VMT_IMG_MIN_FREE_GB: '85'
+          VMT_DISCARD: '1'
         run: |
           cd tools/vmtest
           python3 -B -u -m vmtest.imgchain --chain chains/migrate-old-installs.json --target D --lineage 'migrate-${{ matrix.name }}' \

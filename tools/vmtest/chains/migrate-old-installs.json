@@ -35,7 +35,7 @@
    ],
    "daily": true,
    "recipe": [
-    "tools/vmtest/scenarios/migrate_old_install.py::@common+B",
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+B+finish",
     "tools/vmtest/vmtest/recipes.py::build_stage_a"
    ],
    "tree": [
@@ -82,7 +82,7 @@
    ],
    "daily": true,
    "recipe": [
-    "tools/vmtest/scenarios/migrate_old_install.py::@common+C"
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+C+finish"
    ],
    "tree": [
     "gentoo/sys-apps/horcrux-core"
@@ -126,7 +126,7 @@
    ],
    "daily": true,
    "recipe": [
-    "tools/vmtest/scenarios/migrate_old_install.py::@common+D"
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+D+finish"
    ],
    "tree": [
     "gentoo/sys-apps/horcrux-core"

@@ -167,7 +167,10 @@ class Node:
         if not kvm:
             a[a.index("-machine") + 1] = "q35,accel=tcg"
         for i, p in enumerate(self.disks):
-            a += ["-drive", f"file={p},if=virtio,format={'qcow2' if p.endswith('.qcow2') else 'raw'}"]
+            # VMT_DISCARD=1 (the stage builders of a prepared image, vmtest/imgchain.py): what the guest frees (fstrim, zpool trim) is given back, so the flattened image that is
+            # kept is not a few GB of deleted files bigger than the system (a stage D measured 22.7 GB for a 5.5 GB install)
+            disc = ",discard=unmap,detect-zeroes=unmap" if os.environ.get("VMT_DISCARD") and p.endswith(".qcow2") else ""
+            a += ["-drive", f"file={p},if=virtio,format={'qcow2' if p.endswith('.qcow2') else 'raw'}{disc}"]
         if not s.nics:
             a += ["-nic", "none"]
         for i, nic in enumerate(s.nics):
