@@ -17,6 +17,7 @@ on:
     paths:
       - 'horcrux-mobile-android/**'
       - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-private-tmp/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-api/tests/hx_console_android_e2e.*'
       - 'horcrux-api/tests/hx_console_android_frames_*'

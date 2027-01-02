@@ -22,6 +22,7 @@ on:
       - 'ci/ios/**'
       - 'crates/horcrux-vm/src/console/hxc/keymap.rs'
       - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-private-tmp/**'
       - 'crates/horcrux-console-ffi/**'
       - 'horcrux-common/src/console.rs'
       - 'ci/mobile-console-guest.sh'

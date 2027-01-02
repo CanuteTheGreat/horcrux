@@ -210,6 +210,8 @@ jobs:
         run: |
           python3 -I ci/check-temp-names.py --self-test
           python3 -I ci/check-temp-names.py
+      - name: The client app builds start when any crate they compile changes (ci/check-client-paths.py)
+        run: python3 -I ci/check-client-paths.py
       - name: Web listener units bind the standard ports (443/80) and pin no port
         run: sh ci/check-web-listen-units.sh
       - name: No database is opened below synchronous=FULL without a written reason (ci/check-db-durability.py; run 74920)

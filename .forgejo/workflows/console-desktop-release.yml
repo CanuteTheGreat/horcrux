@@ -29,6 +29,7 @@ on:
     paths:
       - 'horcrux-desktop/**'
       - 'crates/horcrux-console-client/**'
+      - 'crates/horcrux-private-tmp/**'
       - 'crates/horcrux-media/**'
       - 'crates/horcrux-turn/**'
       - 'packaging/windows/horcrux-console.wxs'
