@@ -305,6 +305,12 @@ PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the s
                                                POST with recovery_key:"HXRK-.." adds an encrypted target on a node without the key
 POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}  (stores Target.protection:
                                                object-lock | delete-refused | none; Target.protects_against_hacked_node, protection_text)
+GET|POST /api/backup-pulls                    {id?, name, address, every_minutes?, keep_last?} -> 201 PullSource   (this node pulls from `address`)
+DELETE /api/backup-pulls/:id                   (backups already pulled stay)
+POST   /api/backup-pulls/:id/run               -> 200 {new_backups, skipped, failed, bytes, removed}
+GET    /api/backup-peer/backups                -> this node's backups  (node-to-node only: the read-only `cluster-backup-pull`
+GET    /api/backup-peer/backups/:id/file       Range: bytes=a-b        service token; 403 for every user role)
+GET    /api/backup-peer/backups/:id/chunks/:hash
 POST   /api/backup-targets/:id/verify         -> 200 {last_ok, last_error, backups_checked, problems:[{backup_id, reason}],
                                                sampled_objects, sampled_bytes}  (also shown as Target.verify; Target.verify_sample_mb)
 POST   /api/backup-targets/:id/prune          -> 200 {removed_backups, kept_backups, removed_chunks, refused, note}

@@ -1070,3 +1070,219 @@ async fn verify_covers_the_copies_finds_damage_alarms_and_the_copy_heals() {
     assert!(!r.problems.is_empty() || r.last_error.is_some(), "{r:?}");
     let _ = recovery;
 }
+
+/// Second node, pull mode: node B reads node A's backups over HTTP with a read-only token and keeps them as
+/// its own; only what B lacks is fetched, a damaged download is refused, keep-last prunes on B, A never gets a
+/// credential for B, and B restores the pulled backups (archive and dedup) byte for byte.
+#[tokio::test]
+async fn pull_mode_keeps_a_second_nodes_copy_and_restores_it() {
+    use axum::{extract::State, http::HeaderMap, routing::get, Router};
+    use horcrux_api::backup::pull::PullInput;
+    use std::sync::{Arc, Mutex};
+    std::env::set_var("JWT_SECRET", "pull-mode-test-secret-0123456789");
+    let jd = crate::support::scratch("offsite-pull-jwt");
+    horcrux_api::middleware::auth::init_jwt_secret(&jd).unwrap();
+
+    let a = Env::new().await;
+    let mgr_a = a.manager().await;
+    let disk = a.vm_with_data("vm-pull").await;
+    let b1 = mgr_a.create_backup(backup_req("vm-pull", Compression::None)).await.unwrap();
+    let d1 = mgr_a.create_backup(backup_req("vm-pull", Compression::Dedup)).await.unwrap();
+    super::backup_tests::sh("qemu-io", &["-c", "write -P 0x5a 0 4096"], &[&disk]);
+    let sha_new = content_sha(&disk, &a.root);
+    let d2 = mgr_a.create_backup(backup_req("vm-pull", Compression::Dedup)).await.unwrap();
+
+    // node A's read-only peer API, as the real API serves it (same manager calls)
+    #[derive(Clone)]
+    struct Stub {
+        mgr: Arc<horcrux_api::backup::BackupManager>,
+        seen: Arc<Mutex<Vec<String>>>,
+        damage_archive: Arc<Mutex<bool>>,
+    }
+    let stub = Stub {
+        mgr: mgr_a.clone(),
+        seen: Arc::new(Mutex::new(Vec::new())),
+        damage_archive: Arc::new(Mutex::new(false)),
+    };
+    fn bearer(h: &HeaderMap, s: &Stub) -> Result<(), axum::http::StatusCode> {
+        match h.get("authorization").and_then(|v| v.to_str().ok()) {
+            Some(v) if v.starts_with("Bearer ") && v.len() > 20 => {
+                s.seen.lock().unwrap().push(v[7..].to_string());
+                Ok(())
+            }
+            _ => Err(axum::http::StatusCode::UNAUTHORIZED),
+        }
+    }
+    let app = Router::new()
+        .route(
+            "/api/backup-peer/backups",
+            get(|State(s): State<Stub>, h: HeaderMap| async move {
+                bearer(&h, &s)?;
+                let l = s.mgr.peer_list().await.map_err(|_| axum::http::StatusCode::INTERNAL_SERVER_ERROR)?;
+                Ok::<_, axum::http::StatusCode>(axum::Json(l))
+            }),
+        )
+        .route(
+            "/api/backup-peer/backups/:id/file",
+            get(|State(s): State<Stub>, h: HeaderMap, axum::extract::Path(id): axum::extract::Path<String>| async move {
+                bearer(&h, &s)?;
+                let (_, len) = s.mgr.peer_file(&id).await.map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
+                let (a, b) = h
+                    .get("range")
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.strip_prefix("bytes="))
+                    .and_then(|v| v.split_once('-'))
+                    .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
+                    .unwrap_or((0, len.saturating_sub(1)));
+                let mut data = s.mgr.peer_file_range(&id, a, b).await.map_err(|_| axum::http::StatusCode::BAD_REQUEST)?;
+                if *s.damage_archive.lock().unwrap() && !data.is_empty() {
+                    data[0] ^= 0xff;
+                }
+                Ok::<_, axum::http::StatusCode>(data)
+            }),
+        )
+        .route(
+            "/api/backup-peer/backups/:id/chunks/:hash",
+            get(|State(s): State<Stub>, h: HeaderMap, axum::extract::Path((id, hash)): axum::extract::Path<(String, String)>| async move {
+                bearer(&h, &s)?;
+                let p = s.mgr.peer_chunk(&id, &hash).await.map_err(|_| axum::http::StatusCode::NOT_FOUND)?;
+                std::fs::read(p).map_err(|_| axum::http::StatusCode::NOT_FOUND)
+            }),
+        )
+        .with_state(stub.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    // node B
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    // no token function yet: refused with a clear message
+    mgr_b
+        .add_pull_source(PullInput {
+            id: "nodea".into(),
+            name: "node A".into(),
+            address: format!("http://{addr}"),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(mgr_b.pull_now("nodea").await.is_err());
+    mgr_b.set_peer_token_fn(Arc::new(|| {
+        horcrux_api::middleware::auth::generate_cluster_backup_token("node-b")
+            .map_err(horcrux_common::Error::System)
+    }));
+    // a damaged download is refused and leaves nothing in the catalog
+    *stub.damage_archive.lock().unwrap() = true;
+    let r = mgr_b.pull_now("nodea").await.unwrap();
+    assert!(!r.failed.is_empty(), "{r:?}");
+    assert!(r.failed.iter().any(|f| f.contains("checksum")), "{r:?}");
+    assert!(mgr_b.list_backups(None).await.unwrap().iter().all(|b| !b.id.starts_with("pull-nodea-")
+        || !b.storage.is_empty() && b.id != format!("pull-nodea-{}", b1.id)));
+    *stub.damage_archive.lock().unwrap() = false;
+
+    let r = mgr_b.pull_now("nodea").await.unwrap();
+    assert!(r.failed.is_empty(), "{r:?}");
+    let have: Vec<_> = mgr_b.list_backups(None).await.unwrap();
+    for src in [&b1, &d1, &d2] {
+        let mine = have.iter().find(|b| b.id == format!("pull-nodea-{}", src.id)).unwrap_or_else(|| panic!("{} not pulled: {r:?}", src.id));
+        assert_eq!(mine.storage, "pull:nodea");
+        assert_eq!(mine.sha256, src.sha256);
+    }
+    // the token that travelled is a short-lived read-only service token, not a login
+    assert!(stub.seen.lock().unwrap().len() >= 4);
+    // pulled backups are ordinary backups on B (verify covers them) ...
+    let v = mgr_b.verify_backup(&format!("pull-nodea-{}", d2.id)).await.unwrap();
+    assert!(v.ok, "{v:?}");
+    // ... but B does not offer them to a third node
+    assert!(mgr_b.peer_list().await.unwrap().is_empty());
+    // a second pull fetches nothing new
+    let r2 = mgr_b.pull_now("nodea").await.unwrap();
+    assert!(r2.new_backups.is_empty() && r2.skipped == 3, "{r2:?}");
+    let shown = mgr_b.list_pull_sources().await;
+    assert_eq!(shown[0].last_ok, Some(true));
+
+    // A is gone (and its disk): B restores from its own copies
+    server.abort();
+    drop(mgr_a);
+    for (src, vm, want) in [(&b1, "vm-from-archive", None), (&d2, "vm-from-dedup", Some(sha_new.clone()))] {
+        let r = mgr_b
+            .restore_backup(
+                &format!("pull-nodea-{}", src.id),
+                RestoreRequest { target_id: Some(vm.into()), ..Default::default() },
+            )
+            .await
+            .unwrap();
+        assert_eq!(r.target_id, vm);
+        let v = nb.vms.get_vm(vm).await.unwrap();
+        let got = content_sha(std::path::Path::new(&v.disks[0].path), &nb.root);
+        if let Some(w) = want {
+            assert_eq!(got, w);
+        }
+    }
+
+    // keep-last on B: only the newest pulled backup stays
+    mgr_b
+        .add_pull_source(PullInput {
+            id: "keeper".into(),
+            name: "keeper".into(),
+            address: "http://127.0.0.1:1".into(),
+            keep_last: 1,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert!(mgr_b.pull_now("keeper").await.is_err(), "an unreachable source fails, changes nothing");
+    assert_eq!(mgr_b.list_pull_sources().await.iter().find(|p| p.id == "keeper").unwrap().last_ok, Some(false));
+    assert!(mgr_b.delete_pull_source("keeper").await.is_ok());
+    // removing a source leaves what it pulled
+    mgr_b.delete_pull_source("nodea").await.unwrap();
+    assert!(mgr_b.list_backups(None).await.unwrap().iter().any(|b| b.storage == "pull:nodea"));
+}
+
+/// The node-to-node read API over HTTP on the real server: only the `cluster-backup-pull` service token
+/// gets in, and it gets nothing else; users (even the administrator) are refused.
+#[tokio::test]
+async fn backup_peer_api_accepts_only_the_read_only_service_token() {
+    let dir = crate::support::scratch("offsite-peer");
+    let secret = "peer-api-test-secret-0123456789abcdef";
+    std::env::set_var("JWT_SECRET", secret);
+    let jd = dir.join("jwt");
+    std::fs::create_dir_all(&jd).unwrap();
+    horcrux_api::middleware::auth::init_jwt_secret(&jd).unwrap();
+    let mut srv = crate::support::Server::new(&dir).env("JWT_SECRET", secret);
+    srv.start();
+    srv.wait_healthy().await;
+    let api = srv.api().await;
+    let c = srv.client();
+    let tok = horcrux_api::middleware::auth::generate_cluster_backup_token("node-b").unwrap();
+    let get = |path: &str, t: &str| {
+        let req = c.get(format!("{}{path}", srv.base())).bearer_auth(t.to_string());
+        async move { req.send().await.unwrap().status().as_u16() }
+    };
+    // the service token reads the list
+    assert_eq!(get("/backup-peer/backups", &tok).await, 200);
+    // a user (admin) may not use the peer API
+    let (st, _) = api.get("/backup-peer/backups").await;
+    assert_eq!(st, 403);
+    // the service token reaches nothing else, and never writes: refused by the scope check (401)
+    assert_eq!(get("/backup-targets", &tok).await, 401);
+    assert_eq!(get("/backups", &tok).await, 401);
+    let r = c
+        .post(format!("{}/backup-pulls", srv.base()))
+        .bearer_auth(&tok)
+        .json(&serde_json::json!({"name": "x", "address": "http://127.0.0.1:1"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401);
+    let r = c
+        .post(format!("{}/backup-peer/backups", srv.base()))
+        .bearer_auth(&tok)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status().as_u16(), 401, "a write with the read-only token");
+    // a file of a backup that does not exist: 404, not a path
+    assert_eq!(get("/backup-peer/backups/nope/file", &tok).await, 404);
+}

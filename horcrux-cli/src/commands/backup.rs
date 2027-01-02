@@ -132,6 +132,11 @@ pub enum BackupCommands {
         #[command(subcommand)]
         command: TargetCommands,
     },
+    /// Other Horcrux nodes this node PULLS backups from (second node as an offsite copy; the source holds no credentials for this node)
+    Pull {
+        #[command(subcommand)]
+        command: PullCommands,
+    },
     /// List scheduled backup jobs
     Jobs,
     /// Run a backup job now
@@ -651,6 +656,7 @@ pub async fn handle_backup_command(
             );
         }
         BackupCommands::Target { command } => handle_target_command(command, api, format).await?,
+        BackupCommands::Pull { command } => handle_pull_command(command, api, format).await?,
         BackupCommands::Jobs => {
             let jobs: Vec<BackupJob> = api.get("/api/backup-jobs").await?;
             let rows: Vec<JobRow> = jobs.into_iter().map(JobRow::from).collect();
@@ -664,6 +670,115 @@ pub async fn handle_backup_command(
         BackupCommands::DeleteJob { id } => {
             api.delete(&format!("/api/backup-jobs/{}", id)).await?;
             output::print_deleted("Backup job", &id);
+        }
+    }
+    Ok(())
+}
+
+#[derive(clap::Subcommand)]
+pub enum PullCommands {
+    /// List the sources this node pulls from
+    List,
+    /// Add a source node: this node will read its backups over the node-to-node channel
+    Add {
+        /// Source ID (letters, digits, - and _)
+        id: String,
+        /// The source node's API URL, e.g. https://10.0.0.5:8006
+        #[arg(long)]
+        address: String,
+        /// Minutes between pulls
+        #[arg(long, default_value_t = 60)]
+        every_minutes: u32,
+        /// Keep the newest N pulled backups of this source (0 = keep all)
+        #[arg(long, default_value_t = 0)]
+        keep_last: u32,
+    },
+    /// Pull from a source now
+    Run { id: String },
+    /// Forget a source (backups already pulled stay)
+    Delete { id: String },
+}
+
+#[derive(Tabled, Serialize)]
+struct PullRow {
+    id: String,
+    address: String,
+    every: String,
+    keep: String,
+    last_run: String,
+    result: String,
+}
+
+async fn handle_pull_command(
+    command: PullCommands,
+    api: &ApiClient,
+    format: OutputFormat,
+) -> Result<()> {
+    match command {
+        PullCommands::List => {
+            let v: Vec<Value> = api.get("/api/backup-pulls").await?;
+            let rows: Vec<PullRow> = v
+                .into_iter()
+                .map(|p| PullRow {
+                    id: p["id"].as_str().unwrap_or("").into(),
+                    address: p["address"].as_str().unwrap_or("").into(),
+                    every: format!("{} min", p["every_minutes"].as_u64().unwrap_or(0)),
+                    keep: match p["keep_last"].as_u64().unwrap_or(0) {
+                        0 => "all".into(),
+                        n => format!("last {n}"),
+                    },
+                    last_run: p["last_run_at"]
+                        .as_i64()
+                        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+                        .map(|t| t.format("%Y-%m-%d %H:%M").to_string())
+                        .unwrap_or_else(|| "never".into()),
+                    result: match (p["last_ok"].as_bool(), p["last_error"].as_str()) {
+                        (Some(true), _) => format!("ok, {} new", p["last_new"].as_u64().unwrap_or(0)),
+                        (Some(false), Some(e)) => format!("FAILED: {e}"),
+                        (Some(false), None) => "FAILED".into(),
+                        _ => "-".into(),
+                    },
+                })
+                .collect();
+            output::print_output(rows, format)?;
+        }
+        PullCommands::Add {
+            id,
+            address,
+            every_minutes,
+            keep_last,
+        } => {
+            let p: Value = api
+                .post(
+                    "/api/backup-pulls",
+                    &json!({"id": id, "name": id, "address": address,
+                            "every_minutes": every_minutes, "keep_last": keep_last}),
+                )
+                .await?;
+            output::print_created("Pull source", p["address"].as_str().unwrap_or(""), p["id"].as_str().unwrap_or(""));
+        }
+        PullCommands::Run { id } => {
+            let r: Value = api
+                .post(&format!("/api/backup-pulls/{}/run", id), &json!({}))
+                .await?;
+            println!(
+                "pulled {} new backup(s), {} already here, {} byte(s) downloaded, {} removed by keep-last",
+                r["new_backups"].as_array().map(|a| a.len()).unwrap_or(0),
+                r["skipped"].as_u64().unwrap_or(0),
+                r["bytes"].as_u64().unwrap_or(0),
+                r["removed"].as_array().map(|a| a.len()).unwrap_or(0)
+            );
+            let failed = r["failed"].as_array().cloned().unwrap_or_default();
+            for f in &failed {
+                println!("FAILED {}", f.as_str().unwrap_or(""));
+            }
+            if !failed.is_empty() {
+                anyhow::bail!("{} backup(s) could not be pulled from '{id}'", failed.len());
+            }
+        }
+        PullCommands::Delete { id } => {
+            api.delete(&format!("/api/backup-pulls/{}", id)).await?;
+            output::print_deleted("Pull source", &id);
         }
     }
     Ok(())

@@ -107,6 +107,8 @@ pub const KNOWN_AREAS: &[&str] = &[
     "backup-jobs",
     "backup-targets",
     "backup-copies",
+    "backup-pulls",
+    "backup-peer",
     "backup-storages",
     "cloudinit",
     "templates",
@@ -430,6 +432,11 @@ pub fn requirement(method: &str, path: &str) -> Requirement {
             _ => read_write(m, P::SysAudit, P::SysModify, "/"),
         },
         "backup-copies" => read_write(m, P::SysAudit, P::SysModify, "/"),
+        // Pull mode: the sources this node pulls backups from (administrators), and the
+        // node-to-node read API other nodes pull from (handlers accept only the
+        // `cluster-backup-pull` service token: 403 for every user role).
+        "backup-pulls" => read_write(m, P::SysAudit, P::SysModify, "/"),
+        "backup-peer" => Requirement::Authenticated,
         "backup-storages" => read_write(m, P::DatastoreAudit, P::DatastoreAllocate, "/storage"),
 
         "audit" | "access-log" => need(P::SysAudit, "/"),

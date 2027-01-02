@@ -19,6 +19,7 @@
 pub mod archive;
 pub mod dedup;
 pub(crate) mod helper;
+pub mod pull;
 pub mod remote;
 pub mod remote_verify;
 pub mod retention;
@@ -444,6 +445,9 @@ pub struct BackupManager {
     active: Mutex<std::collections::HashMap<String, usize>>,
     /// Where the alarm text of a bad backup goes (the alert path of horcrux-api).
     verify_hook: OnceLock<VerifyHook>,
+    /// Mints the read-only token used to pull from another node (set by the API).
+    peer_token: OnceLock<pull::TokenFn>,
+    pull_lock: tokio::sync::Mutex<()>,
     verify_pass_lock: tokio::sync::Mutex<()>,
     /// Serializes read-modify-write of job records (the scheduler, job
     /// runs and API edits all update them).
@@ -492,6 +496,8 @@ impl BackupManager {
             running_jobs: Mutex::new(HashSet::new()),
             active: Mutex::new(std::collections::HashMap::new()),
             verify_hook: OnceLock::new(),
+            peer_token: OnceLock::new(),
+            pull_lock: tokio::sync::Mutex::new(()),
             verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
             catalog_lock: tokio::sync::Mutex::new(()),
@@ -529,6 +535,8 @@ impl BackupManager {
             running_jobs: Mutex::new(HashSet::new()),
             active: Mutex::new(std::collections::HashMap::new()),
             verify_hook: OnceLock::new(),
+            peer_token: OnceLock::new(),
+            pull_lock: tokio::sync::Mutex::new(()),
             verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
             catalog_lock: tokio::sync::Mutex::new(()),
@@ -2293,6 +2301,7 @@ impl BackupManager {
                 let me = self.clone();
                 tokio::spawn(async move {
                     me.run_pending_copies().await;
+                    me.run_due_pulls().await;
                 });
             }
         });

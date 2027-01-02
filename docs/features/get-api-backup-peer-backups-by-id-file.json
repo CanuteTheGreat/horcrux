@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/backup-peer/backups/:id/file",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/backup-peer/backups/:id/file",
+  "web": {}
+}

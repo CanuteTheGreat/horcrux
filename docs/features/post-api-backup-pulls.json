@@ -1,0 +1,166 @@
+{
+  "commands": {
+    "horcrux backup pull add": {
+      "args": {
+        "address": {
+          "defaults": [],
+          "required": true,
+          "text": "The source node's API URL, e.g. https://10.0.0.5:8006",
+          "values": []
+        },
+        "every-minutes": {
+          "defaults": [
+            "60"
+          ],
+          "required": false,
+          "text": "Minutes between pulls",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Source ID (letters, digits, - and _)",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Keep the newest N pulled backups of this source (0 = keep all)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a source node: this node will read its backups over the node-to-node channel"
+    },
+    "horcrux backup target add": {
+      "args": {
+        "access-key": {
+          "defaults": [],
+          "required": true,
+          "text": "Access key id",
+          "values": []
+        },
+        "bandwidth-kib-s": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Upload limit in KiB/s (0 = unlimited)",
+          "values": []
+        },
+        "bucket": {
+          "defaults": [],
+          "required": true,
+          "text": "Bucket name",
+          "values": []
+        },
+        "encrypt": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Encrypt everything on this node before it is uploaded. A new key is made; its recovery key is printed ONCE: keep it away from this node, without it the copies cannot be read",
+          "values": []
+        },
+        "endpoint": {
+          "defaults": [
+            ""
+          ],
+          "required": false,
+          "text": "Endpoint URL (empty = AWS), e.g. https://s3.eu-central-003.backblazeb2.com",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Target ID (letters, digits, - and _)",
+          "values": []
+        },
+        "keep-days": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Retention at the target: keep backups younger than N days (0 = rule off; both 0 = keep all)",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Retention at the target: keep the newest N backups (0 = rule off)",
+          "values": []
+        },
+        "lock-days": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Object lock: every uploaded object is retained N days (bucket needs object lock; 0 = off)",
+          "values": []
+        },
+        "prefix": {
+          "defaults": [
+            ""
+          ],
+          "required": false,
+          "text": "Key prefix inside the bucket",
+          "values": []
+        },
+        "recovery-key": {
+          "defaults": [],
+          "required": false,
+          "text": "Recovery key (HXRK-...) of an already encrypted target, to use it on a node that does not have the key (default: HORCRUX_RECOVERY_KEY)",
+          "values": []
+        },
+        "region": {
+          "defaults": [
+            "us-east-1"
+          ],
+          "required": false,
+          "text": "Region",
+          "values": []
+        },
+        "secret-key": {
+          "defaults": [],
+          "required": false,
+          "text": "Secret key (default: read HORCRUX_TARGET_SECRET, so it stays out of the process list)",
+          "values": []
+        },
+        "verify-sample-mb": {
+          "defaults": [
+            "256"
+          ],
+          "required": false,
+          "text": "MiB the nightly verify downloads from this target and checks (0 = cheap check only)",
+          "values": []
+        },
+        "virtual-hosted": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": "Virtual-hosted style URLs (bucket.host) instead of path style",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add an S3-compatible target (AWS, Backblaze B2, MinIO, Wasabi ...)"
+    }
+  },
+  "feature": "POST /api/backup-pulls",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-pulls",
+  "web": {
+    "ui2/pages/backups/offsite.rs#add_backup_pull": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

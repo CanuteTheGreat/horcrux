@@ -1,0 +1,28 @@
+{
+  "commands": {
+    "horcrux backup pull run": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Pull from a source now"
+    }
+  },
+  "feature": "POST /api/backup-pulls/:id/run",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-pulls/:id/run",
+  "web": {
+    "ui2/pages/backups/offsite.rs#run_backup_pull": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

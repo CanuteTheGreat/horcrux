@@ -282,6 +282,7 @@ pub async fn auth_middleware<S: super::AuthState>(
         if claims.role == CLUSTER_NODE_ROLE
             || claims.role == CLUSTER_MIGRATION_ROLE
             || claims.role == CLUSTER_HA_ROLE
+            || claims.role == CLUSTER_BACKUP_ROLE
         {
             // Node-to-node service tokens are scoped: the usage token to the
             // usage endpoint, the migration token to the migration peer API.
@@ -299,6 +300,14 @@ pub async fn auth_middleware<S: super::AuthState>(
                 return Err(unauthorized(
                     "insufficient_scope",
                     "cluster-migration service tokens are only valid for /api/migration/peer/",
+                ));
+            }
+            if claims.role == CLUSTER_BACKUP_ROLE
+                && !cluster_backup_may_access(request.method(), request.uri().path())
+            {
+                return Err(unauthorized(
+                    "insufficient_scope",
+                    "cluster-backup service tokens are only valid for GET /api/backup-peer/",
                 ));
             }
             if claims.role == CLUSTER_HA_ROLE && !cluster_ha_may_access(request.uri().path()) {
@@ -503,6 +512,35 @@ pub fn generate_cluster_migration_token(local_hostname: &str) -> Result<String, 
             scope: None,
         },
         CLUSTER_MIGRATION_TOKEN_TTL_SECS,
+    )
+}
+
+/// Role of the service token another node sends to PULL backups from this one
+/// (offsite copy in pull mode: the node that keeps the copies connects here; this
+/// node holds no credentials for it). Read-only: valid only for GET on
+/// [`CLUSTER_BACKUP_PATH_PREFIX`].
+pub const CLUSTER_BACKUP_ROLE: &str = "cluster-backup-pull";
+pub const CLUSTER_BACKUP_PATH_PREFIX: &str = "/api/backup-peer/";
+pub const CLUSTER_BACKUP_TOKEN_TTL_SECS: usize = 120;
+
+pub fn cluster_backup_may_access(method: &axum::http::Method, path: &str) -> bool {
+    method == axum::http::Method::GET && path.starts_with(CLUSTER_BACKUP_PATH_PREFIX)
+}
+
+/// Short-lived read-only token for one pull request.
+pub fn generate_cluster_backup_token(local_hostname: &str) -> Result<String, String> {
+    let subject = format!("{}:{}", CLUSTER_BACKUP_ROLE, local_hostname);
+    sign(
+        Claims {
+            sub: subject.clone(),
+            username: subject,
+            role: CLUSTER_BACKUP_ROLE.to_string(),
+            exp: 0,
+            iat: 0,
+            sid: None,
+            scope: None,
+        },
+        CLUSTER_BACKUP_TOKEN_TTL_SECS,
     )
 }
 
@@ -746,6 +784,23 @@ mod tests {
             "/api/migration/peer/prepare"
         ));
         assert!(!cluster_migration_may_access("/api/cluster/local-usage"));
+    }
+
+    #[test]
+    fn test_cluster_backup_token_is_read_only_and_scoped_to_the_pull_api() {
+        use axum::http::Method;
+        let token = generate_cluster_backup_token("node-b").unwrap();
+        let claims = validate_jwt_token(&token).unwrap();
+        assert_eq!(claims.role, CLUSTER_BACKUP_ROLE);
+        assert!(claims.sid.is_none());
+        assert!(cluster_backup_may_access(&Method::GET, "/api/backup-peer/backups"));
+        assert!(cluster_backup_may_access(&Method::GET, "/api/backup-peer/backups/b1/file"));
+        // never a write, never another API
+        assert!(!cluster_backup_may_access(&Method::POST, "/api/backup-peer/backups"));
+        assert!(!cluster_backup_may_access(&Method::DELETE, "/api/backup-peer/backups/b1"));
+        assert!(!cluster_backup_may_access(&Method::GET, "/api/backups"));
+        assert!(!cluster_backup_may_access(&Method::GET, "/api/backup-targets"));
+        assert!(!cluster_migration_may_access("/api/backup-peer/backups"));
     }
 
     #[test]

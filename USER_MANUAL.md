@@ -300,7 +300,8 @@ How it behaves:
   target does not hold yet (the first copy sends everything, the next one only what changed), then the small
   index, then `meta.json`: a crash in between leaves reusable chunks but nothing that looks like a backup.
   `backup target copies` shows how many chunks a copy had to send.
-- Not yet available: a second Horcrux node as a target.
+- A second Horcrux node as an offsite copy: see *A second Horcrux node (pull mode)* below.
+  (Pushing to another node is not built: pull mode is the safer one, see below.)
 
 **Verify of the copies.** The nightly verify (see *Scheduled verify*) covers every offsite target once per night,
 in the same window, and it can be run by hand: `horcrux backup target verify b2-eu` (web: *Verify copies*;
@@ -379,6 +380,34 @@ horcrux backup target restore b2-eu bk-20270101-1234 --target vm-100
 
 A wrong recovery key is refused at once (a mistyped digit is caught by its checksum; a
 well-formed key that is not the right one is reported when the target is read).
+
+**A second Horcrux node as an offsite copy (pull mode).** Node B (the node that keeps the copies) connects
+to node A (the node that is backed up) over the node-to-node channel and reads A's backups; A holds **no credential
+for B** and cannot push, change or delete anything on B, so a hacked A cannot reach B's copies. That is why pull is
+the mode to use. The token B sends is a short-lived `cluster-backup-pull` service token valid only for
+`GET /api/backup-peer/…` on A (it cannot read a VM, a setting or anything else, and it cannot write). The two
+nodes must share the cluster secret (same cluster, or the same `JWT_SECRET`), like any node-to-node call.
+
+```bash
+# on node B (the one that keeps the copies)
+horcrux backup pull add node-a --address https://10.0.0.5:8006 --every-minutes 60 --keep-last 14
+horcrux backup pull run node-a        # now, instead of waiting for the schedule
+horcrux backup pull list              # last pull, result
+```
+
+Web: **Backups > Offsite > A second Horcrux node as offsite copy (pull mode)** on node B.
+
+- B lists A's backups, downloads the ones it does not have (archives in windows, continued after a break and
+  checked against A's sha256; space-saving backups: the index, then only the chunks B lacks) and records them in its
+  own catalog as `pull-<source>-<id>` on storage `pull:<source>`. A failed or damaged download leaves nothing in the
+  catalog and changes nothing on A; the next round retries.
+- The pulled backups are **ordinary backups on B**: the nightly verify covers them, and B restores them with the
+  normal restore (`horcrux backup restore pull-node-a-<id> --target …`, web *Backups*) even when A is gone.
+  B does not pass pulled backups on to a third node.
+- `--keep-last N` keeps the newest N pulled backups of that source on B (0 = all); removing a source leaves what
+  it pulled.
+- The copies are as A wrote them (not encrypted by Horcrux: use a node B you trust, and the transport is the
+  node-to-node TLS channel). For encrypted copies at a storage provider use an S3 target with `--encrypt`.
 
 **Restore from a target, also on a new node.** A node that has never seen the backup needs only
 the target settings:

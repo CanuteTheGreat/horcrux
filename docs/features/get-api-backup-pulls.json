@@ -1,0 +1,38 @@
+{
+  "commands": {
+    "horcrux backup list": {
+      "args": {
+        "target": {
+          "defaults": [],
+          "required": false,
+          "text": "Only backups of this VM/container",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "List backups"
+    },
+    "horcrux backup pull list": {
+      "args": {},
+      "leaf": true,
+      "text": "List the sources this node pulls from"
+    },
+    "horcrux backup target list": {
+      "args": {},
+      "leaf": true,
+      "text": "List offsite targets"
+    }
+  },
+  "feature": "GET /api/backup-pulls",
+  "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
+  "route": "GET /api/backup-pulls",
+  "web": {
+    "ui2/pages/backups/offsite.rs#list_backup_pulls": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -33,5 +33,4 @@ never listed. What exists: target test, copy, restore from a target on any node 
 with object-lock/protection status, and **the nightly check covers the copies**: once per night and target, inside the same window, a cheap check of every
 backup at the target (meta.json opens, archive object has the right size, every chunk of a dedup backup is there) and a sampled download with hash
 (`verify_sample_mb` per target, default 256). One alarm per damaged copy through the same alert path; the copy is queued again while the local backup exists;
-the alarm closes when the next check finds it good. Manual: `horcrux backup target verify ID`, `POST /api/backup-targets/:id/verify`. What is missing: a second
-Horcrux node as a target. A pool of type `s3` still cannot be a local backup target (`resolve_storage` refuses it); use an offsite target instead.
+the alarm closes when the next check finds it good. Manual: `horcrux backup target verify ID`, `POST /api/backup-targets/:id/verify`. A second Horcrux node keeps copies in **pull mode** (`backup pull`): the pulled backups are ordinary backups on that node and the local scheduled verify covers them. Not built: pushing to another node. A pool of type `s3` still cannot be a local backup target (`resolve_storage` refuses it); use an offsite target instead.

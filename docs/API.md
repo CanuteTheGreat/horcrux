@@ -1070,6 +1070,10 @@ N periods not already covered. Protected backups are always kept.
 | PUT / DELETE | `/api/backup-targets/:id` | `TargetInput` (PUT) | `Target` / 204 |
 | POST | `/api/backup-targets/:id/test` | | `{ok, steps}`; sets `protection` on the target |
 | POST | `/api/backup-targets/:id/prune` | | `RetentionReport` (apply the target's retention now) |
+| GET / POST | `/api/backup-pulls` | `PullInput` (POST) | `[PullSource]` / 201 `PullSource` (this node pulls backups from another node) |
+| DELETE | `/api/backup-pulls/:id` | | 204 |
+| POST | `/api/backup-pulls/:id/run` | | `PullReport` |
+| GET | `/api/backup-peer/backups[/:id/file, /:id/chunks/:hash]` | | node-to-node read API, only the `cluster-backup-pull` service token |
 | POST | `/api/backup-targets/:id/verify` | | `RemoteVerifyState` (cheap check + sampled download with hash of the copies) |
 | GET | `/api/backup-targets/:id/backups` | | complete backups at the target |
 | POST | `/api/backup-targets/:id/restore` | `{backup_id, target_id?, name?, force?, start?}` | `RestoreResult` |

@@ -60,6 +60,8 @@ pub mod kinds {
     /// Queue/state of offsite copies, keyed `backup~target`.
     pub const BACKUP_COPY: &str = "backup_copy";
     /// Result of the last verify of the copies at an offsite target, keyed by target id.
+    /// Other Horcrux nodes this node pulls backups from (offsite copy, pull mode).
+    pub const BACKUP_PULL: &str = "backup_pull";
     pub const BACKUP_REMOTE_VERIFY: &str = "backup_remote_verify";
     /// SDN CNI network definitions (their conflists are rewritten from these).
     pub const CNI_NETWORK: &str = "cni_network";

@@ -12,6 +12,11 @@
       "leaf": true,
       "text": "List backups"
     },
+    "horcrux backup pull list": {
+      "args": {},
+      "leaf": true,
+      "text": "List the sources this node pulls from"
+    },
     "horcrux backup target list": {
       "args": {},
       "leaf": true,

@@ -7,8 +7,9 @@ use super::super::super::{clock, fmt};
 use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
-    delete_backup_target, list_copies, list_target_backups, prune_backup_target,
-    restore_from_target, test_backup_target, verify_backup_target,
+    add_backup_pull, delete_backup_pull, delete_backup_target, list_backup_pulls, list_copies,
+    list_target_backups, prune_backup_target, restore_from_target, run_backup_pull, test_backup_target,
+    verify_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -60,6 +61,75 @@ pub fn Offsite() -> impl IntoView {
             }
             testing.try_set(None);
             reload();
+        });
+    };
+    let pulls = create_rw_signal(Vec::<bk::PullSource>::new());
+    let (p_id, p_addr, p_every, p_keep) = (
+        create_rw_signal(String::new()),
+        create_rw_signal(String::new()),
+        create_rw_signal("60".to_string()),
+        create_rw_signal(String::new()),
+    );
+    let reload_pulls = move || {
+        spawn_local(async move {
+            if let Ok(p) = list_backup_pulls().await {
+                pulls.try_set(p);
+            }
+        });
+    };
+    create_effect(move |_| reload_pulls());
+    let add_pull = move |_| {
+        let (every, keep) = match (
+            p_every.get_untracked().trim().parse::<u32>(),
+            if p_keep.get_untracked().trim().is_empty() { Ok(0) } else { p_keep.get_untracked().trim().parse::<u32>() },
+        ) {
+            (Ok(a), Ok(b)) => (a, b),
+            _ => {
+                ui.bad("Minutes between pulls and keep-last are whole numbers.");
+                return;
+            }
+        };
+        let input = bk::PullInput {
+            id: p_id.get_untracked(),
+            name: p_id.get_untracked(),
+            address: p_addr.get_untracked(),
+            every_minutes: every,
+            keep_last: keep,
+        };
+        spawn_local(async move {
+            match add_backup_pull(&input).await {
+                Ok(p) => {
+                    ui.ok(format!("Pull source {} added. It is pulled on its schedule, or press Pull now.", p.id));
+                    p_id.try_set(String::new());
+                    p_addr.try_set(String::new());
+                }
+                Err(e) => ui.bad(format!("The pull source was not added. {}", e.message)),
+            }
+            reload_pulls();
+        });
+    };
+    let run_pull = move |id: String| {
+        ui.info(format!("Pulling from {id}…"));
+        spawn_local(async move {
+            match run_backup_pull(&id).await {
+                Ok(r) if r.failed.is_empty() => ui.ok(format!(
+                    "Pulled from {id}: {} new backup(s), {} already here.",
+                    r.new_backups.len(),
+                    r.skipped
+                )),
+                Ok(r) => ui.bad(format!("Pull from {id}: {} failed: {}", r.failed.len(), r.failed.join("; "))),
+                Err(e) => ui.bad(format!("Pull from {id} failed: {}", e.message)),
+            }
+            reload_pulls();
+        });
+    };
+    let remove_pull = move |id: String| {
+        spawn_local(async move {
+            match delete_backup_pull(&id).await {
+                Ok(()) => ui.ok("Pull source removed. Backups already pulled stay."),
+                Err(e) => ui.bad(format!("Not removed: {}", e.message)),
+            }
+            reload_pulls();
         });
     };
     let verify = move |id: String| {
@@ -289,6 +359,42 @@ pub fn Offsite() -> impl IntoView {
                         empty=cf(|| view! { <EmptyState icon="shield" title="Nothing here" text="No complete backup is stored at this target."></EmptyState> })/>
                 }
             })}
+
+            <h3>"A second Horcrux node as offsite copy (pull mode)"</h3>
+            <p class="muted" style="max-width:75ch" data-testid="pull-explain">"This node reads another Horcrux node's backups over the node-to-node channel and keeps them as its own. The other node holds no credential for this one and cannot push, change or delete anything here, so a hacked source node cannot reach these copies. The pulled backups are ordinary backups on this node (they are verified by the nightly verify and restored with the normal restore). The source must share this node's cluster secret (same cluster, or the same JWT secret)."</p>
+            <table class="tbl" data-testid="pull-table">
+                <thead><tr><th>"Source"</th><th>"Address"</th><th>"Every"</th><th>"Keep"</th><th>"Last pull"</th><th></th></tr></thead>
+                <tbody>
+                    {move || pulls.get().into_iter().map(|p| {
+                        let (a, b) = (p.id.clone(), p.id.clone());
+                        let res = match (p.last_ok, p.last_error.clone()) {
+                            (Some(true), _) => format!("ok, {} new", p.last_new),
+                            (Some(false), Some(e)) => format!("FAILED: {e}"),
+                            (Some(false), None) => "FAILED".to_string(),
+                            _ => "never".to_string(),
+                        };
+                        view! {
+                            <tr data-testid="pull-row">
+                                <td><b>{p.name.clone()}</b></td><td>{p.address.clone()}</td>
+                                <td>{format!("{} min", p.every_minutes)}</td>
+                                <td>{if p.keep_last == 0 { "all".to_string() } else { format!("last {}", p.keep_last) }}</td>
+                                <td>{res}</td>
+                                <td><span class="row">
+                                    <Btn sm=true testid="pull-run" on_click=Callback::new(move |_| run_pull(a.clone()))>"Pull now"</Btn>
+                                    <Btn sm=true testid="pull-delete" on_click=Callback::new(move |_| remove_pull(b.clone()))>"Remove"</Btn>
+                                </span></td>
+                            </tr>
+                        }
+                    }).collect_view()}
+                </tbody>
+            </table>
+            <div class="row" style="gap:8px;margin:8px 0;flex-wrap:wrap">
+                <input class="in" placeholder="name, e.g. node-a" data-testid="pull-id" prop:value=move || p_id.get() on:input=move |e| p_id.set(event_target_value(&e))/>
+                <input class="in" style="min-width:26ch" placeholder="https://10.0.0.5:8006" data-testid="pull-address" prop:value=move || p_addr.get() on:input=move |e| p_addr.set(event_target_value(&e))/>
+                <input class="in" style="width:9ch" placeholder="minutes" data-testid="pull-every" prop:value=move || p_every.get() on:input=move |e| p_every.set(event_target_value(&e))/>
+                <input class="in" style="width:12ch" placeholder="keep last N" data-testid="pull-keep" prop:value=move || p_keep.get() on:input=move |e| p_keep.set(event_target_value(&e))/>
+                <Btn kind="pri" testid="pull-add" on_click=Callback::new(add_pull)>"Add source node"</Btn>
+            </div>
 
             <h3>"Copies"</h3>
             <table class="tbl" data-testid="copy-table">

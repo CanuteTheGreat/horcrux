@@ -12,6 +12,18 @@
       "leaf": true,
       "text": "Delete a backup"
     },
+    "horcrux backup pull delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Forget a source (backups already pulled stay)"
+    },
     "horcrux backup target delete": {
       "args": {
         "id": {

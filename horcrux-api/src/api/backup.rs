@@ -7,6 +7,7 @@ use crate::alerts::{Alert, AlertSeverity, AlertStatus};
 use crate::backup::remote::{
     CopyTask, RemoteBackup, RetentionReport, TargetCreated, TargetInput, TargetView, TestResult,
 };
+use crate::backup::pull::{PullInput, PullReport, PullSource};
 use crate::backup::retention::PruneDecision;
 use crate::backup::{
     Backup, BackupConfig, BackupJob, BackupRuntime, BackupUpdate, JobHook, JobRunReport,
@@ -14,9 +15,11 @@ use crate::backup::{
 };
 use crate::error::ApiError;
 use crate::AppState;
+use crate::middleware::auth::{AuthUser, CLUSTER_BACKUP_ROLE};
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
+    Extension,
     routing::{get, post, put},
     Json, Router,
 };
@@ -51,6 +54,16 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         on_job_finished: Some(hook),
     });
     if attached.is_ok() {
+        // Pull mode: this node's read-only token for pulling from other nodes.
+        let local_name = std::fs::read_to_string("/etc/hostname")
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        state
+            .backup_manager
+            .set_peer_token_fn(Arc::new(move || {
+                crate::middleware::auth::generate_cluster_backup_token(&local_name)
+                    .map_err(horcrux_common::Error::System)
+            }));
         // The alarm of a bad backup goes through the alert path that job failures use.
         let alarm_state = state.clone();
         state
@@ -102,6 +115,12 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/api/backup-targets/:id/test", post(test_target))
         .route("/api/backup-targets/:id/prune", post(prune_target))
+        .route("/api/backup-pulls", get(list_pulls).post(add_pull))
+        .route("/api/backup-pulls/:id", axum::routing::delete(delete_pull))
+        .route("/api/backup-pulls/:id/run", post(run_pull))
+        .route("/api/backup-peer/backups", get(peer_list))
+        .route("/api/backup-peer/backups/:id/file", get(peer_file))
+        .route("/api/backup-peer/backups/:id/chunks/:hash", get(peer_chunk))
         .route("/api/backup-targets/:id/verify", post(verify_target))
         .route("/api/backup-targets/:id/backups", get(list_target_backups))
         .route("/api/backup-targets/:id/restore", post(restore_from_target))
@@ -160,6 +179,91 @@ async fn verify_target(
     Path(id): Path<String>,
 ) -> Result<Json<crate::backup::remote_verify::RemoteVerifyState>, ApiError> {
     Ok(Json(state.backup_manager.verify_target(&id).await?))
+}
+
+// ---- pull mode: this node keeps copies of other nodes' backups -------------------------------
+
+async fn list_pulls(State(state): St) -> Json<Vec<PullSource>> {
+    Json(state.backup_manager.list_pull_sources().await)
+}
+
+async fn add_pull(
+    State(state): St,
+    Json(inp): Json<PullInput>,
+) -> Result<(StatusCode, Json<PullSource>), ApiError> {
+    Ok((
+        StatusCode::CREATED,
+        Json(state.backup_manager.add_pull_source(inp).await?),
+    ))
+}
+
+async fn delete_pull(State(state): St, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.backup_manager.delete_pull_source(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Pull from a source now.
+async fn run_pull(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<PullReport>, ApiError> {
+    Ok(Json(state.backup_manager.pull_now(&id).await?))
+}
+
+// ---- pull mode, source side: read-only, only for the `cluster-backup-pull` service token ------
+
+fn require_puller(user: &Option<Extension<AuthUser>>) -> Result<(), ApiError> {
+    match user {
+        Some(Extension(u)) if u.role == CLUSTER_BACKUP_ROLE => Ok(()),
+        _ => Err(ApiError::Forbidden(
+            "the backup peer API is only for another cluster node pulling backups".into(),
+        )),
+    }
+}
+
+async fn peer_list(
+    State(state): St,
+    user: Option<Extension<AuthUser>>,
+) -> Result<Json<Vec<crate::backup::pull::PeerBackup>>, ApiError> {
+    require_puller(&user)?;
+    Ok(Json(state.backup_manager.peer_list().await?))
+}
+
+/// A window of a backup's archive: `Range: bytes=a-b` (at most 64 MiB), or the whole file.
+async fn peer_file(
+    State(state): St,
+    user: Option<Extension<AuthUser>>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Vec<u8>), ApiError> {
+    require_puller(&user)?;
+    let (_, len) = state.backup_manager.peer_file(&id).await?;
+    let (a, b) = match headers
+        .get("range")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes="))
+        .and_then(|v| v.split_once('-'))
+        .and_then(|(a, b)| Some((a.parse::<u64>().ok()?, b.parse::<u64>().ok()?)))
+    {
+        Some(r) => r,
+        None => (0, len.saturating_sub(1)),
+    };
+    Ok((
+        StatusCode::OK,
+        state.backup_manager.peer_file_range(&id, a, b).await?,
+    ))
+}
+
+async fn peer_chunk(
+    State(state): St,
+    user: Option<Extension<AuthUser>>,
+    Path((id, hash)): Path<(String, String)>,
+) -> Result<Vec<u8>, ApiError> {
+    require_puller(&user)?;
+    let p = state.backup_manager.peer_chunk(&id, &hash).await?;
+    tokio::fs::read(&p)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))
 }
 
 /// Apply the target's retention now.

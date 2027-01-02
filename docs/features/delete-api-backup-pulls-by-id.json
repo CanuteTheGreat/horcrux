@@ -1,0 +1,52 @@
+{
+  "commands": {
+    "horcrux backup delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Delete a backup"
+    },
+    "horcrux backup pull delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Forget a source (backups already pulled stay)"
+    },
+    "horcrux backup target delete": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Remove a target (what is already stored there stays there)"
+    }
+  },
+  "feature": "DELETE /api/backup-pulls/:id",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "DELETE /api/backup-pulls/:id",
+  "web": {
+    "ui2/pages/backups/offsite.rs#delete_backup_pull": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

@@ -1,5 +1,39 @@
 {
   "commands": {
+    "horcrux backup pull add": {
+      "args": {
+        "address": {
+          "defaults": [],
+          "required": true,
+          "text": "The source node's API URL, e.g. https://10.0.0.5:8006",
+          "values": []
+        },
+        "every-minutes": {
+          "defaults": [
+            "60"
+          ],
+          "required": false,
+          "text": "Minutes between pulls",
+          "values": []
+        },
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": "Source ID (letters, digits, - and _)",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Keep the newest N pulled backups of this source (0 = keep all)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Add a source node: this node will read its backups over the node-to-node channel"
+    },
     "horcrux backup target add": {
       "args": {
         "access-key": {

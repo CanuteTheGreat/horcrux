@@ -545,6 +545,69 @@ pub async fn delete_backup_target(id: &str) -> Result<(), ApiError> {
     delete_json(&format!("/backup-targets/{}", id)).await
 }
 
+/// Another Horcrux node this node pulls backups from (`/api/backup-pulls`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PullSource {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    #[serde(default)]
+    pub every_minutes: u32,
+    #[serde(default)]
+    pub keep_last: u32,
+    #[serde(default)]
+    pub last_run_at: Option<i64>,
+    #[serde(default)]
+    pub last_ok: Option<bool>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub last_new: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PullInput {
+    pub id: String,
+    pub name: String,
+    pub address: String,
+    pub every_minutes: u32,
+    pub keep_last: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PullReport {
+    #[serde(default)]
+    pub new_backups: Vec<String>,
+    #[serde(default)]
+    pub skipped: u32,
+    #[serde(default)]
+    pub failed: Vec<String>,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default)]
+    pub removed: Vec<String>,
+}
+
+pub async fn list_backup_pulls() -> Result<Vec<PullSource>, ApiError> {
+    fetch_json("/backup-pulls").await
+}
+
+pub async fn add_backup_pull(p: &PullInput) -> Result<PullSource, ApiError> {
+    post_json("/backup-pulls", p).await
+}
+
+pub async fn delete_backup_pull(id: &str) -> Result<(), ApiError> {
+    delete_json(&format!("/backup-pulls/{}", id)).await
+}
+
+pub async fn run_backup_pull(id: &str) -> Result<PullReport, ApiError> {
+    post_json(
+        &format!("/backup-pulls/{}/run", id),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
 pub async fn prune_backup_target(id: &str) -> Result<RetentionReport, ApiError> {
     post_json(
         &format!("/backup-targets/{}/prune", id),

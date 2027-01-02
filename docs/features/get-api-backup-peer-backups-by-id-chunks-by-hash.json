@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "GET /api/backup-peer/backups/:id/chunks/:hash",
+  "open": "P3",
+  "privilege": "Authenticated",
+  "route": "GET /api/backup-peer/backups/:id/chunks/:hash",
+  "web": {}
+}

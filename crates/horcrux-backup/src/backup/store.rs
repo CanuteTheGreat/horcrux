@@ -3,6 +3,7 @@
 //! `db::config_store`) when the manager was built with a database, so both
 //! survive restarts.
 use super::remote::{CopyTask, RemoteTarget};
+use super::pull::PullSource;
 use super::remote_verify::RemoteVerifyState;
 use super::verify_sched::{VerifyAlarm, VerifySettings, VerifyState};
 use super::{Backup, BackupJob};
@@ -17,6 +18,7 @@ pub struct Store {
     targets: RwLock<HashMap<String, RemoteTarget>>,
     copies: RwLock<HashMap<String, CopyTask>>,
     remote_verify: RwLock<HashMap<String, RemoteVerifyState>>,
+    pulls: RwLock<HashMap<String, PullSource>>,
     verify_settings: RwLock<VerifySettings>,
     verify_state: RwLock<VerifyState>,
     alarms: RwLock<HashMap<String, VerifyAlarm>>,
@@ -31,6 +33,7 @@ impl Store {
             targets: RwLock::new(HashMap::new()),
             copies: RwLock::new(HashMap::new()),
             remote_verify: RwLock::new(HashMap::new()),
+            pulls: RwLock::new(HashMap::new()),
             verify_settings: RwLock::new(VerifySettings::default()),
             verify_state: RwLock::new(VerifyState::default()),
             alarms: RwLock::new(HashMap::new()),
@@ -58,6 +61,10 @@ impl Store {
         let mut copies = HashMap::new();
         for c in db.load_values::<CopyTask>(kinds::BACKUP_COPY).await? {
             copies.insert(c.id(), c);
+        }
+        let mut pulls = HashMap::new();
+        for p in db.load_values::<PullSource>(kinds::BACKUP_PULL).await? {
+            pulls.insert(p.id.clone(), p);
         }
         let mut remote_verify = HashMap::new();
         for v in db
@@ -97,6 +104,7 @@ impl Store {
             targets: RwLock::new(targets),
             copies: RwLock::new(copies),
             remote_verify: RwLock::new(remote_verify),
+            pulls: RwLock::new(pulls),
             verify_settings: RwLock::new(settings),
             verify_state: RwLock::new(vstate),
             alarms: RwLock::new(alarms),
@@ -237,6 +245,34 @@ impl Store {
         let mut map = self.targets.write().await;
         if let Some(db) = &self.db {
             db.delete(kinds::BACKUP_TARGET, id).await?;
+        }
+        map.remove(id);
+        Ok(())
+    }
+
+    pub async fn put_pull(&self, p: &PullSource) -> Result<()> {
+        let mut map = self.pulls.write().await;
+        if let Some(db) = &self.db {
+            db.put(kinds::BACKUP_PULL, &p.id, p).await?;
+        }
+        map.insert(p.id.clone(), p.clone());
+        Ok(())
+    }
+
+    pub async fn get_pull(&self, id: &str) -> Option<PullSource> {
+        self.pulls.read().await.get(id).cloned()
+    }
+
+    pub async fn list_pulls(&self) -> Vec<PullSource> {
+        let mut v: Vec<PullSource> = self.pulls.read().await.values().cloned().collect();
+        v.sort_by(|a, b| a.id.cmp(&b.id));
+        v
+    }
+
+    pub async fn delete_pull(&self, id: &str) -> Result<()> {
+        let mut map = self.pulls.write().await;
+        if let Some(db) = &self.db {
+            db.delete(kinds::BACKUP_PULL, id).await?;
         }
         map.remove(id);
         Ok(())
