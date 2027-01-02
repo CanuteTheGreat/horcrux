@@ -8,7 +8,7 @@ use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
     delete_backup_target, list_backup_targets, list_copies, list_target_backups,
-    restore_from_target, test_backup_target, update_backup_target,
+    prune_backup_target, restore_from_target, test_backup_target, update_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -59,6 +59,33 @@ pub fn Offsite() -> impl IntoView {
                 Err(e) => ui.bad(format!("Could not run the test: {}", e.message)),
             }
             testing.try_set(None);
+            reload();
+        });
+    };
+    let prune = move |id: String| {
+        spawn_local(async move {
+            match prune_backup_target(&id).await {
+                Ok(r) => ui.ok(format!(
+                    "Retention at {id}: removed {} backup(s) and {} chunk(s), kept {}{}{}",
+                    r.removed_backups.len(),
+                    r.removed_chunks,
+                    r.kept_backups,
+                    if r.refused > 0 {
+                        format!(
+                            "; the target refused {} delete(s) (protection working)",
+                            r.refused
+                        )
+                    } else {
+                        String::new()
+                    },
+                    if r.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!(". {}", r.note)
+                    },
+                )),
+                Err(e) => ui.bad(format!("Retention at {id} failed: {}", e.message)),
+            }
             reload();
         });
     };
@@ -114,6 +141,24 @@ pub fn Offsite() -> impl IntoView {
                 view! { <span class="muted">"no"</span> }.into_view()
             }
         }),
+        Col::new("keep", "Retention", |t: &bk::Target| {
+            let s = match (t.keep_last, t.keep_days) {
+                (0, 0) => "keep all".to_string(),
+                (n, 0) => format!("last {n}"),
+                (0, d) => format!("{d} days"),
+                (n, d) => format!("last {n} + {d} days"),
+            };
+            view! { <span class="muted" data-testid="target-retention">{s}</span> }.into_view()
+        }),
+        Col::new("prot", "Hacked node?", |t: &bk::Target| {
+            let (cls, word) = match t.protects_against_hacked_node {
+                Some(true) => ("chip ok", "protected"),
+                Some(false) if t.protection == "delete-refused" => ("chip warn", "partly"),
+                Some(false) => ("chip crit", "NOT protected"),
+                None => ("chip", "not tested"),
+            };
+            view! { <span><span class=cls data-testid="target-protection" title=t.protection_text.clone()>{word}</span><br/><span class="faint small" style="max-width:38ch;display:inline-block">{t.protection_text.clone()}</span></span> }.into_view()
+        }),
         Col::new("limit", "Speed limit", |t: &bk::Target| {
             view! { <span class="muted">{if t.bandwidth_kib_s == 0 { "none".to_string() } else { format!("{} KiB/s", t.bandwidth_kib_s) }}</span> }.into_view()
         }),
@@ -124,11 +169,18 @@ pub fn Offsite() -> impl IntoView {
         }),
     ];
     let actions: Rc<dyn Fn(&bk::Target) -> View> = Rc::new(move |t: &bk::Target| {
-        let (a, b, c, e) = (t.id.clone(), t.id.clone(), t.id.clone(), t.clone());
+        let (a, b, c, e, p) = (
+            t.id.clone(),
+            t.id.clone(),
+            t.id.clone(),
+            t.clone(),
+            t.id.clone(),
+        );
         view! {
             <span class="row">
                 <Btn sm=true icon="shield" testid="target-test" disabled=Signal::derive(move || testing.get().is_some()) on_click=Callback::new(move |_| test(a.clone()))>"Test"</Btn>
                 <Btn sm=true testid="target-edit" on_click=Callback::new(move |_| { editing.set(Some(e.clone())); adding.set(true) })>"Edit"</Btn>
+                <Btn sm=true testid="target-prune" on_click=Callback::new(move |_| prune(p.clone()))>"Apply retention"</Btn>
                 <Btn sm=true testid="target-browse" on_click=Callback::new(move |_| browse(b.clone()))>"Backups here"</Btn>
                 <Btn sm=true testid="target-delete" on_click=Callback::new(move |_| remove_target(c.clone()))>"Remove"</Btn>
             </span>
@@ -167,8 +219,8 @@ pub fn Offsite() -> impl IntoView {
             <BackupTabs active="/backup/offsite"/>
             {move || load_err.get().map(|e| view! { <LoadError what="The offsite targets could not be loaded." detail=e/> })}
             <Banner kind="info">
-                <div data-testid="offsite-protection"><b>"Does a target protect the copies from a hacked node? Not by itself."</b></div>
-                <div class="muted">"This node holds the target's access key, so anyone who controls this node can use it. Use a key that may write but not delete, or switch on object lock in the bucket. Horcrux never deletes anything at a target on its own."</div>
+                <div data-testid="offsite-protection"><b>"Does a target protect the copies from a hacked node? Only if the bucket says no: see the column Hacked node? after pressing Test."</b></div>
+                <div class="muted">"This node holds the target's access key, so anyone who controls this node can use it. A key that can delete protects nothing. Use a key that may write but not delete, or switch on object lock in the bucket. Horcrux deletes at a target only by the retention rule you set (Keep the newest / Keep for days) and never forces a delete the target refuses."</div>
             </Banner>
             {move || new_key.get().map(|(id, key)| view! {
                 <Banner kind="warn">
@@ -233,9 +285,10 @@ fn AddTarget(
     on_saved: Callback<()>,
 ) -> impl IntoView {
     let ui = use_ui();
-    let f = [(); 7].map(|_| create_rw_signal(String::new()));
+    let f = [(); 10].map(|_| create_rw_signal(String::new()));
     let (name, endpoint, bucket, prefix, access, secret, limit) =
         (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
+    let (keep_last, keep_days, lock_days) = (f[7], f[8], f[9]);
     let virt = create_rw_signal(false);
     let encrypt = create_rw_signal(bool::default());
     let recovery = create_rw_signal(String::new());
@@ -251,7 +304,9 @@ fn AddTarget(
         recovery.set(String::new());
         match editing.get_untracked() {
             None => {
-                for x in [name, endpoint, bucket, prefix, access, limit] {
+                for x in [
+                    name, endpoint, bucket, prefix, access, limit, keep_last, keep_days, lock_days,
+                ] {
                     x.set(String::new());
                 }
                 virt.set(false);
@@ -263,6 +318,10 @@ fn AddTarget(
                 prefix.set(t.prefix);
                 access.set(t.access_key);
                 virt.set(!t.path_style);
+                let num = |n: u32| if n == 0 { String::new() } else { n.to_string() };
+                keep_last.set(num(t.keep_last));
+                keep_days.set(num(t.keep_days));
+                lock_days.set(num(t.lock_days));
                 limit.set(if t.bandwidth_kib_s == 0 {
                     String::new()
                 } else {
@@ -287,6 +346,26 @@ fn AddTarget(
                 }
             }
         };
+        let num = |s: String, what: &str| -> Result<u32, String> {
+            if s.trim().is_empty() {
+                Ok(0)
+            } else {
+                s.trim()
+                    .parse::<u32>()
+                    .map_err(|_| format!("{what} is a whole number (empty = off)."))
+            }
+        };
+        let (kl, kd, ld) = match (
+            num(keep_last.get_untracked(), "Keep the newest"),
+            num(keep_days.get_untracked(), "Keep for days"),
+            num(lock_days.get_untracked(), "Object lock days"),
+        ) {
+            (Ok(a), Ok(b), Ok(c)) => (a, b, c),
+            (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                err.set(Some(e));
+                return;
+            }
+        };
         let input = bk::TargetInput {
             id: String::new(),
             name: name.get_untracked(),
@@ -298,6 +377,9 @@ fn AddTarget(
             access_key: access.get_untracked(),
             secret_key: secret.get_untracked(),
             bandwidth_kib_s,
+            keep_last: kl,
+            keep_days: kd,
+            lock_days: ld,
             encrypt: encrypt.get_untracked(),
             recovery_key: Some(recovery.get_untracked()).filter(|k| !k.trim().is_empty()),
         };
@@ -348,6 +430,9 @@ fn AddTarget(
                     {input("t-access", "Access key", access, "", "text")}
                     {input("t-secret", "Secret key", secret, "stored encrypted, never shown again (empty when editing = keep)", "password")}
                     {input("t-limit", "Speed limit (KiB/s)", limit, "empty = no limit", "text")}
+                    {input("t-keep-last", "Keep the newest N backups", keep_last, "empty = rule off (both empty = keep everything)", "text")}
+                    {input("t-keep-days", "Keep backups for N days", keep_days, "empty = rule off; the newest backup is always kept", "text")}
+                    {input("t-lock-days", "Object lock: retain each object N days", lock_days, "empty = off; the bucket needs object lock", "text")}
                     {move || editing.get().is_none().then(|| view! {
                         <label class="row" style="color:var(--text)">
                             <input type="checkbox" class="cb" data-testid="t-encrypt" prop:checked=move || encrypt.get() on:change=move |e| encrypt.set(event_target_checked(&e))/>

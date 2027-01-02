@@ -300,8 +300,31 @@ How it behaves:
   target does not hold yet (the first copy sends everything, the next one only what changed), then the small
   index, then `meta.json`: a crash in between leaves reusable chunks but nothing that looks like a backup.
   `backup target copies` shows how many chunks a copy had to send.
-- Not yet available: retention at the target, verification of the copies, a second Horcrux
-  node as a target.
+- Not yet available: verification of the copies, a second Horcrux node as a target.
+
+**Retention per target.** `--keep-last N` keeps the newest N backups at the target,
+`--keep-days D` keeps those younger than D days (a backup is kept if either rule keeps it; both
+0 = keep everything, the default; the newest backup is always kept). Retention runs after every
+successful copy, or on demand: `horcrux backup target prune b2-eu` (web: *Apply retention*;
+`POST /api/backup-targets/:id/prune`). It removes `meta.json` first, then the rest of the
+backup, then the dedup chunks no remaining backup uses (only chunks older than a day, and only
+when every backup at the target could be read). It does not depend on this node's local
+retention, and a failed retention run never fails a copy.
+
+**Does this target protect the copies from a hacked node?** Press *Test* (or run
+`horcrux backup target test`): the probe object is deleted and the bucket's object lock is read,
+and the page and CLI say in plain words which case applies:
+
+| Result | Meaning |
+| --- | --- |
+| **protected** (`object-lock`) | The bucket has object lock with a retention (default retention, or `--lock-days N` makes every object Horcrux writes retained N days in governance mode) and deleting is refused. Even this node's key cannot remove or change a copy until the retention ends. |
+| **partly** (`delete-refused`) | This node's key cannot delete, but it can overwrite: a hacked node could replace a copy with garbage. Turn on object lock (or bucket versioning) for full protection. |
+| **NOT protected** (`none`) | This node's key can delete and overwrite the copies. Whoever controls this node can destroy them. |
+
+Until the first test the page says "not tested". With object lock the retention rules above
+cannot shorten the lock: a delete the target refuses is counted as *refused* (the protection
+working), not as a failure. `--lock-days` needs a bucket created with object lock; without it the
+target refuses the upload and the test says so.
 
 **Encryption before upload (client-side).** Add the target with `--encrypt` (web: *Encrypt
 everything on this node before it is uploaded*). Horcrux makes a 256-bit key and shows the
@@ -351,9 +374,9 @@ checksum stored with it, restored, and the download removed. A copy that fails t
 refused.
 
 **Does the target protect the copies from a hacked node? Not by itself.** This node holds the
-target's access key. Horcrux never deletes anything at a target, but whoever controls the node
-can use the key. Give the key the right to write and read but not to delete, or turn on object
-lock in the bucket. The Offsite page says the same.
+target's access key, and whoever controls the node can use it. Horcrux deletes at a target only
+through the retention rule you set. Give the key the right to write and read but not to delete,
+or turn on object lock in the bucket, then press Test: the Offsite page shows the result.
 
 ---
 

@@ -32,6 +32,24 @@
           "text": null,
           "values": []
         },
+        "keep-days": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep backups younger than N days at the target (0 = rule off)",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [],
+          "required": false,
+          "text": "Keep the newest N backups at the target (0 = rule off)",
+          "values": []
+        },
+        "lock-days": {
+          "defaults": [],
+          "required": false,
+          "text": "Object lock retention in days for new objects (0 = off)",
+          "values": []
+        },
         "prefix": {
           "defaults": [],
           "required": false,

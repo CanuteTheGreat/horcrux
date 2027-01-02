@@ -303,7 +303,10 @@ POST   /api/backup-targets                    {id?, name, endpoint?, region?, bu
 PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the stored one; encryption never changes)
                                                POST with encrypt:true -> 201 Target + recovery_key (ONCE; never returned again)
                                                POST with recovery_key:"HXRK-.." adds an encrypted target on a node without the key
-POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}
+POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}  (stores Target.protection:
+                                               object-lock | delete-refused | none; Target.protects_against_hacked_node, protection_text)
+POST   /api/backup-targets/:id/prune          -> 200 {removed_backups, kept_backups, removed_chunks, refused, note}
+                                               (Target fields keep_last, keep_days, lock_days set the retention)
 GET    /api/backup-targets/:id/backups        -> complete backups stored at the target
 POST   /api/backup-targets/:id/restore        {backup_id, target_id?, name?, force?, start?} -> RestoreResult
 POST   /api/backups/:id/copy                  {target_id} -> 202 CopyTask (runs in the background)

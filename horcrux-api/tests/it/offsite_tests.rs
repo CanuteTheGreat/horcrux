@@ -122,7 +122,10 @@ async fn target_test_reports_each_step_and_bad_credentials() {
     let r = mgr.test_target("minio").await.unwrap();
     assert!(r.ok, "{:?}", r.steps);
     let names: Vec<_> = r.steps.iter().map(|s| s.name.as_str()).collect();
-    assert_eq!(names, ["connect", "write", "read back", "delete"]);
+    assert_eq!(
+        names,
+        ["connect", "write", "read back", "delete", "protection"]
+    );
     assert_eq!(
         mgr.list_targets().await.unwrap()[0].last_test_ok,
         Some(true)
@@ -373,7 +376,7 @@ async fn target_api_over_http_keeps_the_secret_and_survives_restart() {
     let (st, t) = api.post("/backup-targets/s3a/test", json!({})).await;
     assert_eq!(st, 200, "{t}");
     assert_eq!(t["ok"], true, "{t}");
-    assert_eq!(t["steps"].as_array().unwrap().len(), 4);
+    assert_eq!(t["steps"].as_array().unwrap().len(), 5);
 
     // jobs and copies only take existing targets / backups
     let (st, _) = api
@@ -697,4 +700,201 @@ async fn encrypted_copies_are_unreadable_at_the_provider_and_restore_with_the_re
     let body = c.get(&mk, None).await.unwrap();
     c.put(&mk2, body, &Throttle::unlimited()).await.unwrap();
     assert!(mgr_b.list_remote_backups("minio").await.unwrap().len() == 2);
+}
+
+fn update_of(srv: &S3Server, bucket: &str, f: impl FnOnce(&mut TargetInput)) -> TargetInput {
+    let mut t = target(srv, bucket);
+    t.secret_key = String::new();
+    f(&mut t);
+    t
+}
+
+/// Retention per target: old backups go (meta.json first), chunks nothing
+/// uses any more go, chunks still in use stay and the remaining backup still
+/// restores.
+#[tokio::test]
+async fn retention_removes_old_backups_and_only_the_unused_chunks() {
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "retbucket").create_bucket().await.unwrap();
+    let a = Env::new().await;
+    let mgr = a.manager().await;
+    mgr.set_chunk_grace_secs(0);
+    let disk = a.vm_with_data("vm-ret").await;
+    let raw = a.root.join("ret.raw");
+    let mut x: u64 = 0x1234_5678_9abc_def1;
+    let data: Vec<u8> = (0..16 * 1024 * 1024)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 24) as u8
+        })
+        .collect();
+    std::fs::write(&raw, data).unwrap();
+    super::backup_tests::sh(
+        "qemu-img",
+        &["convert", "-f", "raw", "-O", "qcow2"],
+        &[&raw, &disk],
+    );
+    mgr.add_target(target(&srv, "retbucket")).await.unwrap();
+    let c = client(&srv, "retbucket");
+
+    let b1 = mgr
+        .create_backup(backup_req("vm-ret", Compression::Dedup))
+        .await
+        .unwrap();
+    assert_eq!(mgr.run_copy(&b1.id, "minio").await.unwrap().state, "done");
+    let chunks1 = c.list("node-a/chunks/", None).await.unwrap().objects.len();
+    // the guest changes completely: the second backup shares (almost) no chunk
+    let raw2: Vec<u8> = (0..16 * 1024 * 1024u32)
+        .map(|i| (i.wrapping_mul(2246822519) >> 9) as u8)
+        .collect();
+    std::fs::write(&raw, raw2).unwrap();
+    super::backup_tests::sh(
+        "qemu-img",
+        &["convert", "-f", "raw", "-O", "qcow2"],
+        &[&raw, &disk],
+    );
+    let sha2 = content_sha(&disk, &a.root);
+    let b2 = mgr
+        .create_backup(backup_req("vm-ret", Compression::Dedup))
+        .await
+        .unwrap();
+    assert_eq!(mgr.run_copy(&b2.id, "minio").await.unwrap().state, "done");
+    let chunks2 = c.list("node-a/chunks/", None).await.unwrap().objects.len();
+    assert!(chunks2 > chunks1);
+    assert_eq!(mgr.list_remote_backups("minio").await.unwrap().len(), 2);
+
+    // no retention set: nothing is removed
+    let r = mgr.prune_target("minio").await.unwrap();
+    assert!(r.removed_backups.is_empty(), "{r:?}");
+
+    // keep the newest one only
+    mgr.update_target("minio", update_of(&srv, "retbucket", |t| t.keep_last = 1))
+        .await
+        .unwrap();
+    let r = mgr.prune_target("minio").await.unwrap();
+    assert_eq!(r.removed_backups, vec![b1.id.clone()], "{r:?}");
+    assert_eq!(r.kept_backups, 1);
+    assert!(r.removed_chunks >= 1, "{r:?}");
+    let left = mgr.list_remote_backups("minio").await.unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].id, b2.id);
+    assert!(c
+        .list(&format!("node-a/backups/{}/", b1.id), None)
+        .await
+        .unwrap()
+        .objects
+        .is_empty());
+    let chunks3 = c.list("node-a/chunks/", None).await.unwrap().objects.len();
+    assert!(chunks3 < chunks2, "{chunks3} vs {chunks2}");
+
+    // the backup that stayed restores on a new node from what is left
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    mgr_b.add_target(target(&srv, "retbucket")).await.unwrap();
+    mgr_b
+        .restore_from_target(
+            "minio",
+            &b2.id,
+            RestoreRequest {
+                target_id: Some("vm-kept".into()),
+                ..Default::default()
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    let v = nb.vms.get_vm("vm-kept").await.unwrap();
+    assert_eq!(
+        content_sha(std::path::Path::new(&v.disks[0].path), &nb.root),
+        sha2
+    );
+
+    // the newest backup is never removed, whatever the rules say
+    mgr.update_target("minio", update_of(&srv, "retbucket", |t| t.keep_days = 0))
+        .await
+        .unwrap();
+    let r = mgr.prune_target("minio").await.unwrap();
+    assert!(r.removed_backups.is_empty(), "{r:?}");
+}
+
+/// The page must say whether the target protects against a hacked node: a
+/// plain bucket does not; a bucket with object lock does, and retention then
+/// reports refused deletes instead of failing.
+#[tokio::test]
+async fn test_reports_protection_and_object_lock_refuses_deletes() {
+    let Some(srv) = s3_server().await else { return };
+    // plain bucket
+    client(&srv, "plainprot").create_bucket().await.unwrap();
+    let a = Env::new().await;
+    let mgr = a.manager().await;
+    let v = mgr
+        .add_target(target(&srv, "plainprot"))
+        .await
+        .unwrap()
+        .target;
+    assert_eq!(v.protects_against_hacked_node, None);
+    assert!(v.protection_text.contains("Not known yet"));
+    assert!(mgr.test_target("minio").await.unwrap().ok);
+    let v = mgr.list_targets().await.unwrap().remove(0);
+    assert_eq!(v.protection, "none");
+    assert_eq!(v.protects_against_hacked_node, Some(false));
+    assert!(
+        v.protection_text.starts_with("NO."),
+        "{}",
+        v.protection_text
+    );
+    mgr.delete_target("minio").await.unwrap();
+
+    // bucket with object lock, objects retained for a day
+    client(&srv, "lockprot")
+        .create_bucket_with_lock()
+        .await
+        .unwrap();
+    let mut t = target(&srv, "lockprot");
+    t.lock_days = 1;
+    mgr.add_target(t).await.unwrap();
+    let r = mgr.test_target("minio").await.unwrap();
+    assert!(r.ok, "{r:?}");
+    let v = mgr.list_targets().await.unwrap().remove(0);
+    assert_eq!(v.protection, "object-lock", "{r:?}");
+    assert_eq!(v.protects_against_hacked_node, Some(true));
+    assert!(v.protection_text.starts_with("YES."));
+
+    // retention on a locked bucket is no error (the store keeps what is retained)
+    let disk = a.vm_with_data("vm-lock").await;
+    let _ = disk;
+    let b1 = mgr
+        .create_backup(backup_req("vm-lock", Compression::None))
+        .await
+        .unwrap();
+    assert_eq!(mgr.run_copy(&b1.id, "minio").await.unwrap().state, "done");
+    let b2 = mgr
+        .create_backup(backup_req("vm-lock", Compression::None))
+        .await
+        .unwrap();
+    assert_eq!(mgr.run_copy(&b2.id, "minio").await.unwrap().state, "done");
+    mgr.update_target(
+        "minio",
+        update_of(&srv, "lockprot", |t| {
+            t.keep_last = 1;
+            t.lock_days = 1;
+        }),
+    )
+    .await
+    .unwrap();
+    let r = mgr.prune_target("minio").await.unwrap();
+    assert_eq!(r.kept_backups + r.removed_backups.len() as u32, 2, "{r:?}");
+
+    // lock_days against a bucket without object lock is refused by the test
+    mgr.delete_target("minio").await.unwrap();
+    let mut t = target(&srv, "plainprot");
+    t.lock_days = 1;
+    mgr.add_target(t).await.unwrap();
+    let r = mgr.test_target("minio").await.unwrap();
+    assert!(
+        !r.ok,
+        "a lock request on a bucket without object lock must fail: {r:?}"
+    );
 }

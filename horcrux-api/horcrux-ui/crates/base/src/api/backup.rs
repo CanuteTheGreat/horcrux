@@ -385,6 +385,35 @@ pub struct Target {
     /// Only in the answer to create: shown once, never returned again.
     #[serde(default)]
     pub recovery_key: Option<String>,
+    #[serde(default)]
+    pub keep_last: u32,
+    #[serde(default)]
+    pub keep_days: u32,
+    #[serde(default)]
+    pub lock_days: u32,
+    /// "" | "none" | "delete-refused" | "object-lock" (from the last test)
+    #[serde(default)]
+    pub protection: String,
+    /// Would the copies survive a hacked node? None = not tested yet.
+    #[serde(default)]
+    pub protects_against_hacked_node: Option<bool>,
+    #[serde(default)]
+    pub protection_text: String,
+}
+
+/// What a retention run at a target did.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct RetentionReport {
+    #[serde(default)]
+    pub removed_backups: Vec<String>,
+    #[serde(default)]
+    pub kept_backups: u32,
+    #[serde(default)]
+    pub removed_chunks: u32,
+    #[serde(default)]
+    pub refused: u32,
+    #[serde(default)]
+    pub note: String,
 }
 
 fn yes() -> bool {
@@ -404,6 +433,9 @@ pub struct TargetInput {
     pub access_key: String,
     pub secret_key: String,
     pub bandwidth_kib_s: u64,
+    pub keep_last: u32,
+    pub keep_days: u32,
+    pub lock_days: u32,
     pub encrypt: bool,
     /// Recovery key of an encrypted target, for a node that lacks the key.
     pub recovery_key: Option<String>,
@@ -475,6 +507,14 @@ pub async fn update_backup_target(id: &str, t: &TargetInput) -> Result<Target, A
 
 pub async fn delete_backup_target(id: &str) -> Result<(), ApiError> {
     delete_json(&format!("/backup-targets/{}", id)).await
+}
+
+pub async fn prune_backup_target(id: &str) -> Result<RetentionReport, ApiError> {
+    post_json(
+        &format!("/backup-targets/{}/prune", id),
+        &serde_json::json!({}),
+    )
+    .await
 }
 
 pub async fn test_backup_target(id: &str) -> Result<TargetTest, ApiError> {

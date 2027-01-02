@@ -67,6 +67,21 @@ pub struct RemoteTarget {
     /// the copy that survives the node.
     #[serde(default)]
     pub key_enc: String,
+    /// Retention at the target: keep the newest `keep_last` backups and
+    /// those younger than `keep_days` days (0 = that rule is off; both 0 =
+    /// keep everything). The newest backup is always kept.
+    #[serde(default)]
+    pub keep_last: u32,
+    #[serde(default)]
+    pub keep_days: u32,
+    /// Write every object with an object-lock retention of this many days
+    /// (0 = none). The bucket must have object lock enabled.
+    #[serde(default)]
+    pub lock_days: u32,
+    /// What the last test found out about protection against a hacked node:
+    /// "" (not tested) | "none" | "delete-refused" | "object-lock".
+    #[serde(default)]
+    pub protection: String,
 }
 
 fn s3_kind() -> String {
@@ -100,6 +115,53 @@ pub struct TargetView {
     /// Copies are encrypted on this node before upload.
     pub encrypted: bool,
     pub key_fingerprint: String,
+    pub keep_last: u32,
+    pub keep_days: u32,
+    pub lock_days: u32,
+    /// "" | "none" | "delete-refused" | "object-lock" (from the last test)
+    pub protection: String,
+    /// Would the copies survive a hacked node? None = not tested yet.
+    pub protects_against_hacked_node: Option<bool>,
+    /// The sentence the page shows.
+    pub protection_text: String,
+}
+
+/// The plain-words answer to "does this target protect against a hacked node?".
+pub fn protection_text(protection: &str) -> &'static str {
+    match protection {
+        "object-lock" => "YES. The bucket has object lock: a copy cannot be changed or deleted until its retention ends, not even with this node's key.",
+        "delete-refused" => "PARTLY. This node's key cannot delete copies, but it can still overwrite them: a hacked node could replace a copy with garbage. Turn on object lock (or bucket versioning) for full protection.",
+        "none" => "NO. This node's key can delete and overwrite the copies: anyone who controls this node can destroy them. Use a key that cannot delete, or switch on object lock in the bucket.",
+        _ => "Not known yet. Press Test: it finds out whether this target would protect the copies if this node were hacked.",
+    }
+}
+
+/// What a test found: object lock with a retention wins; a refused delete is
+/// only partial (overwrite is still possible).
+pub fn classify_protection(retained: bool, delete_refused: bool) -> &'static str {
+    // `retained`: the store reports a retention on the probe object. (A
+    // versioned lock bucket answers a plain delete with a delete marker and
+    // keeps the data, so a delete that "worked" does not disprove the lock.)
+    if retained {
+        "object-lock"
+    } else if delete_refused {
+        "delete-refused"
+    } else {
+        "none"
+    }
+}
+
+/// What a retention run did.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RetentionReport {
+    pub removed_backups: Vec<String>,
+    pub kept_backups: u32,
+    pub removed_chunks: u32,
+    /// Deletes the target refused (object lock or a key that cannot delete):
+    /// that is the protection working, not a failure.
+    pub refused: u32,
+    #[serde(default)]
+    pub note: String,
 }
 
 /// Answer to creating a target: the recovery key is in it exactly once.
@@ -132,6 +194,16 @@ impl From<&RemoteTarget> for TargetView {
             last_test_error: t.last_test_error.clone(),
             encrypted: !t.key_fp.is_empty(),
             key_fingerprint: t.key_fp.clone(),
+            keep_last: t.keep_last,
+            keep_days: t.keep_days,
+            lock_days: t.lock_days,
+            protection: t.protection.clone(),
+            protects_against_hacked_node: match t.protection.as_str() {
+                "" => None,
+                "object-lock" => Some(true),
+                _ => Some(false),
+            },
+            protection_text: protection_text(&t.protection).to_string(),
         }
     }
 }
@@ -160,6 +232,12 @@ pub struct TargetInput {
     /// Create: encrypt everything on this node before it is uploaded (a new
     /// key is made and its recovery key returned once). Ignored on update:
     /// a target's encryption never changes afterwards.
+    #[serde(default)]
+    pub keep_last: u32,
+    #[serde(default)]
+    pub keep_days: u32,
+    #[serde(default)]
+    pub lock_days: u32,
     #[serde(default)]
     pub encrypt: bool,
     /// Create: the recovery key of an encrypted target, to use it on a node
@@ -436,7 +514,7 @@ impl BackupManager {
     }
 
     async fn client_of(&self, t: &RemoteTarget) -> Result<S3Client> {
-        S3Client::new(self.conn_of(t).await?)
+        Ok(S3Client::new(self.conn_of(t).await?)?.with_lock_days(t.lock_days))
     }
 
     pub(crate) fn validate_input(inp: &TargetInput) -> Result<()> {
@@ -448,6 +526,9 @@ impl BackupManager {
         }
         if inp.access_key.trim().is_empty() {
             return Err(Error::Validation("access_key is required".into()));
+        }
+        if inp.lock_days > 3650 {
+            return Err(Error::Validation("lock_days is at most 3650".into()));
         }
         let ep = inp.endpoint.trim();
         if !ep.is_empty() && !(ep.starts_with("http://") || ep.starts_with("https://")) {
@@ -538,6 +619,10 @@ impl BackupManager {
             last_test_error: None,
             key_fp,
             key_enc,
+            keep_last: inp.keep_last,
+            keep_days: inp.keep_days,
+            lock_days: inp.lock_days,
+            protection: String::new(),
         };
         self.store.put_target(&t).await?;
         Ok(TargetCreated {
@@ -568,6 +653,12 @@ impl BackupManager {
         }
         t.access_key = inp.access_key.trim().to_string();
         t.bandwidth_kib_s = inp.bandwidth_kib_s;
+        t.keep_last = inp.keep_last;
+        t.keep_days = inp.keep_days;
+        if t.lock_days != inp.lock_days {
+            t.protection.clear();
+        }
+        t.lock_days = inp.lock_days;
         t.last_test_at = None;
         t.last_test_ok = None;
         t.last_test_error = None;
@@ -631,6 +722,11 @@ impl BackupManager {
             .iter()
             .find(|s| !s.ok)
             .map(|s| format!("{}: {}", s.name, s.detail));
+        if r.ok {
+            if let Some(st) = r.steps.iter().find(|s| s.name == "protection") {
+                t.protection = st.detail.split(':').next().unwrap_or("").to_string();
+            }
+        }
         self.store.put_target(&t).await?;
         Ok(r)
     }
@@ -713,16 +809,41 @@ impl BackupManager {
         });
         // A target with object lock / append-only refuses deletes: that is
         // wanted, so the probe object staying is no failure.
+        let retained = matches!(
+            c.retention_mode(&key).await,
+            Ok(Some(m)) if m == "GOVERNANCE" || m == "COMPLIANCE"
+        );
         let s = std::time::Instant::now();
         let del = c.delete(&key).await;
+        let refused = matches!(&del, Err(e) if super::s3::is_refusal(e));
         steps.push(TestStep {
             name: "delete".into(),
             ok: true,
             ms: s.elapsed().as_millis() as u64,
             detail: match del {
-                Ok(()) => "probe object removed".into(),
-                Err(e) => format!("probe object kept (the target may forbid deletes): {e}"),
+                Ok(()) => "probe object removed: this node's key CAN delete".into(),
+                Err(e) => format!("probe object kept (deletes are refused): {e}"),
             },
+        });
+        let s = std::time::Instant::now();
+        let lock = c.object_lock().await.unwrap_or_default();
+        let prot = classify_protection(retained && lock.enabled, refused);
+        steps.push(TestStep {
+            name: "protection".into(),
+            ok: true,
+            ms: s.elapsed().as_millis() as u64,
+            detail: format!(
+                "{prot}: {}{}",
+                protection_text(prot),
+                if lock.enabled {
+                    format!(
+                        " (bucket object lock on, default retention {} day(s))",
+                        lock.default_days
+                    )
+                } else {
+                    String::new()
+                }
+            ),
         });
         TestResult { ok: true, steps }
     }
@@ -835,6 +956,18 @@ impl BackupManager {
         }
         task.finished_at = Some(now());
         self.store.put_copy(&task).await?;
+        if r.is_ok() {
+            // retention never makes the copy fail
+            match self.prune_target_locked(target_id).await {
+                Ok(rep) if !rep.removed_backups.is_empty() => tracing::info!(
+                    "retention at target {target_id}: removed {} backup(s), {} chunk(s)",
+                    rep.removed_backups.len(),
+                    rep.removed_chunks
+                ),
+                Ok(_) => {}
+                Err(e) => tracing::warn!("retention at target {target_id} failed: {e}"),
+            }
+        }
         r.map(|_| task)
     }
 
@@ -1124,22 +1257,25 @@ impl BackupManager {
     // Read back from a target
     // ------------------------------------------------------------------
 
-    /// Complete backups at a target (those with a `meta.json`), newest first.
-    pub async fn list_remote_backups(&self, target_id: &str) -> Result<Vec<RemoteBackup>> {
-        let t = self.get_target(target_id).await?;
-        let c = self.client_of(&t).await?;
-        let seal_owned = self.seal_of(&t).await?;
-        let seal = seal_owned.as_ref();
+    /// Every complete backup at a target with its `meta.json` (directory,
+    /// meta), and how many `meta.json` could not be opened.
+    async fn read_metas(
+        &self,
+        c: &S3Client,
+        t: &RemoteTarget,
+        seal: Option<&Seal>,
+    ) -> Result<(Vec<(String, RemoteMeta)>, u32)> {
         let listing = c.list(&format!("{}backups/", t.prefix), Some("/")).await?;
         let mut out = Vec::new();
         let mut unreadable = 0;
         for p in listing.prefixes {
-            let raw = match c.get(&format!("{p}{META}"), None).await {
+            let mk = format!("{p}{META}");
+            let raw = match c.get(&mk, None).await {
                 Ok(r) => r,
                 Err(_) => continue,
             };
             let raw = match seal {
-                Some(s) => match s.open(&format!("{p}{META}"), &raw) {
+                Some(s) => match s.open(&mk, &raw) {
                     Ok(r) => r,
                     Err(_) => {
                         unreadable += 1;
@@ -1152,7 +1288,20 @@ impl BackupManager {
                 unreadable += 1;
                 continue;
             };
-            out.push(RemoteBackup {
+            out.push((p, m));
+        }
+        Ok((out, unreadable))
+    }
+
+    /// Complete backups at a target (those with a `meta.json`), newest first.
+    pub async fn list_remote_backups(&self, target_id: &str) -> Result<Vec<RemoteBackup>> {
+        let t = self.get_target(target_id).await?;
+        let c = self.client_of(&t).await?;
+        let seal_owned = self.seal_of(&t).await?;
+        let (metas, unreadable) = self.read_metas(&c, &t, seal_owned.as_ref()).await?;
+        let mut out: Vec<RemoteBackup> = metas
+            .into_iter()
+            .map(|(_, m)| RemoteBackup {
                 id: m.backup.id.clone(),
                 target_type: m.backup.target_type.clone(),
                 target_id: m.backup.target_id.clone(),
@@ -1161,8 +1310,8 @@ impl BackupManager {
                 size: m.backup.size,
                 sha256: m.sha256,
                 source_node: m.source_node,
-            });
-        }
+            })
+            .collect();
         if out.is_empty() && unreadable > 0 {
             return Err(Error::System(format!(
                 "{unreadable} backup(s) at the target cannot be opened: wrong recovery key, or the target holds unencrypted copies"
@@ -1170,6 +1319,151 @@ impl BackupManager {
         }
         out.sort_by(|a, b| b.timestamp.cmp(&a.timestamp).then_with(|| b.id.cmp(&a.id)));
         Ok(out)
+    }
+
+    // ------------------------------------------------------------------
+    // Retention at the target
+    // ------------------------------------------------------------------
+
+    /// Apply the target's retention now (also run after every successful
+    /// copy). Deletes are never forced: a target that refuses them (object
+    /// lock, a key without delete rights) keeps its copies and the run says
+    /// how many deletes were refused.
+    pub async fn prune_target(&self, id: &str) -> Result<RetentionReport> {
+        let _g = self.copy_lock.lock().await;
+        self.prune_target_locked(id).await
+    }
+
+    async fn prune_target_locked(&self, id: &str) -> Result<RetentionReport> {
+        use super::dedup;
+        let t = self.get_target(id).await?;
+        let mut rep = RetentionReport::default();
+        if t.keep_last == 0 && t.keep_days == 0 {
+            rep.note = "no retention is set for this target: everything is kept".into();
+            return Ok(rep);
+        }
+        let c = self.client_of(&t).await?;
+        let seal_owned = self.seal_of(&t).await?;
+        let seal = seal_owned.as_ref();
+        let (mut metas, unreadable) = self.read_metas(&c, &t, seal).await?;
+        metas.sort_by(|a, b| {
+            b.1.backup
+                .timestamp
+                .cmp(&a.1.backup.timestamp)
+                .then_with(|| b.1.backup.id.cmp(&a.1.backup.id))
+        });
+        let cutoff = now() - t.keep_days as i64 * 86400;
+        let keep = |i: usize, m: &RemoteMeta| {
+            i == 0
+                || (t.keep_last > 0 && (i as u32) < t.keep_last)
+                || (t.keep_days > 0 && m.backup.timestamp >= cutoff)
+        };
+        let mut kept: Vec<&(String, RemoteMeta)> = Vec::new();
+        let mut gone: Vec<&(String, RemoteMeta)> = Vec::new();
+        for (i, e) in metas.iter().enumerate() {
+            if keep(i, &e.1) {
+                kept.push(e);
+            } else {
+                gone.push(e);
+            }
+        }
+        rep.kept_backups = kept.len() as u32;
+        for (dir, m) in &gone {
+            let objs = c.list(dir, None).await?.objects;
+            // meta.json first: from that moment it is no backup any more
+            let mk = format!("{dir}{META}");
+            match c.delete(&mk).await {
+                Ok(()) => {}
+                Err(e) if super::s3::is_refusal(&e) => {
+                    rep.refused += 1;
+                    rep.kept_backups += 1;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            }
+            for o in objs.iter().filter(|o| o.key != mk) {
+                match c.delete(&o.key).await {
+                    Ok(()) => {}
+                    Err(e) if super::s3::is_refusal(&e) => rep.refused += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+            rep.removed_backups.push(m.backup.id.clone());
+        }
+        // Chunks no remaining backup refers to. Only when every meta.json
+        // could be read (otherwise a chunk may still be in use), and never a
+        // chunk younger than a day (a copy in progress sends chunks first).
+        let any_dedup = metas
+            .iter()
+            .any(|(_, m)| m.backup.compression == super::Compression::Dedup);
+        if !rep.removed_backups.is_empty() && any_dedup {
+            if unreadable > 0 {
+                rep.note = format!(
+                    "{unreadable} backup(s) could not be opened: unused chunks were not cleaned up"
+                );
+                return Ok(rep);
+            }
+            let removed: std::collections::HashSet<&String> = rep.removed_backups.iter().collect();
+            let mut used = std::collections::HashSet::new();
+            let tmp = self
+                .work_dir
+                .join("remote")
+                .join(format!("gc-{}", uuid::Uuid::new_v4()));
+            tokio::fs::create_dir_all(&tmp).await?;
+            let mut failed = None;
+            for (dir, m) in metas.iter().filter(|(_, m)| {
+                !removed.contains(&m.backup.id) && m.backup.compression == super::Compression::Dedup
+            }) {
+                let ix = tmp.join("index");
+                let got = get_obj(&c, seal, &format!("{dir}{}", m.archive)).await;
+                let r = match got {
+                    Ok(data) => {
+                        tokio::fs::write(&ix, data).await?;
+                        let ixc = ix.clone();
+                        tokio::task::spawn_blocking(move || dedup::index_chunks(&ixc))
+                            .await
+                            .map_err(|e| Error::System(e.to_string()))
+                            .and_then(|r| r)
+                    }
+                    Err(e) => Err(e),
+                };
+                match r {
+                    Ok(hs) => {
+                        for h in hs {
+                            used.insert(match seal {
+                                Some(s) => s.chunk_name(&h),
+                                None => h,
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        failed = Some(format!("index of {} unreadable ({e})", m.backup.id));
+                        break;
+                    }
+                }
+            }
+            let _ = tokio::fs::remove_dir_all(&tmp).await;
+            if let Some(why) = failed {
+                rep.note = format!("unused chunks were not cleaned up: {why}");
+                return Ok(rep);
+            }
+            let fresh = now()
+                - self
+                    .chunk_grace_secs
+                    .load(std::sync::atomic::Ordering::Relaxed);
+            for o in c.list(&format!("{}chunks/", t.prefix), None).await?.objects {
+                let name = o.key.rsplit('/').next().unwrap_or("");
+                if used.contains(name) || o.modified == 0 || o.modified > fresh {
+                    continue;
+                }
+                match c.delete(&o.key).await {
+                    Ok(()) => rep.removed_chunks += 1,
+                    Err(e) if super::s3::is_refusal(&e) => rep.refused += 1,
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(rep)
     }
 
     /// Download one backup from a target into a local directory and check it
@@ -1467,5 +1761,20 @@ mod tests {
             })
             .await
             .is_err());
+    }
+
+    #[test]
+    fn protection_is_classified_in_plain_words() {
+        // the store reports a retention on what was written
+        assert_eq!(classify_protection(true, true), "object-lock");
+        assert_eq!(classify_protection(true, false), "object-lock");
+        // nothing retained and deletes work: no protection
+        assert_eq!(classify_protection(false, false), "none");
+        // deletes refused without retention: only partial
+        assert_eq!(classify_protection(false, true), "delete-refused");
+        assert!(protection_text("none").starts_with("NO."));
+        assert!(protection_text("object-lock").starts_with("YES."));
+        assert!(protection_text("delete-refused").starts_with("PARTLY."));
+        assert!(protection_text("").contains("Not known"));
     }
 }

@@ -44,6 +44,30 @@
           "text": "Target ID (letters, digits, - and _)",
           "values": []
         },
+        "keep-days": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Retention at the target: keep backups younger than N days (0 = rule off; both 0 = keep all)",
+          "values": []
+        },
+        "keep-last": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Retention at the target: keep the newest N backups (0 = rule off)",
+          "values": []
+        },
+        "lock-days": {
+          "defaults": [
+            "0"
+          ],
+          "required": false,
+          "text": "Object lock: every uploaded object is retained N days (bucket needs object lock; 0 = off)",
+          "values": []
+        },
         "prefix": {
           "defaults": [
             ""

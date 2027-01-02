@@ -54,6 +54,13 @@
       "create_rw_signal(false)",
       "create_signal(false)"
     ],
+    "ui2/pages/backups/offsite.rs#delete": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ],
     "ui2/pages/backups/overview.rs#delete": [
       "<option value=\"\"",
       "<option value=\"\"",

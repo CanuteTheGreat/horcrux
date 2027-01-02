@@ -88,6 +88,29 @@ pub struct ObjectInfo {
     pub key: String,
     pub size: u64,
     pub etag: String,
+    /// Last modification, epoch seconds (0 = the listing gave none).
+    pub modified: i64,
+}
+
+/// Object lock settings of a bucket.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LockInfo {
+    pub enabled: bool,
+    /// Default retention in days (0 = none set on the bucket).
+    pub default_days: u32,
+    pub mode: String,
+}
+
+/// Did the store refuse on purpose (no permission to delete, or the object
+/// is locked), as opposed to a failure?
+pub fn is_refusal(e: &Error) -> bool {
+    let m = e.to_string();
+    m.contains("HTTP 403")
+        || m.contains("AccessDenied")
+        || m.contains("ObjectLocked")
+        || m.contains("object is WORM protected")
+        || m.contains("Object Lock")
+        || m.contains("retention")
 }
 
 /// Result of a list call (objects and common prefixes one level down).
@@ -100,6 +123,9 @@ pub struct Listing {
 pub struct S3Client {
     conn: S3Conn,
     http: reqwest::Client,
+    /// Every object written gets a retention of this many days (object lock
+    /// governance mode); 0 = none.
+    lock_days: u32,
 }
 
 fn hmac(key: &[u8], data: &[u8]) -> Vec<u8> {
@@ -230,13 +256,24 @@ fn xml_escape(s: &str) -> String {
 }
 
 impl S3Client {
+    /// Write every new object with a retention of `days` (needs a bucket with
+    /// object lock).
+    pub fn with_lock_days(mut self, days: u32) -> Self {
+        self.lock_days = days;
+        self
+    }
+
     pub fn new(conn: S3Conn) -> Result<Self> {
         let http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(3600))
             .build()
             .map_err(|e| Error::System(format!("http client: {e}")))?;
-        Ok(Self { conn, http })
+        Ok(Self {
+            conn,
+            http,
+            lock_days: 0,
+        })
     }
 
     fn host_and_path(&self, key: &str) -> Result<(String, String, String)> {
@@ -286,6 +323,18 @@ impl S3Client {
         body: Vec<u8>,
         throttle: &Throttle,
     ) -> Result<(u16, Vec<(String, String)>, Vec<u8>)> {
+        let mut extra: Vec<(&str, String)> = extra.to_vec();
+        let creates = (method == "PUT" && query.is_empty() && !key.is_empty())
+            || (method == "POST" && query.iter().any(|(k, _)| *k == "uploads"));
+        if self.lock_days > 0 && creates {
+            let until = chrono::Utc::now() + chrono::Duration::days(self.lock_days as i64);
+            extra.push(("x-amz-object-lock-mode", "GOVERNANCE".into()));
+            extra.push((
+                "x-amz-object-lock-retain-until-date",
+                until.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            ));
+        }
+        let extra = &extra[..];
         let mut last = String::new();
         for attempt in 0..4u32 {
             if attempt > 0 {
@@ -441,6 +490,62 @@ impl S3Client {
         Self::check("bucket check", st, &b)
     }
 
+    /// Object lock configuration of the bucket (`enabled` false = none).
+    pub async fn object_lock(&self) -> Result<LockInfo> {
+        let (st, _, b) = self
+            .send(
+                "GET",
+                "",
+                &[("object-lock", String::new())],
+                &[],
+                vec![],
+                &Throttle::unlimited(),
+            )
+            .await?;
+        let xml = String::from_utf8_lossy(&b).to_string();
+        if st == 404 || xml.contains("ObjectLockConfigurationNotFound") {
+            return Ok(LockInfo::default());
+        }
+        Self::check("object lock query", st, &b)?;
+        let enabled = tag(&xml, "ObjectLockEnabled", 0)
+            .map(|t| t.0 == "Enabled")
+            .unwrap_or(false);
+        let mode = tag(&xml, "Mode", 0)
+            .map(|t| t.0.to_string())
+            .unwrap_or_default();
+        let days = tag(&xml, "Days", 0)
+            .and_then(|t| t.0.parse::<u32>().ok())
+            .or_else(|| {
+                tag(&xml, "Years", 0)
+                    .and_then(|t| t.0.parse::<u32>().ok())
+                    .map(|y| y * 365)
+            })
+            .unwrap_or(0);
+        Ok(LockInfo {
+            enabled,
+            default_days: days,
+            mode,
+        })
+    }
+
+    /// Create the bucket with object lock switched on (tests).
+    pub async fn create_bucket_with_lock(&self) -> Result<()> {
+        let (st, _, b) = self
+            .send(
+                "PUT",
+                "",
+                &[],
+                &[("x-amz-bucket-object-lock-enabled", "true".into())],
+                vec![],
+                &Throttle::unlimited(),
+            )
+            .await?;
+        if st == 409 && String::from_utf8_lossy(&b).contains("BucketAlreadyOwnedByYou") {
+            return Ok(());
+        }
+        Self::check("create bucket", st, &b)
+    }
+
     /// Create the bucket (tests and first setup; a no-op when it exists).
     pub async fn create_bucket(&self) -> Result<()> {
         let (st, _, b) = self
@@ -476,6 +581,19 @@ impl S3Client {
     }
 
     /// Whole object, or the byte range `start..=end`.
+    /// The object-lock mode the store reports for an object ("GOVERNANCE",
+    /// "COMPLIANCE"), None when it has no retention.
+    pub async fn retention_mode(&self, key: &str) -> Result<Option<String>> {
+        let (st, h, b) = self
+            .send("HEAD", key, &[], &[], vec![], &Throttle::unlimited())
+            .await?;
+        Self::check(&format!("head {key}"), st, &b)?;
+        Ok(h.iter()
+            .find(|(k, _)| k == "x-amz-object-lock-mode")
+            .map(|(_, v)| v.to_string())
+            .filter(|v| !v.is_empty()))
+    }
+
     pub async fn get(&self, key: &str, range: Option<(u64, u64)>) -> Result<Vec<u8>> {
         let extra: Vec<(&str, String)> = range
             .map(|(s, e)| vec![("range", format!("bytes={s}-{e}"))])
@@ -529,7 +647,16 @@ impl S3Client {
                 let etag = tag(c, "ETag", 0)
                     .map(|t| xml_unescape(t.0).trim_matches('"').to_string())
                     .unwrap_or_default();
-                out.objects.push(ObjectInfo { key, size, etag });
+                let modified = tag(c, "LastModified", 0)
+                    .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.0).ok())
+                    .map(|d| d.timestamp())
+                    .unwrap_or(0);
+                out.objects.push(ObjectInfo {
+                    key,
+                    size,
+                    etag,
+                    modified,
+                });
             }
             let mut pos = 0;
             while let Some((c, next)) = tag(&xml, "CommonPrefixes", pos) {

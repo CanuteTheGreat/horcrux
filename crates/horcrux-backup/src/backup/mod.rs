@@ -455,6 +455,9 @@ pub struct BackupManager {
     secrets: tokio::sync::OnceCell<Arc<crate::encryption::EncryptionManager>>,
     /// One offsite copy at a time.
     copy_lock: tokio::sync::Mutex<()>,
+    /// Chunks at an offsite target younger than this are never cleaned up
+    /// (a copy in progress sends chunks before its index).
+    chunk_grace_secs: std::sync::atomic::AtomicI64,
 }
 
 impl Default for BackupManager {
@@ -470,6 +473,13 @@ impl BackupManager {
     }
 
     /// In-memory catalog with a custom restore work directory.
+    /// Change how old an unused chunk at a target must be before retention
+    /// removes it (default one day).
+    pub fn set_chunk_grace_secs(&self, secs: i64) {
+        self.chunk_grace_secs
+            .store(secs.max(0), std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn with_restore_dir(restore_dir: PathBuf) -> Self {
         let restore_dir_key = restore_dir.join("backup-targets.key");
         Self {
@@ -487,6 +497,7 @@ impl BackupManager {
             targets_key: restore_dir_key,
             secrets: tokio::sync::OnceCell::new(),
             copy_lock: tokio::sync::Mutex::new(()),
+            chunk_grace_secs: std::sync::atomic::AtomicI64::new(86400),
         }
     }
 
@@ -508,6 +519,7 @@ impl BackupManager {
             targets_key,
             secrets: tokio::sync::OnceCell::new(),
             copy_lock: tokio::sync::Mutex::new(()),
+            chunk_grace_secs: std::sync::atomic::AtomicI64::new(86400),
             store,
             runtime: OnceLock::new(),
             default_storage: backup_dir,

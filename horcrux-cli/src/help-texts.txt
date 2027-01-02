@@ -279,6 +279,7 @@ ex backup target list = horcrux backup target list
 ex backup target add = horcrux backup target add b2-eu --bucket my-backups --endpoint https://s3.eu-central-003.backblazeb2.com --access-key 0012abc --encrypt
 ex backup target update = horcrux backup target update b2-eu --bandwidth-kib-s 20000
 ex backup target test = horcrux backup target test b2-eu
+ex backup target prune = horcrux backup target prune b2-eu
 ex backup target backups = horcrux backup target backups b2-eu
 ex backup target restore = horcrux backup target restore b2-eu bk-20261228 --target 101
 ex backup target copies = horcrux backup target copies

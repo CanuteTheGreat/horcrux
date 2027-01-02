@@ -210,6 +210,15 @@ pub enum TargetCommands {
         /// Upload limit in KiB/s (0 = unlimited)
         #[arg(long, default_value_t = 0)]
         bandwidth_kib_s: u64,
+        /// Retention at the target: keep the newest N backups (0 = rule off)
+        #[arg(long, default_value_t = 0)]
+        keep_last: u32,
+        /// Retention at the target: keep backups younger than N days (0 = rule off; both 0 = keep all)
+        #[arg(long, default_value_t = 0)]
+        keep_days: u32,
+        /// Object lock: every uploaded object is retained N days (bucket needs object lock; 0 = off)
+        #[arg(long, default_value_t = 0)]
+        lock_days: u32,
         /// Encrypt everything on this node before it is uploaded. A new key is made; its
         /// recovery key is printed ONCE: keep it away from this node, without it the copies cannot be read
         #[arg(long)]
@@ -238,7 +247,18 @@ pub enum TargetCommands {
         /// Upload limit in KiB/s (0 = unlimited)
         #[arg(long)]
         bandwidth_kib_s: Option<u64>,
+        /// Keep the newest N backups at the target (0 = rule off)
+        #[arg(long)]
+        keep_last: Option<u32>,
+        /// Keep backups younger than N days at the target (0 = rule off)
+        #[arg(long)]
+        keep_days: Option<u32>,
+        /// Object lock retention in days for new objects (0 = off)
+        #[arg(long)]
+        lock_days: Option<u32>,
     },
+    /// Apply the target's retention now: remove old backups (and chunks nothing uses) there
+    Prune { id: String },
     /// Check a target: connect, write, read back, delete a probe object
     Test { id: String },
     /// Remove a target (what is already stored there stays there)
@@ -658,6 +678,14 @@ struct Target {
     last_test_error: Option<String>,
     #[serde(default)]
     encrypted: bool,
+    #[serde(default)]
+    keep_last: u32,
+    #[serde(default)]
+    keep_days: u32,
+    #[serde(default)]
+    protection: String,
+    #[serde(default)]
+    protects_against_hacked_node: Option<bool>,
     /// only in the answer to create
     #[serde(default)]
     recovery_key: Option<String>,
@@ -671,6 +699,8 @@ struct TargetRow {
     prefix: String,
     limit: String,
     encrypted: String,
+    retention: String,
+    protected: String,
     tested: String,
 }
 
@@ -683,6 +713,17 @@ impl From<Target> for TargetRow {
             prefix: t.prefix,
             limit: if t.bandwidth_kib_s == 0 { "-".into() } else { format!("{} KiB/s", t.bandwidth_kib_s) },
             encrypted: if t.encrypted { "yes".into() } else { "no".into() },
+            retention: match (t.keep_last, t.keep_days) {
+                (0, 0) => "keep all".into(),
+                (n, 0) => format!("last {n}"),
+                (0, d) => format!("{d} days"),
+                (n, d) => format!("last {n} + {d} days"),
+            },
+            protected: match t.protects_against_hacked_node {
+                Some(true) => "yes".into(),
+                Some(false) => if t.protection == "delete-refused" { "partly".into() } else { "NO".into() },
+                None => "not tested".into(),
+            },
             tested: match (t.last_test_ok, t.last_test_error) {
                 (Some(true), _) => "ok".into(),
                 (Some(false), Some(e)) => format!("FAILED: {e}"),
@@ -713,6 +754,9 @@ async fn handle_target_command(
             secret_key,
             virtual_hosted,
             bandwidth_kib_s,
+            keep_last,
+            keep_days,
+            lock_days,
             encrypt,
             recovery_key,
         } => {
@@ -727,6 +771,7 @@ async fn handle_target_command(
                         "region": region, "prefix": prefix, "access_key": access_key,
                         "secret_key": secret_key, "path_style": !virtual_hosted,
                         "bandwidth_kib_s": bandwidth_kib_s,
+                        "keep_last": keep_last, "keep_days": keep_days, "lock_days": lock_days,
                         "encrypt": encrypt,
                         "recovery_key": recovery_key.filter(|k| !k.trim().is_empty()),
                     }),
@@ -753,6 +798,9 @@ async fn handle_target_command(
             access_key,
             secret_key,
             bandwidth_kib_s,
+            keep_last,
+            keep_days,
+            lock_days,
         } => {
             let all: Vec<Value> = api.get("/api/backup-targets").await?;
             let cur = all
@@ -768,6 +816,9 @@ async fn handle_target_command(
                 "prefix": pick(prefix, "prefix"), "access_key": pick(access_key, "access_key"),
                 "secret_key": secret_key.unwrap_or_default(), "path_style": cur["path_style"],
                 "bandwidth_kib_s": bandwidth_kib_s.unwrap_or(cur["bandwidth_kib_s"].as_u64().unwrap_or(0)),
+                "keep_last": keep_last.map(u64::from).unwrap_or(cur["keep_last"].as_u64().unwrap_or(0)),
+                "keep_days": keep_days.map(u64::from).unwrap_or(cur["keep_days"].as_u64().unwrap_or(0)),
+                "lock_days": lock_days.map(u64::from).unwrap_or(cur["lock_days"].as_u64().unwrap_or(0)),
             });
             let t: Target = api
                 .put(&format!("/api/backup-targets/{}", id), &body)
@@ -791,6 +842,22 @@ async fn handle_target_command(
                 output::print_success(&format!("Target '{id}' works"));
             } else {
                 anyhow::bail!("target '{id}' FAILED the test");
+            }
+        }
+        TargetCommands::Prune { id } => {
+            let r: Value = api
+                .post(&format!("/api/backup-targets/{}/prune", id), &json!({}))
+                .await?;
+            let n = r["removed_backups"].as_array().map(|a| a.len()).unwrap_or(0);
+            println!(
+                "removed {} backup(s), {} chunk(s); kept {} backup(s); {} delete(s) refused by the target",
+                n,
+                r["removed_chunks"].as_u64().unwrap_or(0),
+                r["kept_backups"].as_u64().unwrap_or(0),
+                r["refused"].as_u64().unwrap_or(0)
+            );
+            if let Some(note) = r["note"].as_str().filter(|n| !n.is_empty()) {
+                println!("{note}");
             }
         }
         TargetCommands::Delete { id } => {

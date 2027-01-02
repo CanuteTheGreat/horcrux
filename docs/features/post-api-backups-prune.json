@@ -61,6 +61,18 @@
       },
       "leaf": true,
       "text": "Apply a retention policy to one guest's backups"
+    },
+    "horcrux backup target prune": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Apply the target's retention now: remove old backups (and chunks nothing uses) there"
     }
   },
   "feature": "POST /api/backups/prune",

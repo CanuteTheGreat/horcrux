@@ -5,7 +5,7 @@
 //! `/api/backups*`, `/api/backup-jobs*` and `/api/backup-storages` routes.
 use crate::alerts::{Alert, AlertSeverity, AlertStatus};
 use crate::backup::remote::{
-    CopyTask, RemoteBackup, TargetCreated, TargetInput, TargetView, TestResult,
+    CopyTask, RemoteBackup, RetentionReport, TargetCreated, TargetInput, TargetView, TestResult,
 };
 use crate::backup::retention::PruneDecision;
 use crate::backup::{
@@ -101,6 +101,7 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
             put(update_target).delete(delete_target),
         )
         .route("/api/backup-targets/:id/test", post(test_target))
+        .route("/api/backup-targets/:id/prune", post(prune_target))
         .route("/api/backup-targets/:id/backups", get(list_target_backups))
         .route("/api/backup-targets/:id/restore", post(restore_from_target))
         .route("/api/backup-copies", get(list_copies))
@@ -150,6 +151,14 @@ async fn test_target(
     Path(id): Path<String>,
 ) -> Result<Json<TestResult>, ApiError> {
     Ok(Json(state.backup_manager.test_target(&id).await?))
+}
+
+/// Apply the target's retention now.
+async fn prune_target(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<RetentionReport>, ApiError> {
+    Ok(Json(state.backup_manager.prune_target(&id).await?))
 }
 
 async fn list_target_backups(

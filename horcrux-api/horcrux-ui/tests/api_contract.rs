@@ -4526,6 +4526,9 @@ async fn backup_targets_contract() {
         access_key: "AKCONTRACT".into(),
         secret_key: "contract-secret-value".into(),
         bandwidth_kib_s: 512,
+        keep_last: 7,
+        keep_days: 30,
+        lock_days: 0,
         encrypt: true,
         recovery_key: None,
     };
@@ -4548,6 +4551,14 @@ async fn backup_targets_contract() {
     );
     // the recovery key comes once, with the create answer
     assert!(t.encrypted);
+    assert_eq!((t.keep_last, t.keep_days), (7, 30));
+    // not tested yet: the page must not claim protection
+    assert_eq!(t.protects_against_hacked_node, None);
+    assert!(
+        t.protection_text.contains("Not known yet"),
+        "{}",
+        t.protection_text
+    );
     assert!(
         t.recovery_key
             .as_deref()
