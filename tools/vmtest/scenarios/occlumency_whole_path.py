@@ -487,9 +487,11 @@ url = "allow"
 
         # ---------------------------------------------------------------- vault: no network
         m.phase("the vault domain")
-        rc, o = sh(f"horcrux domain start {dom_id('vault1')} 2>&1", 600)
+        vid = dom_id("vault1")
+        rc, o = sh(f"horcrux domain start {vid} 2>&1", 600)
         m.check("start-vault1", rc == 0, o[-300:])
-        argv = sh("ps -eo args | grep '[q]emu-system' | grep -i vault1 | head -1", 30)[1]
+        # the running QEMU carries the domain's id, not its name (same as qga_socket above)
+        argv = sh("ps -eo args | grep '[q]emu-system' | grep -F " + json.dumps(vid) + " | head -1", 30)[1].strip()
         save("vault-argv", argv)
         nonet = bool(argv) and "-netdev" not in argv and "virtio-net" not in argv and "e1000" not in argv
         m.check("vault_no_network", nonet, "the vault's QEMU has no network device: " + argv[:500])
