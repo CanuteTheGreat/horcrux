@@ -9,7 +9,7 @@
 use horcrux_common::{ContainerConfig, Error, Result};
 use horcrux_helper::client::{backend, HelperError};
 pub use horcrux_helper::proto::{
-    CmdArg, ContainerInfo, ContainerList, ContainerSpec, ContainerStats, Created, EngineCall,
+    CmdArg, ContainerInfo, ContainerList, MountFact, ContainerSpec, ContainerStats, Created, EngineCall,
     EngineEvent, EngineKind, EngineMount, EngineName, EngineVersion, EnvPair, ExecResult, ImageRef,
     ImageSummary, LabelKey, LabelPair, LogText, NetworkSpec, NetworkSummary, PortMap,
     VolumeSummary,

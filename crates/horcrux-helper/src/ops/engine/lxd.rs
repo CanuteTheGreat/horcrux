@@ -291,6 +291,7 @@ fn info(i: &Value, st: &Value) -> ContainerInfo {
         ip,
         networks: vec![],
         started_at: i["last_used_at"].as_str().map(str::to_string),
+        ..Default::default()
     }
 }
 

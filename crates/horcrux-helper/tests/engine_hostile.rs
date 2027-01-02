@@ -483,6 +483,25 @@ fn image_and_volume_inspect_read_only_and_keep_to_a_fixed_set_of_fields() {
     assert!(f.changed().is_empty());
 }
 
+#[test]
+fn inspect_tells_the_full_id_and_the_mounts_and_changes_nothing() {
+    let id = "ab".repeat(32);
+    let body = json!({"Id":id,"Name":"/web","State":{"Status":"running","Running":true,"Pid":42},
+        "Config":{"Image":"busybox","Labels":{"horcrux.managed":"1"}},"HostConfig":{},
+        "Mounts":[{"Type":"volume","Name":"data","Source":"/v/data/_data","Destination":"/data","Secret":"x"},
+                  {"Type":"bind","Source":"/srv/x","Destination":"/x"}],
+        "NetworkSettings":{"Networks":{}}})
+    .to_string();
+    let f = fake(move |_, _, _| (200, body.clone()));
+    let r = f.docker(json!({"verb":"inspect","name":"web"}));
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    assert_eq!(r.data["full_id"].as_str().unwrap().len(), 64);
+    assert_eq!(r.data["mounts"][0]["name"], "data");
+    assert_eq!(r.data["mounts"][1]["kind"], "bind");
+    assert!(r.data["mounts"][0].get("Secret").is_none());
+    assert!(f.changed().is_empty());
+}
+
 // ---- Incus ---------------------------------------------------------------------------------------------------------------
 
 fn incus_fake(config: Value, devices: Value) -> Fake {

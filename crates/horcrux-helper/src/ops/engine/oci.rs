@@ -373,7 +373,21 @@ fn info(ctx: &Ctx, v: &Value) -> ContainerInfo {
         .and_then(|t| t.get(..19))
         .map(parse_time)
         .unwrap_or(0);
+    let mounts: Vec<MountFact> = v["Mounts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(64)
+        .map(|m| MountFact {
+            kind: m["Type"].as_str().unwrap_or("").to_string(),
+            name: m["Name"].as_str().unwrap_or("").to_string(),
+            source: m["Source"].as_str().unwrap_or("").to_string(),
+            destination: m["Destination"].as_str().unwrap_or("").to_string(),
+        })
+        .collect();
     ContainerInfo {
+        full_id: v["Id"].as_str().unwrap_or("").to_string(),
+        mounts,
         id: short(v["Id"].as_str().unwrap_or("")),
         name: v["Name"]
             .as_str()

@@ -685,14 +685,11 @@ async fn docker_drop_new_blobs(before: &std::collections::HashSet<String>) {
 }
 
 async fn docker_running(name: &str) -> bool {
-    run(
-        Command::new("docker").args(["inspect", "-f", "{{.State.Running}}", name]),
-        "docker inspect",
-        Duration::from_secs(30),
-    )
-    .await
-    .map(|s| s.trim() == "true")
-    .unwrap_or(true)
+    super::engine::Engine::DOCKER
+        .inspect(name)
+        .await
+        .map(|i| i.running)
+        .unwrap_or(true)
 }
 
 /// Pause between two tries of a dump that met a passing state.
@@ -1423,12 +1420,7 @@ async fn install_docker_checkpoint(name: &str, dir: &Path) -> Result<()> {
         Duration::from_secs(30),
     )
     .await?;
-    let id = run(
-        Command::new("docker").args(["inspect", "--format", "{{.Id}}", name]),
-        "docker inspect",
-        Duration::from_secs(30),
-    )
-    .await?;
+    let id = super::engine::Engine::DOCKER.inspect(name).await?.full_id;
     let dest = PathBuf::from(root.trim())
         .join("containers")
         .join(id.trim())

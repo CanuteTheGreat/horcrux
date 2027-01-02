@@ -654,9 +654,28 @@ pub struct ContainerList {
     pub truncated: bool,
 }
 
+/// One mount of a container as the engine reports it (read only facts, not a request).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountFact {
+    /// `volume`, `bind`, `tmpfs`, ...
+    pub kind: String,
+    /// The volume name (volumes only).
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub source: String,
+    pub destination: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerInfo {
     pub id: String,
+    /// The engine's full id (64 hex characters for Docker and Podman; what a CRIU checkpoint names); empty for Incus and LXD.
+    #[serde(default)]
+    pub full_id: String,
+    /// What the container has mounted (volumes and host binds), as the engine reports them.
+    #[serde(default)]
+    pub mounts: Vec<MountFact>,
     pub name: String,
     pub state: String,
     #[serde(default)]

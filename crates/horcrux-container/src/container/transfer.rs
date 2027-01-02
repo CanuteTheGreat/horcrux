@@ -71,6 +71,29 @@ fn cli_of(rt: &ContainerRuntime) -> &'static str {
     }
 }
 
+fn engine_of(rt: &ContainerRuntime) -> super::engine::Engine {
+    use super::engine::Engine;
+    match rt {
+        ContainerRuntime::Podman => Engine::PODMAN,
+        ContainerRuntime::Lxd => Engine::LXD,
+        ContainerRuntime::Incus => Engine::INCUS,
+        _ => Engine::DOCKER,
+    }
+}
+
+/// The engine's mounts of a container, as the JSON objects the rest of this module reads (`Type`, `Name`, `Source`, `Destination`).
+async fn mounts_of(rt: &ContainerRuntime, name: &str) -> Result<Vec<serde_json::Value>> {
+    Ok(engine_of(rt)
+        .inspect(name)
+        .await?
+        .mounts
+        .into_iter()
+        .map(|m| {
+            serde_json::json!({"Type": m.kind, "Name": m.name, "Source": m.source, "Destination": m.destination})
+        })
+        .collect())
+}
+
 /// Is `id`/`name` valid as a path component here (the target builds paths
 /// from names it was sent).
 fn safe_name(n: &str) -> bool {
@@ -320,13 +343,11 @@ impl ContainerManager {
             ContainerRuntime::Docker | ContainerRuntime::Podman => {
                 let cli = cli_of(&c.runtime);
                 let podman_live = m.live && c.runtime == ContainerRuntime::Podman;
-                m.source_id = out_of(
-                    Command::new(cli).args(["inspect", "--format", "{{.Id}}", &c.name]),
-                    "inspect id",
-                )
-                .await
-                .ok()
-                .map(|t| t.trim().to_string());
+                m.source_id = engine_of(&c.runtime)
+                    .inspect(&c.name)
+                    .await
+                    .ok()
+                    .map(|i| i.full_id);
                 if m.live && c.runtime == ContainerRuntime::Docker {
                     self.save_container_state(id, &stage.join("ckpt"), timeout)
                         .await?;
@@ -350,13 +371,7 @@ impl ContainerManager {
                     self.stop_container(id).await?;
                 }
                 // Mounts: volumes travel, host bind mounts are host state.
-                let fmt = out_of(
-                    Command::new(cli).args(["inspect", "--format", "{{json .Mounts}}", &c.name]),
-                    "inspect mounts",
-                )
-                .await?;
-                let mounts: Vec<serde_json::Value> =
-                    serde_json::from_str(fmt.trim()).unwrap_or_default();
+                let mounts = mounts_of(&c.runtime, &c.name).await?;
                 for mt in mounts {
                     let ty = mt["Type"].as_str().unwrap_or("");
                     let src = mt["Source"].as_str().unwrap_or("").to_string();
@@ -392,11 +407,7 @@ impl ContainerManager {
                     c.rootfs.clone()
                 } else {
                     let t = format!("horcrux-move/{}:latest", c.name.to_lowercase());
-                    out_of(
-                        Command::new(cli).args(["commit", &c.name, &t]),
-                        "commit container filesystem",
-                    )
-                    .await?;
+                    engine_of(&c.runtime).commit(&c.name, &t).await?;
                     t
                 };
                 run(
@@ -464,8 +475,8 @@ impl ContainerManager {
         let r = self.delete_container(id).await;
         let _ = tokio::fs::remove_dir_all(stage).await;
         if let Some(tag) = image {
-            let _ = Command::new("docker").args(["rmi", &tag]).output().await;
-            let _ = Command::new("podman").args(["rmi", &tag]).output().await;
+            let _ = super::engine::Engine::DOCKER.remove_image(&tag, false).await;
+            let _ = super::engine::Engine::PODMAN.remove_image(&tag, false).await;
         }
         r
     }
@@ -588,32 +599,14 @@ impl ContainerManager {
                 // volume here and fill it from the bundle.
                 for mt in &m.mounts {
                     let Some(vol) = &mt.name else { continue };
-                    let have = Command::new("podman")
-                        .args(["volume", "inspect", vol])
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .status()
-                        .await
-                        .map(|s| s.success())
-                        .unwrap_or(false);
-                    if !have {
-                        out_of(
-                            Command::new("podman").args(["volume", "create", vol]),
-                            "create volume",
-                        )
-                        .await?;
+                    let podman = super::engine::Engine::PODMAN;
+                    if podman.volume_inspect(vol).await.is_err() {
+                        podman.volume_create(vol).await?;
                     }
-                    let mp = out_of(
-                        Command::new("podman").args([
-                            "volume",
-                            "inspect",
-                            "--format",
-                            "{{.Mountpoint}}",
-                            vol,
-                        ]),
-                        "inspect volume",
-                    )
-                    .await?;
+                    let mp = podman.volume_inspect(vol).await?["Mountpoint"]
+                        .as_str()
+                        .unwrap_or("")
+                        .to_string();
                     run(
                         Command::new("tar")
                             .args(["--numeric-owner", "--xattrs", "-xf"])
@@ -653,13 +646,7 @@ impl ContainerManager {
             .await?;
             // Volume data goes into the volumes the create made.
             if !m.mounts.is_empty() {
-                let fmt = out_of(
-                    Command::new(cli).args(["inspect", "--format", "{{json .Mounts}}", &cfg.name]),
-                    "inspect mounts",
-                )
-                .await?;
-                let here: Vec<serde_json::Value> =
-                    serde_json::from_str(fmt.trim()).unwrap_or_default();
+                let here = mounts_of(&cfg.runtime, &cfg.name).await?;
                 for mt in &m.mounts {
                     let Some(dst) = here
                         .iter()
@@ -687,11 +674,7 @@ impl ContainerManager {
                     // and mount sources by its id: point them at this one, or
                     // the restored processes land in a scope that is not the
                     // container's and it can never be checkpointed again.
-                    let new_id = out_of(
-                        Command::new(cli).args(["inspect", "--format", "{{.Id}}", &cfg.name]),
-                        "inspect id",
-                    )
-                    .await?;
+                    let new_id = engine_of(&cfg.runtime).inspect(&cfg.name).await?.full_id;
                     if let Some(old_id) = &m.source_id {
                         let n = rewrite_container_id(&stage.join("ckpt"), old_id, new_id.trim())?;
                         tracing::info!(
