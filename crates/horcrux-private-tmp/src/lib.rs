@@ -26,7 +26,9 @@ const TRIES: usize = 64;
 /// 64 random bits from the kernel. Falls back to /dev/urandom; if both fail the error is returned, never a guess.
 fn random64() -> io::Result<u64> {
     let mut b = [0u8; 8];
-    #[cfg(unix)]
+    // the libc crate has getrandom on Linux and Android only; macOS, iOS and the BSDs take the /dev/urandom way below
+    // (console clients build this crate for macOS and iOS: runs 76257, 76276)
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     {
         // SAFETY: the buffer is valid for 8 bytes for the whole call.
         let n = unsafe { libc::getrandom(b.as_mut_ptr().cast(), b.len(), 0) };
