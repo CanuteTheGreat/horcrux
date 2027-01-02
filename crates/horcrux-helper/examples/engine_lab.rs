@@ -41,8 +41,50 @@ fn e2e() {
     println!("engine calls passed, remote={remote}");
 }
 
+/// Containers made before the update (by the command line client, no Podman socket on the host): they are all there and controllable.
+fn podman_upgrade() {
+    use horcrux_helper::client;
+    use horcrux_helper::proto::{EngineCall, EngineKind, EngineName, Op};
+    let call = |c: EngineCall| {
+        client::backend().call(Op::Engine {
+            engine: EngineKind::Podman,
+            call: c,
+        })
+    };
+    let state = |n: &str| -> String {
+        let l = call(EngineCall::List { all: true }).unwrap();
+        l["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == n)
+            .map(|c| c["state"].as_str().unwrap().to_string())
+            .unwrap_or_default()
+    };
+    let name = |n: &str| EngineName::new(n).unwrap();
+    assert_eq!(state("old-web"), "exited");
+    assert_eq!(state("old-db"), "running");
+    call(EngineCall::Start {
+        name: name("old-web"),
+    })
+    .unwrap();
+    call(EngineCall::Stop {
+        name: name("old-db"),
+        timeout_secs: None,
+        force: false,
+        stateful: false,
+    })
+    .unwrap();
+    assert_eq!(state("old-web"), "running");
+    assert_eq!(state("old-db"), "exited");
+    println!("podman upgrade passed, remote={}", client::is_remote());
+}
+
 fn main() {
     let a: Vec<String> = std::env::args().collect();
+    if a.get(1).map(String::as_str) == Some("podman-upgrade") {
+        return podman_upgrade();
+    }
     if a.get(1).map(String::as_str) == Some("e2e") {
         return e2e();
     }

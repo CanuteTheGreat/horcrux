@@ -910,6 +910,21 @@ With a root API (`HORCRUX_HELPER` off) the same calls run in the API process aga
 
 Policy (`[engine]` table of `policy.toml`): `bind_roots`, `legacy_label`, `instances`, `docker_socket`, `podman_socket`, `incus_socket`, `lxd_socket`.
 
+### A missing, moved or stopped engine socket
+
+Before this round the API ran the engine's command line client. The Podman client needs no service at all, so a host that never enabled
+`podman.socket` ran containers anyway; a normal update must not break that. The helper therefore behaves per engine:
+
+| Engine | No socket | Socket file without a service behind it | Socket somewhere else (rootless, `DOCKER_HOST`) |
+|---|---|---|---|
+| Podman | **the helper starts `podman system service --time 120` itself**, on `<run_dir>/horcrux-podman/podman.sock` (directory of root, mode 0700, so nobody else reaches it); it ends by itself after 120 s without a request and the next call starts it again; a stale socket file is replaced. Under systemd the service is a transient unit `horcrux-podman-service` (KillMode=process, not inside the helper's sandbox: the helper's capability bounding set would be inherited by every container); under OpenRC a child of the helper. No permanent service, nothing to enable, nothing to migrate. Off with `podman_on_demand = false`. | replaced as stale | `podman_socket` under `[engine]`, or `CONTAINER_HOST` in the helper's own environment: then that choice is the answer and nothing is started |
+| Docker, Incus, LXD | the answer says "no docker socket on this host (looked at ...)" and what to do: `systemctl enable --now docker` or `rc-service docker start`, or set `docker_socket` (`incus_socket`, `lxd_socket`) under `[engine]` in `/etc/horcrux/helper/policy.toml` | "the docker service does not answer on its socket: start it (systemd: ...; OpenRC: ...)" | `<engine>_socket` under `[engine]`; `DOCKER_HOST` with a non-unix value means no local engine |
+
+The helper does not start Docker, Incus or LXD: those are daemons with state and the administrator's own configuration. These answers are
+`Failed` (shown as the operation's error text), never an internal error. Tests: `engine_hostile.rs` (on-demand start, idle end and restart, a
+foreign symlink as service directory refused, the messages), and the e2e (`helper_services_init_e2e.sh`): containers made before the update in a
+host without any Podman socket are listed, started and stopped through the helper, on systemd and OpenRC, switch on and off.
+
 ### Item d: `runtime_client.rs` (incus/lxc start, stop, `migration.stateful`)
 
 Decided: **moved into the helper.** The earlier reason to leave it ("the `incus-admin` group grants what the command needs, no root is involved") is wrong under the model above: `incus-admin` is a root-equivalent group, so an API account that is a member is not without root. The calls are now `engine` calls (`stop` with `force` or `stateful`, `start`, `instance_stateful`), refused for instances that neither carry the mark nor match `engine.instances`. The asynchronous operation of Incus is waited for inside the call (the helper follows `/1.0/operations/ID/wait`, at most the call's own time limit). Docker/Podman `ps` and `inspect` PID of the same facade are `list` and `inspect` calls.

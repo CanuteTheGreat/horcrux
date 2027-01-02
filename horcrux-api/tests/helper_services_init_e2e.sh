@@ -220,6 +220,70 @@ PY
 python3 /usr/local/bin/fake_engine.py >/dev/null 2>&1 &
 for _ in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/docker.sock ] && break; sleep 0.3; done
 test -S /var/run/docker.sock
+# an update of a host that never had a Podman socket: the containers were made by the command line client and live in Podman's own
+# storage (here: a state file); the helper has to start the API service itself, on a socket only root reaches, and control them all
+mkdir -p /var/lib/fakepodman
+cat > /usr/bin/podman <<'PY'
+#!/usr/bin/env python3
+import http.server, json, os, socketserver, sys
+ST = "/var/lib/fakepodman/state.json"
+a = sys.argv[1:]
+if a[:2] != ["system", "service"]:
+    sys.exit(125)
+open("/run/podman-starts", "a").write("start\n")
+path = a[-1][len("unix://"):]
+idle = int(a[a.index("--time") + 1])
+def load(): return json.load(open(ST))
+def cid(n): return n.encode().hex().ljust(64, "0")
+def find(c, x):
+    for n in c:
+        if x in (n, cid(n)): return n
+def save(c): json.dump(c, open(ST, "w"))
+class H(http.server.BaseHTTPRequestHandler):
+    def _send(self, code, body=b""):
+        self.send_response(code); self.send_header("Content-Length", str(len(body))); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(body)
+    def do_GET(self):
+        p = self.path.split("?")[0]
+        c = load()
+        if p == "/_ping": return self._send(200, b"OK")
+        if p == "/version": return self._send(200, b'{"Version":"5.0","ApiVersion":"1.41"}')
+        if p == "/containers/json":
+            return self._send(200, json.dumps([{"Id": cid(n), "Names": [n], "State": s, "Image": "busybox", "Created": 1, "Labels": {"horcrux.id": n}, "Ports": []} for n, s in c.items()]).encode())
+        if p.startswith("/containers/") and p.endswith("/json"):
+            n = find(c, p.split("/")[2])
+            if n:
+                return self._send(200, json.dumps({"Id": cid(n), "Name": "/" + n, "State": {"Status": c[n], "Running": c[n] == "running"}, "Config": {"Labels": {"horcrux.id": n}}, "HostConfig": {}, "Mounts": []}).encode())
+        self._send(404, b'{"message":"no such container"}')
+    def do_POST(self):
+        p = self.path.split("?")[0].split("/")
+        c = load()
+        n = find(c, p[2]) if len(p) == 4 else None
+        if n and p[1] == "containers" and p[3] in ("start", "stop"):
+            c[n] = "running" if p[3] == "start" else "exited"; save(c); return self._send(204)
+        self._send(404, b'{"message":"no such container"}')
+    def log_message(self, *x): pass
+class S(socketserver.UnixStreamServer):
+    timeout = idle
+    def get_request(self):
+        r, _ = super().get_request(); return r, ("local", 0)
+    def handle_timeout(self): os.unlink(path); sys.exit(0)
+s = S(path, H)
+while True: s.handle_request()
+PY
+chmod 755 /usr/bin/podman
+podman_seed() { echo '{"old-web": "exited", "old-db": "running"}' > /var/lib/fakepodman/state.json; }
+podman_stop_service() {
+    [ "$mode" = systemd ] && systemctl stop horcrux-podman-service 2>/dev/null || true
+    pkill -f '[p]odman system service' || true
+    sleep 1
+    rm -f /run/horcrux-podman/podman.sock
+}
+podman_checks() { # the service is the helper's own, in a root-only directory
+    test "$(stat -c %a /run/horcrux-podman)" = 700
+    test "$(stat -c %U /run/horcrux-podman)" = root
+    test -S /run/horcrux-podman/podman.sock
+    test "$(wc -l < /run/podman-starts)" = 1
+}
 engine_checks() { # $1 = number of changing requests the engine saw in this run
     test "$(wc -l < /run/engine.log)" = "$1"
 }
@@ -252,6 +316,11 @@ for install in new upgrade; do
     HORCRUX_HELPER=off /usr/bin/engine_lab e2e
     engine_checks 3
     : > /run/engine.log
+    test ! -e /run/podman/podman.sock
+    podman_seed; : > /run/podman-starts
+    HORCRUX_HELPER=off /usr/bin/engine_lab podman-upgrade
+    podman_checks
+    podman_stop_service
     echo 'services = ["corosync"]' >> "$conf/policy.toml"
     echo 'interface_addresses = ["hxbr0 192.0.2.1/24"]' >> "$conf/policy.toml"
     echo 'directory_domains = ["corp.example.com"]' >> "$conf/policy.toml"
@@ -282,6 +351,10 @@ for install in new upgrade; do
     runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/engine_lab e2e
     engine_checks 1
     : > /run/engine.log
+    podman_seed; : > /run/podman-starts
+    runuser -u horcrux -- env HORCRUX_HELPER=on /usr/bin/engine_lab podman-upgrade
+    podman_checks
+    podman_stop_service
     helper stop
     rm -f /run/horcrux-helper/helper.sock
     HORCRUX_HELPER=off /usr/bin/service_lab

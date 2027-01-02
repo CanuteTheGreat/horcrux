@@ -125,3 +125,6 @@ api_user = "horcrux"
 # legacy_label  = true          # a container with only the older horcrux.id label counts as Horcrux's
 # instances     = []            # Incus/LXD instances an administrator made that may be started and stopped, e.g. ["web*"]
 # docker_socket = "/var/run/docker.sock"
+# podman_on_demand  = true      # no Podman socket: the helper starts `podman system service` itself (root-only socket, ends when idle)
+# podman_idle_secs  = 120
+# podman_program    = "/usr/bin/podman"

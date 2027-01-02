@@ -549,3 +549,173 @@ fn incus_create_takes_an_image_and_two_limits_only() {
     assert_eq!(f.call("incus", json!({"verb":"create","spec":{"name":"c9","image":"images:debian/12","memory_mb":256,"cpus":1}})).code, Code::Ok);
     assert_eq!(f.changed(), ["POST /1.0/instances"]);
 }
+
+// ---------------------------------------------------------------- no socket: the engine's service is missing, moved or stopped
+
+fn bare_ctx(dir: &std::path::Path) -> Ctx {
+    let mut ctx = Ctx::new(Policy::builtin());
+    ctx.policy.run_dir = dir.to_path_buf();
+    ctx
+}
+
+fn engine_call(ctx: &Ctx, engine: &str) -> Reply {
+    execute(
+        ctx,
+        Request {
+            v: VERSION,
+            id: 1,
+            call: serde_json::from_value(
+                json!({"op":"engine","engine":engine,"call":{"verb":"version"}}),
+            )
+            .unwrap(),
+        },
+    )
+}
+
+/// A fake `podman`: `podman system service --time N unix://PATH` serves /_ping and /version, counts its starts, ends when idle.
+fn fake_podman(dir: &std::path::Path) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .ok()?;
+    let p = dir.join("podman");
+    let starts = dir.join("starts");
+    std::fs::write(
+        &p,
+        format!(
+            r#"#!/usr/bin/env python3
+import socket, sys, os
+idle = int(sys.argv[4]); path = sys.argv[5][len("unix://"):]
+open({starts:?}, "a").write("start\n")
+s = socket.socket(socket.AF_UNIX); s.bind(path); s.listen(5); s.settimeout(idle or None)
+while True:
+    try:
+        c, _ = s.accept()
+    except socket.timeout:
+        os.unlink(path); sys.exit(0)
+    d = c.recv(65536).decode(errors="replace")
+    body = '{{"Version":"5.0.0","ApiVersion":"1.41"}}' if "/version" in d else "OK"
+    c.sendall(("HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)).encode()); c.close()
+"#
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    Some(p)
+}
+
+fn host_has_podman_socket() -> bool {
+    std::path::Path::new("/run/podman/podman.sock").exists()
+        || std::env::var("CONTAINER_HOST").is_ok()
+        || std::env::var("XDG_RUNTIME_DIR")
+            .is_ok_and(|d| std::path::Path::new(&d).join("podman/podman.sock").exists())
+}
+
+#[test]
+fn podman_without_a_socket_is_started_on_demand_in_a_root_only_directory_and_ends_when_idle() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let Some(prog) = fake_podman(dir.path()) else {
+        return;
+    };
+    if host_has_podman_socket() {
+        return;
+    }
+    let mut ctx = bare_ctx(dir.path());
+    ctx.policy.engine.podman_program = Some(prog);
+    ctx.policy.engine.podman_idle_secs = 1;
+    let r = engine_call(&ctx, "podman");
+    assert_eq!(r.code, Code::Ok, "{r:?}");
+    let d = dir.path().join("horcrux-podman");
+    assert_eq!(
+        std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    // a second call reuses the running service
+    assert_eq!(engine_call(&ctx, "podman").code, Code::Ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        1
+    );
+    // idle: it ends by itself and the next call starts it again (the stale socket is replaced)
+    std::thread::sleep(std::time::Duration::from_millis(2500));
+    assert_eq!(engine_call(&ctx, "podman").code, Code::Ok);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("starts"))
+            .unwrap()
+            .lines()
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn the_podman_service_directory_is_not_followed_when_it_is_somebody_elses_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let Some(prog) = fake_podman(dir.path()) else {
+        return;
+    };
+    if host_has_podman_socket() {
+        return;
+    }
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, dir.path().join("horcrux-podman")).unwrap();
+    let mut ctx = bare_ctx(dir.path());
+    ctx.policy.engine.podman_program = Some(prog);
+    let r = engine_call(&ctx, "podman");
+    assert_eq!(r.code, Code::Refused, "{r:?}");
+    assert!(
+        !dir.path().join("starts").exists(),
+        "the fake podman must not have run"
+    );
+}
+
+#[test]
+fn a_missing_engine_says_what_to_do_on_both_init_systems() {
+    let dir = tempfile::tempdir().unwrap();
+    for (eng, key) in [("docker", "docker"), ("incus", "incus"), ("lxd", "lxd")] {
+        let mut ctx = bare_ctx(dir.path());
+        let gone = Some(dir.path().join("gone.sock"));
+        match key {
+            "docker" => ctx.policy.engine.docker_socket = gone,
+            "incus" => ctx.policy.engine.incus_socket = gone,
+            _ => ctx.policy.engine.lxd_socket = gone,
+        }
+        let r = engine_call(&ctx, eng);
+        assert_eq!(r.code, Code::Failed, "{r:?}");
+        let m = format!("{r:?}");
+        assert!(m.contains(&format!("no {eng} socket on this host")), "{m}");
+        assert!(m.contains("rc-service") && m.contains("policy.toml"), "{m}");
+    }
+    // Podman with on-demand switched off or no program: the same kind of answer
+    let mut ctx = bare_ctx(dir.path());
+    ctx.policy.engine.podman_on_demand = false;
+    if !host_has_podman_socket() {
+        let m = format!("{:?}", engine_call(&ctx, "podman"));
+        assert!(
+            m.contains("no podman socket on this host") && m.contains("systemctl"),
+            "{m}"
+        );
+    }
+}
+
+#[test]
+fn a_stopped_engine_with_a_leftover_socket_is_told_apart() {
+    let dir = tempfile::tempdir().unwrap();
+    let sock = dir.path().join("docker.sock");
+    drop(UnixListener::bind(&sock).unwrap()); // the file stays, nobody listens
+    let mut ctx = bare_ctx(dir.path());
+    ctx.policy.engine.docker_socket = Some(sock);
+    let r = engine_call(&ctx, "docker");
+    assert_eq!(r.code, Code::Failed, "{r:?}");
+    let m = format!("{r:?}");
+    assert!(
+        m.contains("does not answer") && m.contains("rc-service docker start"),
+        "{m}"
+    );
+}

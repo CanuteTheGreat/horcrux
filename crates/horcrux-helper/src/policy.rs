@@ -36,6 +36,19 @@ pub struct EnginePolicy {
     pub incus_socket: Option<PathBuf>,
     #[serde(default)]
     pub lxd_socket: Option<PathBuf>,
+    /// No Podman socket on the host: the helper starts `podman system service` itself (socket in a root-only directory below
+    /// `run_dir`, ends by itself after `podman_idle_secs` without a request), as the command line client worked without a service.
+    #[serde(default = "d_true")]
+    pub podman_on_demand: bool,
+    #[serde(default = "d_podman_idle")]
+    pub podman_idle_secs: u32,
+    /// The podman program (default: `podman` from the helper's PATH).
+    #[serde(default)]
+    pub podman_program: Option<PathBuf>,
+}
+
+fn d_podman_idle() -> u32 {
+    120
 }
 
 fn d_engine_bind_roots() -> Vec<PathBuf> {
@@ -60,6 +73,9 @@ impl Default for EnginePolicy {
             podman_socket: None,
             incus_socket: None,
             lxd_socket: None,
+            podman_on_demand: true,
+            podman_idle_secs: d_podman_idle(),
+            podman_program: None,
         }
     }
 }

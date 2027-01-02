@@ -51,7 +51,13 @@ impl Api {
             Duration::from_secs(secs),
             LIMIT,
         )
-        .map_err(|e| OpError::failed(format!("{}: {e}", self.kind.name())))
+        .map_err(|e| {
+            OpError::failed(format!(
+                "{}: {e}{}",
+                self.kind.name(),
+                super::down_hint(self.kind, &e)
+            ))
+        })
     }
 
     /// A request that must answer 2xx; the JSON body (`Null` when empty or not JSON).

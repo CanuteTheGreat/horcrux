@@ -21,6 +21,7 @@
 mod http;
 mod lxd;
 mod oci;
+mod podman;
 
 use super::{Ctx, OpError, OpResult};
 use crate::proto::{EngineCall, EngineKind};
@@ -83,12 +84,81 @@ fn socket(ctx: &Ctx, kind: EngineKind) -> Result<PathBuf, OpError> {
         EngineKind::Lxd => (&e.lxd_socket, Engine::Lxd),
     };
     // the helper's own environment (root-owned unit), never the caller's
+    let env = |k: &str| std::env::var(k).ok();
     let cands = match over {
         Some(p) => vec![p.clone()],
-        None => socket_candidates(eng, &|k| std::env::var(k).ok(), 0),
+        None => socket_candidates(eng, &env, 0),
     };
-    cands
-        .into_iter()
+    if let Some(p) = cands
+        .iter()
         .find(|p| std::fs::metadata(p).is_ok_and(|m| m.file_type().is_socket()))
-        .ok_or_else(|| OpError::failed(format!("no {} socket on this host", kind.name())))
+    {
+        return Ok(p.clone());
+    }
+    // Podman needs no service of its own for the command line client; the helper keeps that true: it starts the API service for
+    // itself, on a socket in a root-only directory, and the service ends by itself when idle. Not when the operator named a socket
+    // or a remote host (then the operator's choice is the answer).
+    if kind == EngineKind::Podman
+        && over.is_none()
+        && e.podman_on_demand
+        && env("CONTAINER_HOST").is_none_or(|h| h.is_empty())
+    {
+        return podman::service(ctx);
+    }
+    Err(missing(kind, &cands, over.is_some()))
+}
+
+/// The answer when no socket exists: what it means and what to do, for both init systems.
+fn missing(kind: EngineKind, looked: &[PathBuf], named: bool) -> OpError {
+    let n = kind.name();
+    let at = if looked.is_empty() {
+        "the environment names no local unix socket".to_string()
+    } else {
+        format!(
+            "looked at {}",
+            looked
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let how = if named {
+        format!(
+            "the socket named under [engine] in /etc/horcrux/helper/policy.toml does not exist: start the service (systemd: systemctl start {n}; OpenRC: rc-service {n} start) or correct the path"
+        )
+    } else {
+        format!(
+            "{} is not installed or not started (systemd: systemctl enable --now {n}; OpenRC: rc-service {n} start; rootless or moved sockets: set {n}_socket under [engine] in /etc/horcrux/helper/policy.toml)",
+            n.to_uppercase_first()
+        )
+    };
+    OpError::failed(format!("no {n} socket on this host ({at}): {how}"))
+}
+
+trait UpperFirst {
+    fn to_uppercase_first(&self) -> String;
+}
+impl UpperFirst for str {
+    fn to_uppercase_first(&self) -> String {
+        let mut c = self.chars();
+        c.next()
+            .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+            .unwrap_or_default()
+    }
+}
+
+/// The hint added to a failed connection: the socket is there but nobody answers, or the caller may not use it.
+pub(super) fn down_hint(kind: EngineKind, e: &std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    let n = kind.name();
+    match e.kind() {
+        ConnectionRefused | NotFound | ConnectionReset | BrokenPipe => format!(
+            "; the {n} service does not answer on its socket: start it (systemd: systemctl start {n}; OpenRC: rc-service {n} start)"
+        ),
+        PermissionDenied => format!(
+            "; the helper may not use the {n} socket (check its owner and mode, or the socket path under [engine] in /etc/horcrux/helper/policy.toml)"
+        ),
+        _ => String::new(),
+    }
 }
