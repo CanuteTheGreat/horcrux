@@ -1077,6 +1077,12 @@ async fn get_child_datasets(parent: &str) -> Result<Vec<String>> {
     Ok(datasets)
 }
 
+/// Without ZFS there are no child datasets: a recursive schedule covers the target itself.
+#[cfg(not(feature = "nas-zfs"))]
+async fn get_child_datasets(parent: &str) -> Result<Vec<String>> {
+    Ok(vec![parent.to_string()])
+}
+
 /// Create recursive snapshot
 pub async fn create_recursive_snapshot(dataset: &str, name: &str) -> Result<Vec<NasSnapshot>> {
     #[cfg(feature = "nas-zfs")]

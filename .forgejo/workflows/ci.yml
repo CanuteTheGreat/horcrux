@@ -75,6 +75,7 @@ jobs:
       rust: ${{ steps.p.outputs.rust }}
       app: ${{ steps.p.outputs.app }}
       heavy: ${{ steps.p.outputs.heavy }}
+      features: ${{ steps.p.outputs.features }}
       dup: ${{ steps.p.outputs.dup }}
       tier: ${{ steps.p.outputs.tier }}
       client: ${{ steps.p.outputs.client }}
@@ -92,13 +93,13 @@ jobs:
           TOKEN: ${{ github.token }}
           LANDING: ${{ github.event.inputs.landing }}
         run: |
-          rust=true; app=true; heavy=true; dup=false; client=false
+          rust=true; app=true; heavy=true; features=true; dup=false; client=false
           ORIG_EVENT=$EVENT
           # a landing dispatch (ff-merge-when-green.sh) is planned like a branch push of the same head, tier full
           [ "$EVENT" = workflow_dispatch ] && [ "${LANDING:-}" = true ] && EVENT=push
           case "$EVENT" in
             schedule)
-              if [ "$(date -u +%u)" != 1 ]; then heavy=false; app=false; fi ;;
+              if [ "$(date -u +%u)" != 1 ]; then heavy=false; features=false; app=false; fi ;;
             workflow_dispatch) ;;
             push|pull_request)
               case "$REF" in refs/tags/*) ;; *)
@@ -142,6 +143,8 @@ jobs:
                   files=$(git diff --name-only "$base" HEAD 2>/dev/null) && {
                     if grep -qE '^(gentoo/|Dockerfile|\.dockerignore|Cargo\.toml$|Cargo\.lock$|\.forgejo/workflows/ci\.yml$)' <<<"$files"; then heavy=true; else heavy=false; fi
                     [ "$client" = true ] && heavy=false
+                    features=$heavy
+                    [ "$heavy" = true ] || [ "$client" = true ] || features=$(python3 -I ci/needs-feature-builds.py "$base" HEAD || echo true)
                   }
                 fi
               ;; esac
@@ -168,11 +171,12 @@ jobs:
           tier=full
           if [ "$ORIG_EVENT" = push ] && [ "${REF#refs/heads/}" != "$REF" ] && [ "$REF" != refs/heads/main ] \
              && ! git log -1 --format=%B HEAD | grep -qiF '[ci full]'; then tier=light; fi
-          echo "event=$ORIG_EVENT landing=${LANDING:-} heavy=$heavy dup=$dup rust=$rust app=$app client=$client tier=$tier"
+          echo "event=$ORIG_EVENT landing=${LANDING:-} heavy=$heavy features=$features dup=$dup rust=$rust app=$app client=$client tier=$tier"
           echo "tier=$tier" >> "$GITHUB_OUTPUT"
           echo "rust=$rust" >> "$GITHUB_OUTPUT"
           echo "app=$app" >> "$GITHUB_OUTPUT"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+          echo "features=$features" >> "$GITHUB_OUTPUT"
           echo "dup=$dup" >> "$GITHUB_OUTPUT"
           echo "client=$client" >> "$GITHUB_OUTPUT"
 
@@ -2142,7 +2146,7 @@ jobs:
     timeout-minutes: 170  # runner limit is 3 h; no fixed short cap (time limits inside tests scale with host load): ci/job-stall-guard.sh ends a job with no progress for 20 min
     container: catthehacker/ubuntu:act-26.04
     needs: [check, plan]
-    if: needs.plan.outputs.heavy == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
+    if: needs.plan.outputs.features == 'true' && needs.plan.outputs.dup != 'true' && needs.plan.outputs.tier != 'light'
     steps:
       - uses: actions/checkout@v4
       - name: Job stall guard (no output, CPU or file change for 20 min ends the job, naming the last step)

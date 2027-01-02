@@ -5,7 +5,9 @@
 use crate::nas::privops;
 use crate::nas::shares::{AclEntry, AclFlags, AclPermissions, AclType};
 use horcrux_common::{Error, Result};
-use horcrux_helper::proto::{AclChange, Nfs4AclSpec, PosixAclSpec};
+#[cfg(feature = "nas-zfs")]
+use horcrux_helper::proto::Nfs4AclSpec;
+use horcrux_helper::proto::{AclChange, PosixAclSpec};
 
 fn posix(spec: &str) -> Result<PosixAclSpec> {
     PosixAclSpec::new(spec).map_err(|e| Error::Validation(e.to_string()))
