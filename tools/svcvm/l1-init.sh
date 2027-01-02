@@ -191,16 +191,16 @@ import json
 d=json.load(open('$RUN/usb-devices.json'))
 for x in d['devices']:
     if '$1' in x['key'] and x.get('pending'): print(x['pending']); break" 2>/dev/null; }
-PA=$(pid_of KBDA); PB=$(pid_of KBDB); PD=$(pid_of DISK1); PC=$(pid_of KBDC)
+PA=$(pid_of KBDA); PB=$(pid_of KBDB); PD=$(pid_of DISK1); PC=$(pid_of KBDC)   # PD stays empty: a stick never gets a driver in the USB VM and is never asked about here
 say usb-prompts "kbda=$PA kbdb=$PB disk=$PD kbdc=$PC"
-# the owner: A yes, B no, the disk to work1 read-only; a keyboard may not be given to a domain, the disk may not be given to the host or to nobody
-horcrux svcvm allow $PA --domain work1 > /tmp/r1.txt 2>&1; say refuse-keyboard-to-domain "$? $(tr '\n' ' ' < /tmp/r1.txt | cut -c1-120)"
-horcrux svcvm allow $PD --domain host > /tmp/r2.txt 2>&1; say refuse-storage-to-host "$? $(tr '\n' ' ' < /tmp/r2.txt | cut -c1-120)"
-horcrux svcvm allow $PD > /tmp/r3.txt 2>&1; say refuse-storage-without-domain "$? $(tr '\n' ' ' < /tmp/r3.txt | cut -c1-120)"
+# the owner: A yes, B no; a stick is not asked about in this flow (it goes to a domain only through "svcvm forward")
 horcrux svcvm allow $PA > /dev/null 2>&1; say allow-kbda "$?"
 horcrux svcvm deny $PB > /dev/null 2>&1; say deny-kbdb "$?"
-horcrux svcvm allow $PD --domain work1 --read-only > /dev/null 2>&1; say allow-disk-to-work1 "$?"
-wait_for 40 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=DISK1 auth=1'"
+horcrux svcvm forward "$(python3 -c "
+import json
+d=json.load(open('$RUN/usb-devices.json'))
+print([x['key'] for x in d['devices'] if 'KBDA' in x['key']][0])")" --domain work1 > /tmp/r1.txt 2>&1; say refuse-keyboard-forward "$? $(tr '\n' ' ' < /tmp/r1.txt | cut -c1-140)"
+wait_for 40 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=KBDA auth=1'"
 sleep 3
 say usb-after-answer "$(last_state)"
 say usb-devices-doc "$(jq_ $RUN/usb-devices.json "' '.join(x['key'].split(':')[2].split('@')[0]+'='+x['decision']+'/'+str(x['target']) for x in d['devices'])")"
@@ -210,12 +210,12 @@ sleep 3
 say usb-after-timeout "$(last_state)"
 say usb-timeout-pending "$(jq_ $RUN/usb-devices.json "len(d['pending'])")"
 say usb-timeout-audit "$(grep -c 'prompt-timeout-denied' $ST/audit.jsonl)"
-DKEY=$(python3 -c "
+KKEY=$(python3 -c "
 import json
 d=json.load(open('$RUN/usb-devices.json'))
-print([x['key'] for x in d['devices'] if 'DISK1' in x['key']][0])")
-horcrux svcvm revoke "$DKEY" > /dev/null 2>&1; say revoke-disk "$?"
-wait_for 30 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=DISK1 auth=0'"
+print([x['key'] for x in d['devices'] if 'KBDA' in x['key']][0])")
+horcrux svcvm revoke "$KKEY" > /dev/null 2>&1; say revoke-kbda "$?"
+wait_for 30 bash -c "last=\$(grep 'OCCU|state|' $LOG/usbvm-console.log | tail -1); echo \"\$last\" | grep -q 'serial=KBDA auth=0'"
 sleep 2
 say usb-after-revoke "$(last_state)"
 fi

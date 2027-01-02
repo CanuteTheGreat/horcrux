@@ -106,17 +106,16 @@ if phase("usb"):
     chk("new_keyboard_asks.all-new-devices-seen-and-held", all(k in seen for k in ("KBDA", "KBDB", "DISK1")) and "hold" in seen, seen)
     before = g("usb-before-answer") or ""
     chk("new_keyboard_asks.nothing-bound-before-the-owner-answers", before != "" and not re.search(r"serial=(KBD|DISK)\w* auth=1", before) and "bound=0" in before and re.search(r"input=0 sd=0", before), before)
-    chk("new_keyboard_asks.prompts-for-keyboards-disk-and-hub-keyboard", all(re.search(rf"{k}=\S+", g("usb-prompts") or "") for k in ("kbda", "kbdb", "disk")), g("usb-prompts"))
-    chk("keyboards_never_go_to_a_domain", rc("refuse-keyboard-to-domain") != 0, g("refuse-keyboard-to-domain"))
-    chk("storage_goes_to_one_chosen_domain.not-to-the-host-not-to-nobody", rc("refuse-storage-to-host") != 0 and rc("refuse-storage-without-domain") != 0, f"{g('refuse-storage-to-host')} / {g('refuse-storage-without-domain')}")
-    chk("owner-answers-accepted", g("allow-kbda") == "0" and g("deny-kbdb") == "0" and g("allow-disk-to-work1") == "0", f"{g('allow-kbda')} {g('deny-kbdb')} {g('allow-disk-to-work1')}")
+    chk("new_keyboard_asks.prompts-for-keyboards-disk-and-hub-keyboard", all(re.search(rf"{k}=\S+", g("usb-prompts") or "") for k in ("kbda", "kbdb")), g("usb-prompts"))
+    chk("keyboards_never_go_to_a_domain", rc("refuse-keyboard-forward") != 0, g("refuse-keyboard-forward"))
+    chk("storage_gets_no_driver_in_the_usb_vm.no-prompt-for-the-stick", re.search(r"disk=(\s|$)", g("usb-prompts") or "") is not None, g("usb-prompts"))
+    chk("owner-answers-accepted", g("allow-kbda") == "0" and g("deny-kbdb") == "0", f"{g('allow-kbda')} {g('deny-kbdb')}")
     after = g("usb-after-answer") or ""
-    chk("approved_device_binds_in_the_usb_vm", "serial=KBDA auth=1" in after and re.search(r"serial=KBDA auth=1 bound=[1-9]", after) and "serial=DISK1 auth=1" in after, after)
+    chk("approved_device_binds_in_the_usb_vm", "serial=KBDA auth=1" in after and re.search(r"serial=KBDA auth=1 bound=[1-9]", after) and "serial=DISK1 auth=0" in after, after)
     chk("denied_keyboard_stays_dead", re.search(r"serial=KBDB auth=0 bound=0", after) is not None, after)
     chk("unanswered_keyboard_behind_the_hub_stays_dead", re.search(r"serial=KBDC auth=0 bound=0", after) is not None, after)
-    chk("storage_grant_recorded_for_work1_read_only", "DISK1" in (g("usb-devices-doc") or "") and "work1" in (g("usb-devices-doc") or ""), g("usb-devices-doc"))
     chk("timeout_is_deny", num("usb-timeout-pending") == 0 and num("usb-timeout-audit") >= 1 and re.search(r"serial=KBDC auth=0", g("usb-after-timeout") or ""), f"pending={g('usb-timeout-pending')} audit={g('usb-timeout-audit')} {g('usb-after-timeout')}")
-    chk("revoke_deauthorizes", g("revoke-disk") == "0" and re.search(r"serial=DISK1 auth=0", g("usb-after-revoke") or "") is not None, f"{g('revoke-disk')} {g('usb-after-revoke')}")
+    chk("revoke_deauthorizes", g("revoke-kbda") == "0" and re.search(r"serial=KBDA auth=0", g("usb-after-revoke") or "") is not None, f"{g('revoke-kbda')} {g('usb-after-revoke')}")
 if phase("contain"):
     chk("usb_vm_crash_contained.restarted-with-memory", g("crash-restarted") == "yes" and num("crash-kbda-remembered") >= 1 and num("crash-kbdb-still-denied") >= 1, f"{g('crash-restarted')} {g('crash-state')}")
     chk("usb_vm_crash_contained.unanswered-asks-again", num("crash-kbdc-asks-again") >= 1, g("crash-kbdc-asks-again"))
