@@ -100,7 +100,7 @@ A new keyboard asks you first; a disk goes to one domain only. See [OCCLUMENCY-U
 
 ## 6. Domains from a template
 
-A template is a disk image (qcow2 or raw) with your guest OS. [DOMAINS.md](DOMAINS.md) says how the guest has to mount its home volume (the second disk).
+A template is a disk image (qcow2 or raw) with your guest OS; no template is published. `tools/domains-real/build-template.sh desktop v1 OUT.qcow2` in the repository builds a working one (Debian 13 cloud image with XFCE and LightDM, and the home-volume mount done). [DOMAINS.md](DOMAINS.md) says how the guest has to mount its home volume (the second disk).
 
 ```sh step
 horcrux domain template add desktop /var/lib/horcrux/templates/desktop.qcow2

@@ -368,7 +368,7 @@ def define(args):
         m.phase("domains from a template")
         ok, o = fetch("desktop-v1.qcow2", "/var/lib/horcrux/templates/desktop.qcow2", 3600)
         m.check("template-fetched", ok, o[-200:])
-        m.note("LAB-template", True, "the desktop template is built by tools/domains-real/build-template.sh (Debian 13 cloud image + XFCE + LightDM); the docs name no published template")
+        m.note("template-source", True, "the guide takes any qcow2 or raw guest image; the desktop template is built before the run by the repo's own tools/domains-real/build-template.sh (Debian 13 cloud image, XFCE, LightDM) and downloaded into the host; no template is published")
         for cmd, name in (("horcrux domain template add desktop /var/lib/horcrux/templates/desktop.qcow2", "template-add"),
                           ("horcrux domain new work1 --class work --template desktop --zone work --memory-mb 1536", "domain-new-work1"),
                           ("horcrux domain new personal1 --class personal --template desktop --zone personal --memory-mb 1536", "domain-new-personal1"),

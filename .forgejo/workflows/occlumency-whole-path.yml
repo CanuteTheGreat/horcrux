@@ -60,9 +60,15 @@ jobs:
         run: |
           curl -fsSL --retry 3 -o /tmp/image.iso 'https://github.com/CanuteTheGreat/horcrux/releases/download/daily/horcrux-server-${{ matrix.init }}-daily-x86_64.iso'
           ls -l /tmp/image.iso; sha256sum /tmp/image.iso
+      - name: Build the desktop template with tools/domains-real/build-template.sh (Debian 13 cloud image, XFCE, LightDM, home volume mount)
+        if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
+        run: |
+          mkdir -p /tmp/serve
+          bash tools/domains-real/build-template.sh desktop v1 /tmp/serve/desktop-v1.qcow2 /tmp/debian-13-generic-amd64.qcow2
+          ls -l /tmp/serve
       - name: Walk the guide
         if: ${{ github.event.inputs.only == '' || github.event.inputs.only == matrix.init }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_whole_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg stop_after="${{ github.event.inputs.stop_after || 'update2' }}" --out $OUT/${{ matrix.init }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/occlumency_whole_path.py --arg iso=/tmp/image.iso --arg cpus=4 --arg mem=5120 --arg serve=/tmp/serve --arg stop_after="${{ github.event.inputs.stop_after || 'update2' }}" --out $OUT/${{ matrix.init }}
       - name: Evidence (always)
         if: ${{ always() && (github.event.inputs.only == '' || github.event.inputs.only == matrix.init) }}
         run: |

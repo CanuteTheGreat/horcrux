@@ -67,6 +67,10 @@ class UpdateFirst(unittest.TestCase):
         g = open(os.path.join(ROOT, "docs/OCCLUMENCY-QUICKSTART.md")).read()
         self.assertLess(g.index("horcrux updates set --track daily --updates all"), g.index("--oneshot --update $(qlist -IC"))
 
+    def test_the_lane_builds_the_desktop_template_before_the_walk(self):
+        self.assertLess(WF.index("tools/domains-real/build-template.sh desktop v1 /tmp/serve/desktop-v1.qcow2"), WF.index("scenarios/occlumency_whole_path.py"))
+        self.assertIn("--arg serve=/tmp/serve", WF)
+
 
 if __name__ == "__main__":
     unittest.main()
