@@ -105,9 +105,6 @@
   "privilege": "Privilege { privilege: SysAudit, path: \"/\" }",
   "route": "GET /api/backup-targets",
   "web": {
-    "ui2/pages/backups/add.rs#list_backup_targets": [
-      "value=\"\"",
-      "value=\"256\""
-    ]
+    "ui2/pages/backups/targets.rs#list_backup_targets": []
   }
 }

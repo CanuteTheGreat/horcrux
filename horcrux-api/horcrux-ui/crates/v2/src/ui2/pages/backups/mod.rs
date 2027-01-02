@@ -11,6 +11,7 @@ pub mod offsite;
 pub mod overview;
 pub mod retention;
 pub mod snapshots;
+pub mod targets;
 pub mod updates;
 pub mod verify;
 

@@ -4,5 +4,7 @@
   "open": "P2",
   "privilege": "Privilege { privilege: DatastoreAllocate, path: \"/storage\" }",
   "route": "DELETE /api/san/targets/:id",
-  "web": {}
+  "web": {
+    "ui2/pages/backups/targets.rs#delete_target": []
+  }
 }

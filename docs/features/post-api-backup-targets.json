@@ -155,9 +155,6 @@
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "POST /api/backup-targets",
   "web": {
-    "ui2/pages/backups/add.rs#add_backup_target": [
-      "value=\"\"",
-      "value=\"256\""
-    ]
+    "ui2/pages/backups/targets.rs#add_backup_target": []
   }
 }

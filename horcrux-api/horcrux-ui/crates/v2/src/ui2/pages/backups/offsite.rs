@@ -7,9 +7,9 @@ use super::super::super::{clock, fmt};
 use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
-    add_backup_pull, delete_backup_pull, delete_backup_target, list_backup_pulls, list_copies,
-    list_target_backups, prune_backup_target, restore_from_target, run_backup_pull,
-    test_backup_target, verify_backup_target,
+    add_backup_pull, delete_backup_pull, list_backup_pulls, list_copies, list_target_backups,
+    prune_backup_target, restore_from_target, run_backup_pull, test_backup_target,
+    verify_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -33,7 +33,7 @@ pub fn Offsite() -> impl IntoView {
 
     let reload = move || {
         spawn_local(async move {
-            match super::add::list_targets().await {
+            match super::targets::list_targets().await {
                 Ok(t) => {
                     targets.try_set(t);
                     load_err.try_set(None);
@@ -203,7 +203,7 @@ pub fn Offsite() -> impl IntoView {
     };
     let remove_target = move |id: String| {
         spawn_local(async move {
-            match delete_backup_target(&id).await {
+            match super::targets::delete_target(&id).await {
                 Ok(()) => ui.ok("Target removed. What is already stored there was not touched."),
                 Err(e) => ui.bad(format!("Target {id} was not removed: {}", e.message)),
             }
@@ -547,7 +547,7 @@ fn AddTarget(
         spawn_local(async move {
             let r = match &existing {
                 Some(t) => super::add::update_target(&t.id, &input).await,
-                None => super::add::add_target(&input).await,
+                None => super::targets::add_target(&input).await,
             };
             busy.try_set(false);
             match r {

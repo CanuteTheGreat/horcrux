@@ -41,11 +41,6 @@
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "DELETE /api/backup-targets/:id",
   "web": {
-    "ui2/pages/backups/offsite.rs#delete_backup_target": [
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)",
-      "create_rw_signal(false)"
-    ]
+    "ui2/pages/backups/targets.rs#delete_backup_target": []
   }
 }
