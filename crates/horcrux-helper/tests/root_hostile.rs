@@ -279,7 +279,11 @@ fn the_sensor_runs_from_its_own_configuration_and_stops() {
     // the process was started with the configuration the helper wrote and nothing else
     let mut seen = false;
     for _ in 0..50 {
-        if let Ok(l) = std::fs::read_to_string(lab.path("falco.log")) {
+        // the shell creates the file before it writes the line: an empty file is "not yet" (run 75301)
+        if let Some(l) = std::fs::read_to_string(lab.path("falco.log"))
+            .ok()
+            .filter(|l| l.ends_with('\n'))
+        {
             assert_eq!(
                 l.trim(),
                 format!("{} -c {}", lab.s("bin/falco"), lab.s("falco/falco.yaml"))
