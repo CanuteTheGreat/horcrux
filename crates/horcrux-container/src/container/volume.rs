@@ -1,11 +1,8 @@
-//! Container volume management (Docker + Podman)
-use bollard::volume::{CreateVolumeOptions, ListVolumesOptions, RemoveVolumeOptions};
-use bollard::Docker;
-use horcrux_common::Result;
+//! Container volume management (Docker + Podman), through the typed engine client (`super::engine::Engine`): no engine command line and
+//! no engine socket in the API account. Volumes are created with the helper's `horcrux.managed` label and only those are removed.
+use super::engine::Engine;
+use horcrux_common::{Error, Result};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
-use tokio::process::Command;
-use tracing::warn;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VolumeInfo {
@@ -14,46 +11,21 @@ pub struct VolumeInfo {
     pub mountpoint: String,
 }
 
-pub struct DockerVolumeManager {
-    docker: Option<Arc<Docker>>,
+/// The volumes of one engine.
+pub struct EngineVolumeManager {
+    engine: Engine,
 }
 
-impl Default for DockerVolumeManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl DockerVolumeManager {
-    pub fn new() -> Self {
-        let docker = match Docker::connect_with_local_defaults() {
-            Ok(d) => Some(Arc::new(d)),
-            Err(e) => {
-                warn!("DockerVolumeManager: Docker API unavailable: {}", e);
-                None
-            }
-        };
-        Self { docker }
-    }
-
-    /// The engine's API client. There is no CLI fallback: the Docker socket is
-    /// root-equivalent and the API account must not reach it through a spawned
-    /// `docker` either; when the client could not be built the call is refused.
-    fn api(&self) -> Result<&Arc<Docker>> {
-        self.docker.as_ref().ok_or_else(|| {
-            horcrux_common::Error::System("Docker API unavailable (no usable Docker socket)".into())
-        })
+impl EngineVolumeManager {
+    pub fn new(engine: Engine) -> Self {
+        Self { engine }
     }
 
     pub async fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        let resp = self
-            .api()?
-            .list_volumes(Some(ListVolumesOptions::<String>::default()))
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker volume ls: {e}")))?;
-        Ok(resp
-            .volumes
-            .unwrap_or_default()
+        Ok(self
+            .engine
+            .volumes()
+            .await?
             .into_iter()
             .map(|v| VolumeInfo {
                 name: v.name,
@@ -63,139 +35,37 @@ impl DockerVolumeManager {
             .collect())
     }
 
+    /// Only the `local` driver: a volume plugin is a program of its own that runs as root, so it is not named through the API.
     pub async fn create_volume(&self, name: &str, driver: Option<&str>) -> Result<VolumeInfo> {
-        let v = self
-            .api()?
-            .create_volume(CreateVolumeOptions {
-                name,
-                driver: driver.unwrap_or("local"),
-                ..Default::default()
-            })
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker volume create: {e}")))?;
-        Ok(VolumeInfo {
-            name: v.name,
-            driver: v.driver,
-            mountpoint: v.mountpoint,
-        })
-    }
-
-    pub async fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
-        self.api()?
-            .remove_volume(name, Some(RemoveVolumeOptions { force }))
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("docker volume rm: {e}")))?;
-        Ok(())
-    }
-
-    pub async fn inspect_volume(&self, name: &str) -> Result<serde_json::Value> {
-        let v =
-            self.api()?.inspect_volume(name).await.map_err(|e| {
-                horcrux_common::Error::System(format!("docker volume inspect: {e}"))
-            })?;
-        Ok(serde_json::to_value(v).unwrap_or(serde_json::Value::Null))
-    }
-}
-
-/// Podman volumes, CLI-based (same rationale as `PodmanImageManager`).
-pub struct PodmanVolumeManager;
-
-impl Default for PodmanVolumeManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl PodmanVolumeManager {
-    pub fn new() -> Self {
-        Self
-    }
-
-    pub async fn list_volumes(&self) -> Result<Vec<VolumeInfo>> {
-        let output = Command::new("podman")
-            .args(["volume", "ls", "--format", "json"])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman volume ls: {e}")))?;
-        #[derive(Deserialize)]
-        struct PodmanVolume {
-            #[serde(rename = "Name")]
-            name: String,
-            #[serde(rename = "Driver", default)]
-            driver: String,
-            #[serde(rename = "Mountpoint", default)]
-            mountpoint: String,
-        }
-        let vols: Vec<PodmanVolume> = serde_json::from_slice(&output.stdout).unwrap_or_default();
-        Ok(vols
-            .into_iter()
-            .map(|v| VolumeInfo {
-                name: v.name,
-                driver: v.driver,
-                mountpoint: v.mountpoint,
-            })
-            .collect())
-    }
-
-    pub async fn create_volume(&self, name: &str, driver: Option<&str>) -> Result<VolumeInfo> {
-        let mut cmd = Command::new("podman");
-        cmd.args(["volume", "create"]);
-        if let Some(d) = driver {
-            cmd.args(["--driver", d]);
-        }
-        let output = cmd
-            .arg(name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman volume create: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman volume create failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+        if let Some(d) = driver.filter(|d| !d.is_empty() && *d != "local") {
+            return Err(Error::Validation(format!(
+                "volume driver '{d}' is not available: only the local driver is"
             )));
         }
+        self.engine.volume_create(name).await?;
+        let v = self.engine.volume_inspect(name).await.ok();
         Ok(VolumeInfo {
             name: name.to_string(),
-            driver: driver.unwrap_or("local").to_string(),
-            mountpoint: String::new(),
+            driver: "local".to_string(),
+            mountpoint: v
+                .and_then(|v| v["Mountpoint"].as_str().map(str::to_string))
+                .unwrap_or_default(),
         })
     }
 
-    pub async fn remove_volume(&self, name: &str, force: bool) -> Result<()> {
-        let mut cmd = Command::new("podman");
-        cmd.args(["volume", "rm"]);
-        if force {
-            cmd.arg("-f");
-        }
-        let output = cmd
-            .arg(name)
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman volume rm: {e}")))?;
-        if !output.status.success() {
-            return Err(horcrux_common::Error::System(format!(
-                "podman volume rm failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            )));
-        }
-        Ok(())
+    /// `force` is not passed on: the engine refuses a volume that is in use, and so does the helper.
+    pub async fn remove_volume(&self, name: &str, _force: bool) -> Result<()> {
+        self.engine.volume_remove(name).await
     }
 
     pub async fn inspect_volume(&self, name: &str) -> Result<serde_json::Value> {
-        let output = Command::new("podman")
-            .args(["volume", "inspect", name])
-            .output()
-            .await
-            .map_err(|e| horcrux_common::Error::System(format!("podman volume inspect: {e}")))?;
-        let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-            .map_err(|e| horcrux_common::Error::System(format!("parse inspect json: {e}")))?;
-        Ok(value)
+        self.engine.volume_inspect(name).await
     }
 }
 
 pub struct VolumeManager {
-    pub docker: DockerVolumeManager,
-    pub podman: PodmanVolumeManager,
+    pub docker: EngineVolumeManager,
+    pub podman: EngineVolumeManager,
 }
 
 impl Default for VolumeManager {
@@ -207,8 +77,8 @@ impl Default for VolumeManager {
 impl VolumeManager {
     pub fn new() -> Self {
         Self {
-            docker: DockerVolumeManager::new(),
-            podman: PodmanVolumeManager::new(),
+            docker: EngineVolumeManager::new(Engine::DOCKER),
+            podman: EngineVolumeManager::new(Engine::PODMAN),
         }
     }
 }

@@ -507,6 +507,10 @@ pub enum EngineCall {
         image: ImageRef,
         target: ImageRef,
     },
+    /// Read only: a bounded subset of what the engine knows about one image (id, tags, digests, size, architecture, config).
+    ImageInspect {
+        image: ImageRef,
+    },
     NetworkList {},
     NetworkInspect {
         name: EngineName,
@@ -534,6 +538,10 @@ pub enum EngineCall {
         name: EngineName,
     },
     VolumeRemove {
+        name: EngineName,
+    },
+    /// Read only: name, driver, mount point, scope, labels of one volume.
+    VolumeInspect {
         name: EngineName,
     },
     /// Engine events in a window of at most 300 seconds that ends now (`since` in Unix seconds).
@@ -567,6 +575,7 @@ impl EngineCall {
             EngineCall::ImagePull { .. } => "image_pull",
             EngineCall::ImageRemove { .. } => "image_remove",
             EngineCall::ImageTag { .. } => "image_tag",
+            EngineCall::ImageInspect { .. } => "image_inspect",
             EngineCall::NetworkList {} => "network_list",
             EngineCall::NetworkInspect { .. } => "network_inspect",
             EngineCall::NetworkCreate { .. } => "network_create",
@@ -576,6 +585,7 @@ impl EngineCall {
             EngineCall::VolumeList {} => "volume_list",
             EngineCall::VolumeCreate { .. } => "volume_create",
             EngineCall::VolumeRemove { .. } => "volume_remove",
+            EngineCall::VolumeInspect { .. } => "volume_inspect",
             EngineCall::Events { .. } => "events",
         }
     }
