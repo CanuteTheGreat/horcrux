@@ -534,10 +534,15 @@ url = "allow"
         # ---------------------------------------------------------------- an ordinary update afterwards
         m.phase("an ordinary update")
         pids = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
+        ps_before = sh("date; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-260", 30)[1]
         rc, log = bg("sync2", "emaint sync -a", 3000)
         rc, log = bg("world2", UPDATE_CMD, int(args.get("update_timeout", 14400)))
         pids2 = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
         qem2 = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
+        # evidence for a VM that went away during the update: which one, and what its log says
+        save("update2-vms", "== before\n" + ps_before + "\n== after\n" + sh("date; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-260; echo == domains; horcrux domain list 2>&1; "
+             "echo == logs; ls -la /var/log/horcrux /var/log/horcrux/occlumency 2>&1; for f in /var/log/horcrux/*qemu*.log /var/log/horcrux/occlumency/*qemu*.log; do echo \"-- $f\"; tail -15 $f; done 2>&1; "
+             "echo == api; tail -60 /var/log/horcrux/horcrux-api.log 2>&1", 60)[1])
         m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,
                 f"update rc={rc}; the running VMs are the same processes before and after: {pids} / {pids2}\n" + log[-300:])
 
