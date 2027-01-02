@@ -144,6 +144,27 @@ pub struct Runtime {
     pub timed_out: BTreeSet<String>,
 }
 
+/// Which USB VM the daemon's memory (what it authorized, what is attached) belongs to. The marker `usbvm.up` is not enough to know: a crash and a quick
+/// restart can happen while the daemon is busy with one slow poll, so it never sees the marker missing. The QEMU process id of the running USB VM
+/// (`usbvm.pid`, new at every start) tells a new VM from the old one. A memory that belongs to a VM that is gone must be dropped at once: the new VM
+/// starts with every device unauthorized, and a daemon that believes it authorized them would never do it again (a keyboard that stays dead).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct VmWatch {
+    pid: Option<String>,
+}
+impl VmWatch {
+    /// `now` = the content of the pid file (None when it cannot be read). Returns true when this is a DIFFERENT VM than the one last seen.
+    /// An unreadable pid file changes nothing (the marker's own check covers a VM that is down).
+    pub fn observe(&mut self, now: Option<String>) -> bool {
+        let Some(n) = now.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let changed = matches!(&self.pid, Some(old) if *old != n);
+        self.pid = Some(n);
+        changed
+    }
+}
+
 pub const MAX_PENDING: usize = 64;
 
 fn hold(
@@ -457,6 +478,31 @@ pub fn revoke(st: &mut State, key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_restart_the_daemon_never_saw_as_down_is_still_a_new_vm() {
+        // run 77318: the USB VM crashed and came back inside one slow poll; the marker was never seen missing
+        let mut w = super::VmWatch::default();
+        assert!(
+            !w.observe(Some("4711\n".into())),
+            "the first VM is not a change"
+        );
+        assert!(
+            !w.observe(Some("4711".into())),
+            "the same VM is not a change"
+        );
+        assert!(!w.observe(None), "an unreadable pid file says nothing");
+        assert!(
+            !w.observe(Some("4711".into())),
+            "and the VM is still the same after it"
+        );
+        assert!(
+            w.observe(Some("4802".into())),
+            "another QEMU is another VM: forget what was authorized"
+        );
+        assert!(!w.observe(Some("4802".into())), "once");
+        assert!(!w.observe(Some("  ".into())), "an empty file says nothing");
+    }
+
     use super::*;
 
     fn kbd(serial: &str, path: &str) -> Device {
