@@ -534,15 +534,350 @@ def plan(mp, layers, state):
     return lines
 
 
+# ------------------------------------------------------------------------------------------------ downloads that do not give up
+# Every download of the installer (tree snapshot, overlays, binary packages, signing keys, profile bundle) goes through retry_download():
+# a failed try is answered with a growing pause (5 s ... 5 min) and the next mirror, the wait is shown (DOWNLOAD-WAIT lines, read by the
+# installer's progress line), and while the network is simply not there it never ends by itself. The person at the machine can skip what is
+# optional (touch DL_CONTROL/skip) or cancel (touch DL_CONTROL/cancel) - the installer's screens do that with a key / button.
+DL_CONTROL = os.environ.get("HORCRUX_DL_CONTROL", "/run/horcrux-download")
+DL_BACKOFF = (5, 10, 20, 40, 80, 160, 300)          # seconds between tries; the last one repeats
+DL_MIRRORS = ("https://distfiles.gentoo.org", "https://mirror.leaseweb.com/gentoo", "https://ftp.snt.utwente.nl/pub/os/linux/gentoo",
+              "https://gentoo.osuosl.org")   # used after the mirrors of make.conf
+DL_IDLE_S = 300             # an attempt that moved no byte and printed nothing for this long is a hung mirror: stopped, next try
+DL_UNKNOWN_MAX = 5          # failures that are neither network nor damage while the address answers: a real error, not worth waiting for
+DL_CORRUPT_MAX = 6          # files that arrive damaged (truncated, wrong checksum / signature) are retried on other mirrors, then reported
+_sleep = time.sleep         # tests replace these two with a virtual clock
+_now = time.time
+
+# (regex, short reason). First match wins; `corrupt` patterns come first: a damaged file also mentions the connection sometimes.
+DL_CORRUPT = [(re.compile(p, re.I), why) for p, why in (
+    (r"VERIFY FAILED|checksum failed|digest mismatch|Bad digest|size mismatch|incorrect size|Unexpected EOF|premature end|truncated|"
+     r"unexpected end of (?:file|data)|not in gzip format|xz: .*(?:compressed data is corrupt|unexpected end)|data error", "the file arrived damaged or cut short"),
+    (r"\b(?:HTTP|status|error)\D{0,12}40[34]\b|\b40[34] (?:Not Found|Forbidden)|404 Not Found", "the server does not have the file (HTTP 403/404)"),
+    (r"BAD signature|signature verification failed|gemato.*(?:fail|error)|gpg: .*(?:BAD|failed)|Bad GPG|openpgp.*fail", "the signature or checksum of the download does not verify"))]
+DL_NETWORK = [(re.compile(p, re.I), why) for p, why in (
+    (r"Could not resolve host|Temporary failure in name resolution|Name or service not known|unable to resolve host|nodename nor servname|"
+     r"failed to resolve|Errno -[23]\b|gaierror", "the name cannot be resolved (DNS)"),
+    (r"Connection refused|Network is unreachable|No route to host|Connection reset|Connection timed out|timed out|Timeout|Operation too slow|"
+     r"Read error|Unable to establish|failed: Connection|Couldn't connect|Could not connect|EOF occurred|Broken pipe|Errno 1[01][0-9]\b|TLS|SSL|handshake|"
+     r"certificate has expired|not yet valid", "the server cannot be reached (connection failed or timed out)"),
+    (r"\b(?:HTTP|status|error|Error:?)\s*(?:code\s*)?(5\d\d|429|408)\b|\b(5\d\d|429) (?:Service|Bad Gateway|Gateway|Server|Too Many|Unavailable|Internal)|Service Unavailable|Bad Gateway",
+     "the server answered with an error (HTTP 5xx/429)"),
+    (r"Couldn't download|Failed to fetch|failed to download|Fetch failed|!!! Fetched file|Download of .* failed|keyserver receive failed|"
+     r"Connection closed|Network error|Unable to fetch|fetch error|FETCH FAILED|HTTP error",
+     "the download failed"))]
+BINHOST_FETCH_FAIL = re.compile(r"Error fetching binhost package info|Unable to fetch binhost|!!! Error fetching|Error fetching .*Packages", re.I)
+URL_RE = re.compile(r"https?://[^\s'\"<>)\]]+")
+
+
+class DownloadError(RuntimeError):
+    """what failed, at which address, why, and what the person can do (the text is the whole message shown at the end)"""
+    def __init__(self, what, address, reason, todo, kind="failed"):
+        self.what, self.address, self.reason, self.todo, self.kind = what, address, reason, todo, kind
+        super().__init__(f"{what}: {reason} [address: {address or 'unknown'}]. What to do: {todo}")
+
+
+class DownloadCancelled(DownloadError):
+    pass
+
+
+class DownloadSkipped(DownloadError):
+    pass
+
+
+def dl_classify(text):
+    """('corrupt'|'network'|'unknown', reason) of the output of a failed download command"""
+    def detail(m):
+        ln = (text or "")[max(0, (text or "").rfind("\n", 0, m.start()) + 1):]
+        return " (" + ln.split("\n", 1)[0].strip()[:90] + ")" if ln.strip() else ""
+    for rx, why in DL_CORRUPT:
+        m = rx.search(text or "")
+        if m:
+            return "corrupt", why + detail(m)
+    for rx, why in DL_NETWORK:
+        m = rx.search(text or "")
+        if m:
+            return "network", why + detail(m)
+    return "unknown", "the command failed without saying why"
+
+
+def dl_address(text, default=""):
+    """the last address that appears in the output of a failed download (emerge names the file it could not fetch), else the default"""
+    found = URL_RE.findall(text or "")
+    return found[-1].rstrip(".,;:") if found else default
+
+
+def dl_reachable(address, timeout=10):
+    """True when something answers at the address's host (any HTTP answer counts: 404 on a mirror's root is an answer)"""
+    import urllib.request, urllib.error
+    if not address.startswith(("http://", "https://")):
+        return False
+    try:
+        # download-allow: HEAD probe of a mirror address (no file is fetched), tells a dead network from a failing command
+        urllib.request.urlopen(urllib.request.Request(address, method="HEAD", headers={"User-Agent": "horcrux-profile/1"}), timeout=timeout).close()
+        return True
+    except urllib.error.HTTPError as e:
+        return e.code < 500
+    except Exception:
+        return False
+
+
+def dl_backoff(n):
+    """pause in seconds before try n+1 (n = number of failures so far, >= 1)"""
+    scale = float(os.environ.get("HORCRUX_DL_SCALE", "1"))
+    return max(0.0, DL_BACKOFF[min(n, len(DL_BACKOFF)) - 1] * scale)
+
+
+def dl_control():
+    """'cancel' | 'skip' | None: the files the screens (or a person at a shell) create. A skip is used up by one wait, a cancel stays."""
+    if os.path.exists(os.path.join(DL_CONTROL, "cancel")):
+        return "cancel"
+    sk = os.path.join(DL_CONTROL, "skip")
+    if os.path.exists(sk):
+        try:
+            os.remove(sk)
+        except OSError:
+            pass
+        return "skip"
+    return None
+
+
+def dl_control_request(action):
+    """what a screen calls for its Skip / Cancel control"""
+    os.makedirs(DL_CONTROL, exist_ok=True)
+    open(os.path.join(DL_CONTROL, action), "w").close()
+
+
+def dl_control_clear():
+    for a in ("skip", "cancel"):
+        try:
+            os.remove(os.path.join(DL_CONTROL, a))
+        except OSError:
+            pass
+
+
+def retry_download(what, attempt, mirrors=(), required=True, log=print, address="", cleanup=None, unknown="probe"):
+    """run attempt(mirror) -> (ok, output) until it works.
+
+    A network failure is retried for as long as it takes (growing pauses, next mirror each time, every wait shown). A damaged file is retried
+    DL_CORRUPT_MAX times, an unexplained failure of an address that answers DL_UNKNOWN_MAX times; then DownloadError says what, where, why and
+    what to do. required=False: the person may also skip (DownloadSkipped). cleanup() removes what a damaged try left behind.
+    unknown: what a failure without a known cause is: "probe" (network when the address does not answer), "network" (a command that does nothing
+    but download), "fatal" (a real error: emerge failing to resolve or build is not a reason to wait)."""
+    fails = corrupt = unk = 0
+    todo_net = ("check the cable / Wi-Fi / DNS and the date of this machine, then start the installer again; what is already installed is kept "
+                "where it is safe to continue")
+    while True:
+        mirror = mirrors[fails % len(mirrors)] if mirrors else ""
+        try:
+            ok, out = attempt(mirror)
+        except DownloadError:
+            raise
+        if ok:
+            return out
+        kind, why = dl_classify(out)
+        addr = dl_address(out, mirror or address)
+        if kind == "unknown" and unknown == "network":
+            kind = "network"
+        if kind == "unknown" and unknown == "fatal":
+            tail = " | ".join(l.strip() for l in (out or "").strip().splitlines()[-3:])[:300]
+            raise DownloadError(what, addr, f"{why}: {tail}", "read the lines above, fix the cause, then start the installer again", "failed")
+        if kind == "unknown":
+            if not dl_reachable(addr or mirror or address):
+                kind = "network"
+                why = "the address does not answer"
+        fails += 1
+        if kind == "corrupt":
+            corrupt += 1
+            if cleanup:
+                cleanup()
+            if corrupt >= DL_CORRUPT_MAX:
+                raise DownloadError(what, addr, f"{why} ({corrupt} tries on {len(mirrors) or 1} address(es))",
+                                    "the mirror(s) hold a broken copy: try again later, or set another mirror in /etc/portage/make.conf (GENTOO_MIRRORS)", "corrupt")
+        elif kind == "unknown":
+            unk += 1
+            if unk >= DL_UNKNOWN_MAX:
+                tail = " | ".join(l.strip() for l in (out or "").strip().splitlines()[-3:])[:300]
+                raise DownloadError(what, addr, f"{why}: {tail}", "read the lines above, fix the cause, then start the installer again", "failed")
+        pause = dl_backoff(fails)
+        nxt = mirrors[fails % len(mirrors)] if len(mirrors) > 1 else ""
+        skip_how = f"skip: touch {DL_CONTROL}/skip" if not required else "this one is needed for the first start and cannot be skipped"
+        log(f"DOWNLOAD-WAIT {what}: {why} [address: {addr or 'unknown'}]; try {fails + 1} in {pause:.0f} s"
+            + (f" on {nxt}" if nxt else "") + f" (no time limit while the network is away; {skip_how}; cancel: touch {DL_CONTROL}/cancel)")
+        t_end = _now() + pause
+        while True:
+            act = dl_control()
+            if act == "cancel":
+                raise DownloadCancelled(what, addr, "cancelled by the person at the machine", "start the installer again when the network is back", "cancelled")
+            if act == "skip":
+                if required:
+                    log(f"DOWNLOAD-WAIT {what}: skip ignored, it is needed for the first start")
+                else:
+                    raise DownloadSkipped(what, addr, "skipped by the person at the machine", "it is done by the installed system later", "skipped")
+            left = t_end - _now()
+            if left <= 0:
+                break
+            _sleep(min(1.0, left))
+
+
+def run_watched(cmd, env=None, idle_s=None, watch=(), on_line=None):
+    """(rc, output): run cmd; when it prints nothing and the WATCH directories do not grow for idle_s seconds it hangs: stop it (rc 124)"""
+    import threading, signal
+    idle_s = float(os.environ.get("HORCRUX_DL_IDLE", DL_IDLE_S)) if idle_s is None else idle_s
+    pr = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", bufsize=1, start_new_session=True,
+                          env={**os.environ, **(env or {})})
+    lines, last = [], [time.time()]
+
+    def reader():
+        for line in pr.stdout:
+            lines.append(line)
+            last[0] = time.time()
+            if on_line:
+                on_line(line.rstrip("\n"))
+    t = threading.Thread(target=reader, daemon=True)
+    t.start()
+
+    def size():
+        n = 0
+        for d in watch:
+            try:
+                for e in os.scandir(d):
+                    try:
+                        n += e.stat().st_size
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        return n
+    seen = size()
+    while pr.poll() is None:
+        time.sleep(0.2)
+        now = size()
+        if now != seen:
+            seen, last[0] = now, time.time()
+        if time.time() - last[0] > idle_s:
+            try:
+                os.killpg(pr.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            pr.wait()
+            t.join(2)
+            pr.stdout.close()
+            return 124, "".join(lines) + f"\nno data for {idle_s:.0f} s: the server hangs (timed out)\n"
+    t.join(5)
+    pr.stdout.close()
+    return pr.returncode, "".join(lines)
+
+
+def gentoo_mirrors(configured=""):
+    """the mirrors to rotate through: the ones of make.conf first, then the built-in list (no duplicates)"""
+    out = []
+    for m in str(configured).split() + list(DL_MIRRORS):
+        m = m.rstrip("/")
+        if m.startswith(("http://", "https://")) and m not in out:
+            out.append(m)
+    return out
+
+
 # ------------------------------------------------------------------------------------------------ the system side
 class Sys:
     def __init__(self, bundle=None, log=print, dry=False):
         self.bundle, self.log, self.dry = bundle, log, dry
 
+    def envvar(self, name):
+        """portageq envvar NAME, "" when it is not there"""
+        try:
+            return subprocess.run(["portageq", "envvar", name], text=True, capture_output=True).stdout.strip()
+        except OSError:
+            return ""
+
+    install_mode = False        # apply() sets it: at install time a missing network is waited out for the tree snapshot and the overlays
+
+    def net_kind(self, cmd):
+        """what download a command is: 'webrsync' | 'sync' | 'pretend' (a plan that reads the binhost indexes) | 'emerge' (fetches packages) | None"""
+        if not cmd:
+            return None
+        if cmd[0] == "emerge-webrsync":
+            return "webrsync"
+        if cmd[0] == "emaint" and "sync" in cmd[1:2]:
+            return "sync"
+        if cmd[0] == "emerge" and not {"--deselect", "--unmerge", "-C", "--info", "--depclean", "--search", "-s"} & set(cmd):
+            return "pretend" if {"--pretend", "-p"} & set(cmd) else "emerge"
+        return None
+
+    def run_net(self, kind, cmd, check, capture, env):
+        """a command that downloads: tries again with growing pauses and the next mirror (retry_download); the output is logged as it comes"""
+        mirrors = gentoo_mirrors(self.envvar("GENTOO_MIRRORS"))
+        tree = os.path.isdir("/var/db/repos/gentoo/sys-apps")
+        distdir = os.environ.get("DISTDIR", "/var/cache/distfiles")
+        required, unknown, what, ok_text = True, "fatal", "binary packages", ()
+        watch = (distdir, "/var/cache/binhost", "/var/cache/binpkgs")
+        cleanup = None
+        if kind == "webrsync":
+            what, unknown, ok_text = "Gentoo tree snapshot", "probe", ("local timestamp is newer", "local timestamp is possibly identical")
+            watch = (distdir, "/var/tmp")
+
+            def cleanup():
+                for g in ("gentoo-*.tar.xz*", "portage-*.tar.xz*", "gentoo-*.tar.bz2*"):
+                    for f in glob.glob(os.path.join(distdir, g)):
+                        try:
+                            os.remove(f)
+                        except OSError:
+                            pass
+            if not (self.install_mode or not tree):
+                # a later apply on a system that has a tree: one try, as before (the tree it has is good enough)
+                r = subprocess.run(cmd, text=True, capture_output=True, env={**os.environ, **(env or {})})
+                return (r.stdout or "") + (r.stderr or "") if capture else r.returncode
+        elif kind == "sync":
+            repo = cmd[cmd.index("-r") + 1] if "-r" in cmd else ""
+            path = f"/var/db/repos/{repo}"
+            have = os.path.isdir(path) and bool(os.listdir(path))
+            what, unknown, ok_text, watch, required = f"overlay {repo}", "probe", ("sync disabled",), (path,), not have
+            mirrors = ()
+            if not (self.install_mode or not have):
+                r = subprocess.run(cmd, text=True, capture_output=True, env={**os.environ, **(env or {})})
+                return (r.stdout or "") + (r.stderr or "") if capture else r.returncode
+        elif kind == "pretend":
+            what, unknown = "binary package index", "network"
+        last = [0, ""]
+
+        def attempt(m):
+            rc, out = run_watched(cmd, {**(env or {}), **({"GENTOO_MIRRORS": m} if m else {})}, watch=watch, on_line=None if (capture or kind == "pretend") else self.log)
+            last[0], last[1] = rc, out
+            if kind == "pretend":
+                # the plan is the answer whatever its exit status; only a binhost index that could not be read spoils it (a plan made without the
+                # index says "would be compiled here")
+                return not BINHOST_FETCH_FAIL.search(out), out
+            return rc == 0 or any(t in out for t in ok_text), out
+        try:
+            retry_download(what, attempt, mirrors, required, self.log, cleanup=cleanup, unknown=unknown)
+        except DownloadSkipped as e:
+            self.log(f"{what}: skipped ({e.reason}); the installed system does it later")
+            return (last[1] if capture else 1)
+        except DownloadError as e:
+            if e.kind == "cancelled":
+                raise
+            if kind in ("webrsync", "sync") and (tree if kind == "webrsync" else have):
+                self.log(f"{what}: not fetched ({e.reason} [address: {e.address}]); what the image has is used, the installed system does it later")
+                return (last[1] if capture else 1)
+            if kind == "webrsync":
+                raise DownloadError("could not fetch the Gentoo tree snapshot", e.address, e.reason, e.todo, e.kind)
+            if e.kind == "failed" and kind in ("emerge", "pretend"):
+                if check:
+                    raise RuntimeError(f"command failed ({last[0]}): {' '.join(cmd)}" + (("\n" + last[1][-3000:]) if capture else ""))
+                return last[1] if capture else last[0]
+            raise
+        if capture and kind != "pretend":
+            return last[1]
+        return last[1] if capture else 0
+
     def run(self, cmd, check=True, capture=False, env=None):
         self.log("$ " + " ".join(cmd))
         if self.dry:
             return ""
+        kind = self.net_kind(cmd)
+        if kind:
+            return self.run_net(kind, cmd, check, capture, env)
         r = subprocess.run(cmd, text=True, capture_output=capture, env={**os.environ, **(env or {})})
         if check and r.returncode != 0:
             raise RuntimeError(f"command failed ({r.returncode}): {' '.join(cmd)}" + (("\n" + (r.stdout or "")[-3000:] + (r.stderr or "")[-2000:]) if capture else ""))
@@ -862,6 +1197,59 @@ def kernel_transaction(sy, cmd, reinstall=(), mods="/lib/modules", pkg_args=("--
                                f"the machine would boot the wrong kernel against this initramfs")
 
 
+def can_defer(sy, layers, atoms):
+    """True when the network part of the install can wait for the installed system: every package the profile wants is installed already (no set,
+    no hardware-layer kernel: those need the binhost now)"""
+    if any(lay.get("kernel", {}).get("packages") for lay in layers):
+        return False
+    plain = [a for a in atoms if not a.startswith("@")]
+    if len(plain) != len(atoms):
+        return False
+    return all(sy.run(["portageq", "has_version", "/", a], check=False) == 0 for a in plain)
+
+
+DEFERRED_HOOK = "/usr/libexec/horcrux-firstboot.d/45-horcrux-profile-deferred"
+DEFERRED_HOOK_TEXT = """#!/bin/sh
+# written by the installer (horcrux_profile.py): the machine profile's network part (tree snapshot, overlays, package updates) was left for the
+# installed system, because the image already had every package. The first start needs no network; this hook does it once there is one.
+S=${HORCRUX_PROFILE_STATE:-/var/lib/horcrux/profile}
+[ -e "$S/deferred.json" ] || exit 0
+echo "== machine profile: the part the installer left for later ($(cat "$S/deferred.json" | tr -d '\\n' | cut -c1-200))"
+if command -v horcrux-profile >/dev/null 2>&1; then horcrux-profile apply; else python3 "$S/horcrux_profile.py" apply; fi
+"""
+
+
+def defer_network(sy, mp, rec, why):
+    """leave the network part of an install for the installed system (the first-boot hook runs `horcrux-profile apply`), and say so"""
+    rec["deferred"] = True
+    sy.log(f"machine profile: no download now ({why}); the installed system does the tree sync and package update later, as soon as it has a network")
+    if sy.dry:
+        return
+    sy.write(f"{STATE}/deferred.json", json.dumps({"time": time.strftime("%FT%TZ", time.gmtime()), "why": why}) + "\n", 0o600)
+    try:
+        with open(os.path.abspath(__file__)) as me:
+            sy.write(f"{STATE}/horcrux_profile.py", me.read(), 0o755)
+    except OSError as e:
+        sy.log(f"warning: could not keep a copy of this program for the later apply ({e})")
+    sy.write(DEFERRED_HOOK, DEFERRED_HOOK_TEXT, 0o755)
+
+
+def clear_deferred():
+    for f in (f"{STATE}/deferred.json", DEFERRED_HOOK):
+        try:
+            os.remove(f)
+        except OSError:
+            pass
+
+
+def sync_trees(sy, mp, install):
+    """the Gentoo tree snapshot and the overlays (Sys.run waits out a missing network, see run_net): at install time, or while there is no tree at
+    all, for as long as it takes; a later apply on a system that has a tree tries once and goes on with it"""
+    sy.run(["emerge-webrsync", "-q"], check=False, capture=True)
+    for r in ["horcrux"] + [r["name"] for r in mp.get("repos", []) if r.get("sync_uri") and not r.get("snapshot")]:
+        sy.run(["emaint", "sync", "-r", r], check=False)
+
+
 def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None, stage_dir=None):
     """converge the running system (or the installer's chroot) to the profile; returns the generation record.
 
@@ -932,15 +1320,16 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
             os.remove(p)
             sy.log(f"removed {p} (no longer in the profile)")
     # 2. trees: the image ships an empty ::gentoo; the overlays are synced from their sync-uri
-    if sync:
-        out = sy.run(["emerge-webrsync", "-q"], check=False, capture=True)
-        if out and "local timestamp is newer" not in out and "error" in out.lower() and not os.path.isdir("/var/db/repos/gentoo/sys-apps"):
-            raise RuntimeError("could not fetch the Gentoo tree snapshot (network?)")
-        for r in ["horcrux"] + [r["name"] for r in mp.get("repos", []) if r.get("sync_uri") and not r.get("snapshot")]:
-            sy.run(["emaint", "sync", "-r", r], check=False)
-    # 3. packages: binary only (source only for trusted script/config repos and the profile's allow_source list)
     atoms = desired_atoms(mp, layers, installed=lambda a: sy.run(["portageq", "has_version", "/", a], check=False) == 0)
-    if SELF_ATOM not in atoms and (sy.run(["portageq", "best_visible", "/", SELF_ATOM], check=False, capture=True) or "").strip().startswith(SELF_ATOM.split("/")[0]):
+    if sync and install and not stage_dir and not off and not sy.dry and can_defer(sy, layers, atoms):
+        # everything the profile wants is on the image already: the first start needs no download, the installed system does the rest later
+        defer_network(sy, mp, rec, "the image already has every package of the profile")
+        sync = False
+    sy.install_mode = bool(install)
+    if sync:
+        sync_trees(sy, mp, install)
+    # 3. packages: binary only (source only for trusted script/config repos and the profile's allow_source list)
+    if not rec.get("deferred") and SELF_ATOM not in atoms and (sy.run(["portageq", "best_visible", "/", SELF_ATOM], check=False, capture=True) or "").strip().startswith(SELF_ATOM.split("/")[0]):
         atoms.append(SELF_ATOM)          # this program, so later `horcrux-profile apply` runs come from the package
     rec["packages"] = atoms
     pkg_args = ["--usepkgonly", "--getbinpkg=n"] if off else ["--getbinpkg", "--usepkg"]   # =n: images default to --getbinpkg
@@ -952,6 +1341,10 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
         # transaction, so the digest never matches at resolve time. The lane's signed index is the trust anchor, not the local patch files.
         base.append("--binpkg-respect-user-patches=n")
     pre_atoms = [a for a in mp.get("software", {}).get("preinstall", []) if a in atoms]
+    if rec.get("deferred"):
+        pre_atoms, todo_atoms = [], []
+    else:
+        todo_atoms = atoms
     if pre_atoms:
         # packages owning /etc/portage files (keywords, USE, licences) that the rest of the profile needs: Portage only sees those
         # files once they are installed, so they go in first, under the same binary-only rule
@@ -963,7 +1356,7 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
             raise RuntimeError("these would be compiled on this machine (no binary package on the binhosts): " + ", ".join(bad)
                                + " - publish them on the binhost or list them in software.allow_source" + source_build_detail(pre or "", bad))
         sy.run(base + pre_atoms, env={"PORTAGE_NICENESS": "10", **pkg_env})
-    if atoms:
+    if todo_atoms:
         pre = sy.run(base + ["--pretend", "--verbose", "--color=n", *atoms], check=False, capture=True, env=pkg_env)
         if resolve_failed(pre):
             # name EVERY missing keyword/USE/licence/unmask at once, in profile syntax, instead of one error per attempt
@@ -1043,6 +1436,8 @@ def apply(mp, layers, sy, install=False, sync=True, emerge_args=(), offline=None
         if not sy.dry:
             finish_stage(sy, stage_dir)
     rec["seconds"] = round(time.time() - t0, 1)
+    if not sy.dry and not install and not stage_dir and sync:
+        clear_deferred()       # a full apply with the network part done: what the installer left for later is done
     if not sy.dry:
         sy.write(f"{GEN_DIR}/{gen}.json", json.dumps(rec, indent=1, sort_keys=True) + "\n")
         cur = f"{STATE}/current"
@@ -1223,6 +1618,10 @@ def main(argv=None):
             apply(mp, layers, sy, install=True, sync=True, stage_dir=os.path.abspath(a.dir))
             return 0
         apply(mp, layers, sy, install=a.install, sync=not a.no_sync, offline=a.offline)
+    except DownloadError as e:
+        print("DOWNLOAD-FAILED " + str(e), flush=True)
+        print("horcrux-profile: " + str(e), file=sys.stderr)
+        return {"cancelled": 4, "skipped": 5}.get(e.kind, 3)
     except RuntimeError as e:
         print("horcrux-profile: " + str(e), file=sys.stderr)
         return 1

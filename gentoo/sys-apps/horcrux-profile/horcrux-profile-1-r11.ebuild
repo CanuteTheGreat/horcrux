@@ -20,6 +20,7 @@ REQUIRED_USE="${PYTHON_REQUIRED_USE}"
 # files/horcrux_profile.py is byte-identical to build/live-iso/common/overlay/usr/lib/live-installer/horcrux_profile.py (the copy the
 # installer runs); build/live-iso/common/tests/test_machine_profile.py fails when they differ. files/hwlayers/*.toml likewise equal the
 # ISO's build/live-iso/project/overlay/usr/share/horcrux/hwlayers/.
+# -r11: downloads wait out a missing network (growing pauses, next mirror, DOWNLOAD-WAIT lines, skip/cancel files), and an install whose packages are all on the image defers its network part to the first boot.
 # -r10: every binrepo on the main binhost address also gets a GitHub fallback repo (software.binhost_fallback = false opts out).
 # -r4: a refusal for packages that would be compiled lists their emerge -p lines (the USE / binary reason), not only the names.
 # -r5: a kernel layer's module package (sys-fs/zfs) is merged with the layer's own binhost alone (the stock lane's same-version zfs shadowed it), and a missing zfs.ko is an error.

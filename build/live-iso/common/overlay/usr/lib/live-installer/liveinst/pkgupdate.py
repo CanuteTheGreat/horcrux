@@ -30,7 +30,7 @@ PROBE_TIMEOUT = 20
 FRESH_TREE_S = 6 * 3600          # a Gentoo tree snapshot younger than this is not fetched again
 
 STATUS_TEXT = {"updated": "updated", "current": "already current", "offline": "NOT updated (no network)", "failed": "NOT updated (error)",
-               "skipped": "NOT updated (turned off)"}
+               "skipped": "NOT updated (turned off)", "later": "NOT updated yet (left for the installed system)"}
 # emerge lines: ">>> Installing (3 of 17) cat/pkg-1.2::repo", ">>> Emerging binary (3 of 17) ..."
 PROGRESS_RE = re.compile(r">>> (?:Installing|Emerging(?: binary)?) \((\d+) of (\d+)\) (\S+)")
 BINARY_LINE_RE = re.compile(r"^\[binary\s+[A-Za-z ]*\]\s+(\S+)")
@@ -129,8 +129,12 @@ def result_text(r):
                 f"Installed: {ver}.")
     if st == "current":
         return f"The packages were already the newest {r.get('track') or 'stable'} ones. Installed: {ver}."
-    why = {"offline": "there was no network", "failed": "the update did not work", "skipped": "the update was turned off for this install"}.get(st, st)
+    why = {"offline": "there was no network", "failed": "the update did not work", "skipped": "the update was turned off for this install",
+           "later": "the download was skipped" + (f" ({r['reason']})" if r.get("reason") else "")}.get(st, st)
     tail = f" Reason: {r['reason']}." if r.get("reason") and st == "failed" else ""
+    if st == "later":
+        return (f"NOT updated yet: {why}. This system has the packages of the installation image ({img}), installed: {ver}. The installed system "
+                f"fetches the newest packages by itself as soon as it has a network (nothing is lost; to do it at once: run the updater).")
     return (f"NOT updated: {why}. This system has the packages of the installation image ({img}), installed: {ver}.{tail} "
             f"It updates itself from the binhost as soon as it is online (or run the updater by hand once)."
             + (f" The hardware packages for this machine ({r['machine_skipped']}) were not installed either; the first update adds them." if r.get("machine_skipped") else ""))
@@ -165,13 +169,17 @@ def _lines(path):
 
 def done_rows(c):
     r = c.get("_pkg_update")
-    return [("Packages", result_text(r))] if r else []
+    rows = [("Packages", result_text(r))] if r else []
+    if c.get("_profile_deferred"):
+        rows.append(("Machine profile", "Its packages were already on the image, so nothing was downloaded during the install. The installed system "
+                                        "fetches the Gentoo tree and updates the packages by itself at its first start, as soon as it has a network."))
+    return rows
 
 
 def done_warning(c):
     """a line for the warning style on the last screen when the system did NOT get the newest packages"""
     r = c.get("_pkg_update")
-    return result_text(r) if r and r.get("status") in ("offline", "failed") else ""
+    return result_text(r) if r and r.get("status") in ("offline", "failed", "later") else ""
 
 
 def plan(c, profile=None):
@@ -183,6 +191,107 @@ def plan(c, profile=None):
 
 def _chroot(inst, cmd, line_cb=None, env=None):
     return inst.run(cmd, chroot=True, check=False, line_cb=line_cb, env=env)
+
+
+class Later(Exception):
+    """the person skipped an optional download: the installed system does it"""
+
+
+def target_mirrors(inst):
+    """GENTOO_MIRRORS of the new system's make.conf first, then the built-in list"""
+    cfg = ""
+    try:
+        m = re.search(r'^\s*GENTOO_MIRRORS\s*=\s*["\']([^"\']*)["\']', open(os.path.join(inst.target, "etc/portage/make.conf")).read(), re.M)
+        cfg = m.group(1) if m else ""
+    except OSError:
+        pass
+    from . import dlwait
+    return dlwait.engine().gentoo_mirrors(cfg)
+
+
+def _chroot_net(inst, kind, cmd, line_cb=None, env=None, stream=True, what=None, unknown="fatal", ok_text=(), cleanup=None):
+    """_chroot for a command that downloads (kind: 'webrsync' | 'pretend' | 'emerge'): a missing network, a server that answers 5xx or hangs and a
+    file that arrives cut short are waited out with growing pauses and the next mirror, shown on the progress line, with no time limit; the person
+    may skip (Later) or cancel (InstallError). Returns the exit status of the last try; inst._dl_error holds the engine's message when it gave up.
+    stream: every line goes to line_cb at once (a long install shows its progress); False: only the last try's lines, after it (a plan is parsed)."""
+    from . import dlwait, system
+    E = dlwait.engine()
+    what = what or {"webrsync": "Gentoo tree snapshot", "pretend": "binary package index", "emerge": "binary packages"}[kind]
+    last = {"rc": 0, "text": ""}
+    inst._dl_error = ""
+
+    def attempt(m):
+        buf = []
+
+        def cb(l):
+            buf.append(l)
+            if stream:
+                (line_cb or inst.log)(l)
+        inst.watch_idle = (E.DL_IDLE_S if not os.environ.get("HORCRUX_DL_IDLE") else float(os.environ["HORCRUX_DL_IDLE"]),
+                           [os.path.join(inst.target, d) for d in ("var/cache/distfiles", "var/cache/binpkgs", "var/cache/binhost", "var/tmp")])
+        try:
+            rc = inst.run(cmd, chroot=True, check=False, line_cb=cb, env={**(env or {}), **({"GENTOO_MIRRORS": m} if m else {})})
+        finally:
+            inst.watch_idle = None
+        text = "".join(buf)
+        if rc in (-9, 137):
+            text += "\nno data for a long time: the server hangs (timed out)\n"
+        last["rc"], last["text"] = rc, text
+        for l in text.splitlines():
+            if l.startswith("DOWNLOAD-WAIT"):
+                dlwait.show(inst, 88, l)
+        if kind == "pretend":
+            return not E.BINHOST_FETCH_FAIL.search(text), text
+        return rc == 0 or any(t in text for t in ok_text), text
+    try:
+        E.retry_download(what, attempt, target_mirrors(inst) if kind != "pretend" else (), False, lambda s: (inst.log(s), dlwait.show(inst, 88, s)),
+                         cleanup=cleanup, unknown=unknown)
+    except E.DownloadSkipped:
+        raise Later(what)
+    except E.DownloadCancelled as e:
+        raise system.InstallError("installation cancelled while waiting for the network: " + str(e))
+    except E.DownloadError as e:
+        if not (e.kind == "failed" and unknown == "fatal"):         # a real error of emerge keeps its own words (reason_of)
+            inst._dl_error = str(e)
+        if last["rc"] == 0:
+            last["rc"] = 1
+    if not stream and line_cb:
+        for l in last["text"].splitlines(True):
+            line_cb(l)
+    return last["rc"]
+
+
+def default_route_wait(inst, probe_fn):
+    """(ok, detail) of the binhost probe. Without a default route it gives the network ROUTE_GRACE_S seconds (DHCP may still be starting) and then
+    says offline, as before (an offline install is supported). WITH a route the address is simply not answering (a bad minute on the line, a mirror
+    that is down): it waits with growing pauses and no time limit; the person may skip (Later) or cancel."""
+    from . import dlwait, system
+    E = dlwait.engine()
+    ok, detail = probe_fn()
+    if ok:
+        return ok, detail
+    t0, state = E._now(), {"d": detail}
+
+    def attempt(_m):
+        if not dlwait.default_route() and E._now() - t0 > dlwait.ROUTE_GRACE_S:
+            raise _Offline()
+        ok2, d2 = probe_fn()
+        state["d"] = d2
+        return ok2, f"{d2} ({BINHOST})"
+    try:
+        E.retry_download("package update: the binhost", attempt, (), False, lambda s: (inst.log(s), dlwait.show(inst, 88, s)), address=BINHOST + "/ctg-binhost.asc",
+                         unknown="network")
+    except _Offline:
+        return False, state["d"]
+    except E.DownloadSkipped:
+        raise Later("the binhost")
+    except E.DownloadCancelled as e:
+        raise system.InstallError("installation cancelled while waiting for the network: " + str(e))
+    return True, ""
+
+
+class _Offline(Exception):
+    pass
 
 
 def _version(inst, atoms):
@@ -231,7 +340,14 @@ def run(inst, probe=None, root="/"):
         inst.prog(89, "Package update: turned off")
         return finish("skipped", "turned off")
     inst.prog(88, "Package update: looking for the binhost")
-    ok, detail = (probe or binhost_reachable)()
+    try:
+        if probe is None:
+            ok, detail = default_route_wait(inst, binhost_reachable)      # a configured network that does not answer is waited for, not given up on
+        else:
+            ok, detail = probe()
+    except Later as e:
+        inst.log(f"package update: skipped while waiting for {e}")
+        return finish("later", f"skipped while waiting for {e}")
     if not ok:
         inst.log(f"package update: binhost not reachable ({detail})")
         return finish("offline", detail)
@@ -258,11 +374,23 @@ def run(inst, probe=None, root="/"):
         # rsync first: the daily webrsync snapshot is up to two days behind the binhost, and a tree older than the binary packages makes Portage "downgrade"
         # to the newest version it still sees (run 66471: gentoo-kernel-bin 6.18.71_p1 installed from the binhost, 6.18.68 the best version in the snapshot).
         # rsync is verified by gemato against the same release key; where rsync is blocked, the snapshot is the fallback.
-        rc = _chroot(inst, ["emerge", "--sync", "-q", "gentoo"])
-        if rc != 0:
-            rc = _chroot(inst, ["emerge-webrsync", "-q"])
+        try:
+            rc = _chroot(inst, ["emerge", "--sync", "-q", "gentoo"])
+            if rc != 0:
+                def drop_partial():
+                    for g in ("gentoo-*.tar.xz*", "portage-*.tar.xz*", "gentoo-*.tar.bz2*"):
+                        for f in glob.glob(os.path.join(T, "var/cache/distfiles", g)):
+                            try:
+                                os.remove(f)
+                            except OSError:
+                                pass
+                rc = _chroot_net(inst, "webrsync", ["emerge-webrsync", "-q"], what="Gentoo tree snapshot", unknown="probe", cleanup=drop_partial,
+                                 ok_text=("local timestamp is newer", "local timestamp is possibly identical"))
+        except Later as e:
+            inst.log(f"package update: skipped while waiting for the {e}")
+            return finish("later", f"skipped while waiting for the {e}")
         if rc != 0 and not os.path.exists(f"{T}/var/db/repos/gentoo/profiles/categories"):
-            return finish("failed", "the signed package tree could not be fetched")
+            return finish("failed", (getattr(inst, "_dl_error", "") or "the signed package tree could not be fetched"))
     # 2. the chosen track (Horcrux: a Portage mask written from the track; Patronus has none)
     if os.path.exists(f"{T}/usr/sbin/horcrux-update-policy"):
         rc = _chroot(inst, ["/usr/sbin/horcrux-update-policy", "apply"])
@@ -283,11 +411,14 @@ def run(inst, probe=None, root="/"):
     total_pk, seen = 0, set()
     for name, args in steps:
         buf = []
-        rc = _chroot(inst, ["emerge", "-p", *emerge_args(), *args], line_cb=buf.append)
+        try:
+            rc = _chroot_net(inst, "pretend", ["emerge", "-p", *emerge_args(), *args], line_cb=buf.append, stream=False, unknown="fatal")
+        except Later as e:
+            return finish("later", f"skipped while waiting for the {e}")
         text = "".join(buf)
         binary, source = parse_plan(text)
         if rc != 0:
-            return finish("failed", f"{name}: " + reason_of(text))
+            return finish("failed", f"{name}: " + (getattr(inst, "_dl_error", "") or reason_of(text)))
         if source:
             return finish("failed", f"{name}: would compile {', '.join(source[:3])}; nothing was installed")
         if not binary:
@@ -301,9 +432,13 @@ def run(inst, probe=None, root="/"):
             pg = progress_of(l)
             if pg:
                 inst.prog(89, f"Package update ({pg[0]} of {pg[1]}): {pg[2].split('::')[0]}")
-        rc = _chroot(inst, ["emerge", *emerge_args(), *args], line_cb=line)
+        try:
+            rc = _chroot_net(inst, "emerge", ["emerge", *emerge_args(), *args], line_cb=line, unknown="fatal")
+        except Later as e:
+            seen.update(binary[:0])
+            return finish("later", f"skipped while waiting for the {e}" + (f"; the packages before it are installed" if seen else ""))
         if rc != 0:
-            return finish("failed", f"{name}: the install of the binary packages stopped; the packages before it are installed")
+            return finish("failed", f"{name}: " + (getattr(inst, "_dl_error", "") or "the install of the binary packages stopped") + "; the packages before it are installed")
         seen.update(binary)
         total_pk = len(seen)
     r["packages"] = total_pk

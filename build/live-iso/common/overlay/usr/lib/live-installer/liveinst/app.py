@@ -596,7 +596,11 @@ def s_install(t, st, step):
                 progress_screen(t, step, "Installing", state["pct"], state["lines"], state["note"])
                 last, last_draw = snap, time.time()
             try:
-                t.scr.get_wch()        # drain stray key presses
+                k = t.scr.get_wch()    # S / C only while a download waits (dlwait.py); any other key is drained
+                if str(state["note"]).startswith("Waiting for the network") and isinstance(k, str) and k.lower() in ("s", "c"):
+                    from . import dlwait
+                    dlwait.request(inst, "skip" if k.lower() == "s" else "cancel")
+                    log("you asked to " + ("skip this download" if k.lower() == "s" else "cancel the installation"))
             except curses.error:
                 pass
             time.sleep(0.15)
@@ -833,6 +837,9 @@ def unattended(profile, answers_path, halt=True):
         inst.go()
     except Exception as e:  # noqa
         say(f"AUTOINSTALL-FAILED {e}")
+        if "[address:" in str(e) or "network" in str(e).lower():
+            say("AUTOINSTALL-HINT a download could not go on. Fix the network and start the installer again (reboot the stick, or run live-autoinstall): "
+                "a plain ext4/xfs install continues after the copy of the system, any other kind starts from scratch (the log says which).")
         return 1
     media = raw.get("media", {}) if isinstance(raw.get("media", {}), dict) else {}
     if media.get("boot_disk_next"):

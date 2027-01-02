@@ -25,6 +25,7 @@ from gi.repository import Gdk, GLib, Gtk, Pango  # noqa: E402
 from . import stages as ST  # noqa: E402
 from .stages import Field  # noqa: E402
 from . import system as S  # noqa: E402
+from . import dlwait as DW  # noqa: E402
 from . import useflags as UF  # noqa: E402
 from . import app as APP  # noqa: E402
 from . import netlayout as NL  # noqa: E402
@@ -1176,6 +1177,17 @@ class ProgressPage(Page):
         exp.set_child(sc)
         self.sc = sc
         box.append(exp)
+        # a download waits for the network without a time limit: the person can skip it (an optional one: the installed system does it later) or
+        # cancel the installation; both buttons show only while the installer says it is waiting (dlwait.py)
+        self.wait_row = Gtk.Box(spacing=w.px(10))
+        self.skip_btn = Gtk.Button(label="Skip this download")
+        self.skip_btn.connect("clicked", lambda b: DW.request(getattr(self, "inst", None), "skip"))
+        self.cancel_btn = Gtk.Button(label="Cancel the installation")
+        self.cancel_btn.connect("clicked", lambda b: DW.request(getattr(self, "inst", None), "cancel"))
+        self.wait_row.append(self.skip_btn)
+        self.wait_row.append(self.cancel_btn)
+        self.wait_row.set_visible(False)
+        box.append(self.wait_row)
         return box
 
     def on_show(self):
@@ -1186,6 +1198,7 @@ class ProgressPage(Page):
         st = self.state
         inst = S.Installer(w.p, w.c, lambda l: st["lines"].append(l), lambda pct, note: st.update(pct=pct, note=note))
         inst._ctx = w.ctx
+        self.inst = inst
 
         def work():
             try:
@@ -1209,6 +1222,7 @@ class ProgressPage(Page):
         self.bar.set_fraction(st["pct"] / 100.0)
         self.bar.set_text(f"{st['pct']}%")
         self.note.set_text(st["note"])
+        self.wait_row.set_visible(str(st["note"]).startswith("Waiting for the network"))
         buf = self.tv.get_buffer()
         if len(st["lines"]) != self.nlines:
             buf.set_text("\n".join(st["lines"][-400:]))

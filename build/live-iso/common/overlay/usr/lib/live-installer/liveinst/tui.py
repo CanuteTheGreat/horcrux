@@ -543,5 +543,6 @@ def progress_screen(term, step, heading, pct, lines, note=""):
     avail = h - 9
     for i, l in enumerate(lines[-avail:]):
         term.put(7 + i, 2, l[: w - 4])
-    term.footer("Installation in progress - do not power off. Full log: /var/log/live-installer.log")
+    term.footer("Waiting for the network - no time limit.  S = skip this download (done later)   C = cancel the installation"
+                if note.startswith("Waiting for the network") else "Installation in progress - do not power off. Full log: /var/log/live-installer.log")
     term.scr.refresh()
