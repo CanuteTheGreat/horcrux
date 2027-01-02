@@ -4529,6 +4529,7 @@ async fn backup_targets_contract() {
         keep_last: 7,
         keep_days: 30,
         lock_days: 0,
+        verify_sample_mb: 64,
         encrypt: true,
         recovery_key: None,
     };
@@ -4552,6 +4553,8 @@ async fn backup_targets_contract() {
     // the recovery key comes once, with the create answer
     assert!(t.encrypted);
     assert_eq!((t.keep_last, t.keep_days), (7, 30));
+    assert_eq!(t.verify_sample_mb, 64);
+    assert!(t.verify.is_none(), "never verified yet");
     // not tested yet: the page must not claim protection
     assert_eq!(t.protects_against_hacked_node, None);
     assert!(

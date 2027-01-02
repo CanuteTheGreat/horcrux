@@ -78,6 +78,10 @@ pub struct RemoteTarget {
     /// (0 = none). The bucket must have object lock enabled.
     #[serde(default)]
     pub lock_days: u32,
+    /// The nightly verify of this target downloads about this many MiB and
+    /// checks them (0 = only the cheap check).
+    #[serde(default = "default_sample_mb")]
+    pub verify_sample_mb: u32,
     /// What the last test found out about protection against a hacked node:
     /// "" (not tested) | "none" | "delete-refused" | "object-lock".
     #[serde(default)]
@@ -89,6 +93,9 @@ fn s3_kind() -> String {
 }
 fn default_region() -> String {
     "us-east-1".into()
+}
+fn default_sample_mb() -> u32 {
+    256
 }
 fn yes() -> bool {
     true
@@ -118,6 +125,9 @@ pub struct TargetView {
     pub keep_last: u32,
     pub keep_days: u32,
     pub lock_days: u32,
+    pub verify_sample_mb: u32,
+    /// The last scheduled or manual verify of the copies (None = never).
+    pub verify: Option<super::remote_verify::RemoteVerifyState>,
     /// "" | "none" | "delete-refused" | "object-lock" (from the last test)
     pub protection: String,
     /// Would the copies survive a hacked node? None = not tested yet.
@@ -197,6 +207,8 @@ impl From<&RemoteTarget> for TargetView {
             keep_last: t.keep_last,
             keep_days: t.keep_days,
             lock_days: t.lock_days,
+            verify_sample_mb: t.verify_sample_mb,
+            verify: None,
             protection: t.protection.clone(),
             protects_against_hacked_node: match t.protection.as_str() {
                 "" => None,
@@ -238,6 +250,8 @@ pub struct TargetInput {
     pub keep_days: u32,
     #[serde(default)]
     pub lock_days: u32,
+    #[serde(default = "default_sample_mb")]
+    pub verify_sample_mb: u32,
     #[serde(default)]
     pub encrypt: bool,
     /// Create: the recovery key of an encrypted target, to use it on a node
@@ -346,7 +360,7 @@ pub struct RemoteBackup {
 }
 
 const MIN_PART: u64 = 16 * 1024 * 1024;
-const META: &str = "meta.json";
+pub(super) const META: &str = "meta.json";
 
 fn valid_target_id(id: &str) -> bool {
     !id.is_empty()
@@ -389,7 +403,7 @@ fn norm_prefix(p: &str) -> Result<String> {
 }
 
 /// Object key of a dedup chunk (shared by every backup at the target).
-fn chunk_key(t: &RemoteTarget, seal: Option<&Seal>, hash: &str) -> String {
+pub(super) fn chunk_key(t: &RemoteTarget, seal: Option<&Seal>, hash: &str) -> String {
     // encrypted: the name is keyed, so it says nothing about the content
     let name = match seal {
         Some(s) => s.chunk_name(hash),
@@ -418,7 +432,7 @@ async fn put_obj(
     }
 }
 
-async fn get_obj(c: &S3Client, seal: Option<&Seal>, key: &str) -> Result<Vec<u8>> {
+pub(super) async fn get_obj(c: &S3Client, seal: Option<&Seal>, key: &str) -> Result<Vec<u8>> {
     let raw = c.get(key, None).await?;
     match seal {
         Some(s) => s.open(key, &raw),
@@ -426,7 +440,7 @@ async fn get_obj(c: &S3Client, seal: Option<&Seal>, key: &str) -> Result<Vec<u8>
     }
 }
 
-fn backup_dir(t: &RemoteTarget, backup_id: &str) -> String {
+pub(super) fn backup_dir(t: &RemoteTarget, backup_id: &str) -> String {
     format!("{}backups/{backup_id}/", t.prefix)
 }
 
@@ -489,7 +503,7 @@ impl BackupManager {
     }
 
     /// The seal of an encrypted target (None = plain target).
-    async fn seal_of(&self, t: &RemoteTarget) -> Result<Option<Seal>> {
+    pub(super) async fn seal_of(&self, t: &RemoteTarget) -> Result<Option<Seal>> {
         if t.key_fp.is_empty() {
             return Ok(None);
         }
@@ -513,7 +527,7 @@ impl BackupManager {
         Ok(Some(s))
     }
 
-    async fn client_of(&self, t: &RemoteTarget) -> Result<S3Client> {
+    pub(super) async fn client_of(&self, t: &RemoteTarget) -> Result<S3Client> {
         Ok(S3Client::new(self.conn_of(t).await?)?.with_lock_days(t.lock_days))
     }
 
@@ -622,6 +636,7 @@ impl BackupManager {
             keep_last: inp.keep_last,
             keep_days: inp.keep_days,
             lock_days: inp.lock_days,
+            verify_sample_mb: inp.verify_sample_mb,
             protection: String::new(),
         };
         self.store.put_target(&t).await?;
@@ -655,6 +670,7 @@ impl BackupManager {
         t.bandwidth_kib_s = inp.bandwidth_kib_s;
         t.keep_last = inp.keep_last;
         t.keep_days = inp.keep_days;
+        t.verify_sample_mb = inp.verify_sample_mb;
         if t.lock_days != inp.lock_days {
             t.protection.clear();
         }
@@ -674,13 +690,13 @@ impl BackupManager {
     }
 
     pub async fn list_targets(&self) -> Result<Vec<TargetView>> {
-        Ok(self
-            .store
-            .list_targets()
-            .await?
-            .iter()
-            .map(TargetView::from)
-            .collect())
+        let mut out = Vec::new();
+        for t in self.store.list_targets().await? {
+            let mut v = TargetView::from(&t);
+            v.verify = self.store.get_remote_verify(&t.id).await;
+            out.push(v);
+        }
+        Ok(out)
     }
 
     pub async fn delete_target(&self, id: &str) -> Result<()> {
@@ -700,6 +716,7 @@ impl BackupManager {
             )));
         }
         self.store.delete_target(id).await?;
+        self.store.delete_remote_verify(id).await?;
         // Its queue entries go with it; what is already stored at the
         // target stays there (this never deletes offsite data).
         for c in self.store.list_copies().await? {
@@ -1259,7 +1276,7 @@ impl BackupManager {
 
     /// Every complete backup at a target with its `meta.json` (directory,
     /// meta), and how many `meta.json` could not be opened.
-    async fn read_metas(
+    pub(super) async fn read_metas(
         &self,
         c: &S3Client,
         t: &RemoteTarget,

@@ -3,6 +3,7 @@
 //! `db::config_store`) when the manager was built with a database, so both
 //! survive restarts.
 use super::remote::{CopyTask, RemoteTarget};
+use super::remote_verify::RemoteVerifyState;
 use super::verify_sched::{VerifyAlarm, VerifySettings, VerifyState};
 use super::{Backup, BackupJob};
 use crate::db::config_store::{kinds, ConfigStore};
@@ -15,6 +16,7 @@ pub struct Store {
     jobs: RwLock<HashMap<String, BackupJob>>,
     targets: RwLock<HashMap<String, RemoteTarget>>,
     copies: RwLock<HashMap<String, CopyTask>>,
+    remote_verify: RwLock<HashMap<String, RemoteVerifyState>>,
     verify_settings: RwLock<VerifySettings>,
     verify_state: RwLock<VerifyState>,
     alarms: RwLock<HashMap<String, VerifyAlarm>>,
@@ -28,6 +30,7 @@ impl Store {
             jobs: RwLock::new(HashMap::new()),
             targets: RwLock::new(HashMap::new()),
             copies: RwLock::new(HashMap::new()),
+            remote_verify: RwLock::new(HashMap::new()),
             verify_settings: RwLock::new(VerifySettings::default()),
             verify_state: RwLock::new(VerifyState::default()),
             alarms: RwLock::new(HashMap::new()),
@@ -55,6 +58,13 @@ impl Store {
         let mut copies = HashMap::new();
         for c in db.load_values::<CopyTask>(kinds::BACKUP_COPY).await? {
             copies.insert(c.id(), c);
+        }
+        let mut remote_verify = HashMap::new();
+        for v in db
+            .load::<RemoteVerifyState>(kinds::BACKUP_REMOTE_VERIFY)
+            .await?
+        {
+            remote_verify.insert(v.0, v.1);
         }
         // No row = an installation from before the scheduled verify: the defaults (on) apply.
         let settings = db
@@ -86,6 +96,7 @@ impl Store {
             jobs: RwLock::new(jobs),
             targets: RwLock::new(targets),
             copies: RwLock::new(copies),
+            remote_verify: RwLock::new(remote_verify),
             verify_settings: RwLock::new(settings),
             verify_state: RwLock::new(vstate),
             alarms: RwLock::new(alarms),
@@ -228,6 +239,28 @@ impl Store {
             db.delete(kinds::BACKUP_TARGET, id).await?;
         }
         map.remove(id);
+        Ok(())
+    }
+
+    pub async fn put_remote_verify(&self, target: &str, v: &RemoteVerifyState) -> Result<()> {
+        let mut map = self.remote_verify.write().await;
+        if let Some(db) = &self.db {
+            db.put(kinds::BACKUP_REMOTE_VERIFY, target, v).await?;
+        }
+        map.insert(target.to_string(), v.clone());
+        Ok(())
+    }
+
+    pub async fn get_remote_verify(&self, target: &str) -> Option<RemoteVerifyState> {
+        self.remote_verify.read().await.get(target).cloned()
+    }
+
+    pub async fn delete_remote_verify(&self, target: &str) -> Result<()> {
+        let mut map = self.remote_verify.write().await;
+        if let Some(db) = &self.db {
+            db.delete(kinds::BACKUP_REMOTE_VERIFY, target).await?;
+        }
+        map.remove(target);
         Ok(())
     }
 

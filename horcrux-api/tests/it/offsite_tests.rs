@@ -898,3 +898,175 @@ async fn test_reports_protection_and_object_lock_refuses_deletes() {
         "a lock request on a bucket without object lock must fail: {r:?}"
     );
 }
+
+/// The scheduled verify covers the copies: a cheap check (objects exist with the right size, chunks are
+/// there) and a sampled download with hash, on an encrypted target. A damaged chunk and a missing archive
+/// are found, each raises one alarm, the copy is sent again by itself and the alarm closes.
+#[tokio::test]
+async fn verify_covers_the_copies_finds_damage_alarms_and_the_copy_heals() {
+    use chrono::TimeZone;
+    use horcrux_api::backup::{VerifyEvent, VerifyEventKind};
+    use std::sync::{Arc, Mutex};
+    let Some(srv) = s3_server().await else { return };
+    client(&srv, "vfybucket").create_bucket().await.unwrap();
+    let a = Env::new().await;
+    let mgr = a.manager().await;
+    let events: Arc<Mutex<Vec<VerifyEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let ev = events.clone();
+    mgr.set_verify_hook(Arc::new(move |e| {
+        ev.lock().unwrap().push(e);
+        Box::pin(async {})
+    }));
+    let disk = a.vm_with_data("vm-vfy").await;
+    let _ = disk;
+    let created = mgr
+        .add_target(TargetInput {
+            encrypt: true,
+            verify_sample_mb: 64,
+            ..target(&srv, "vfybucket")
+        })
+        .await
+        .unwrap();
+    let recovery = created.recovery_key.clone().unwrap();
+    let b1 = mgr
+        .create_backup(backup_req("vm-vfy", Compression::None))
+        .await
+        .unwrap();
+    let d1 = mgr
+        .create_backup(backup_req("vm-vfy", Compression::Dedup))
+        .await
+        .unwrap();
+    for b in [&b1, &d1] {
+        assert_eq!(mgr.run_copy(&b.id, "minio").await.unwrap().state, "done");
+    }
+    let c = client(&srv, "vfybucket");
+
+    // good copies: cheap check passes, a sample was downloaded, decrypted and hashed
+    let r = mgr.verify_target("minio").await.unwrap();
+    assert_eq!(r.last_ok, Some(true), "{r:?}");
+    assert_eq!(r.backups_checked, 2);
+    assert!(r.sampled_objects >= 2 && r.sampled_bytes > 0, "{r:?}");
+    assert!(events.lock().unwrap().is_empty());
+    let shown = mgr.list_targets().await.unwrap().remove(0);
+    assert_eq!(shown.verify.as_ref().unwrap().last_ok, Some(true));
+
+    // a chunk at the provider is replaced by garbage: found by the sample, removed, alarm, copied again
+    let chunks = c.list("node-a/chunks/", None).await.unwrap().objects;
+    assert!(chunks.len() >= 2);
+    c.put(&chunks[0].key, vec![7u8; 1000], &Throttle::unlimited())
+        .await
+        .unwrap();
+    let r = mgr.verify_target("minio").await.unwrap();
+    assert_eq!(r.last_ok, Some(false), "{r:?}");
+    assert!(
+        r.problems
+            .iter()
+            .any(|p| p.backup_id == d1.id && p.reason.contains("damaged")),
+        "{r:?}"
+    );
+    assert_eq!(
+        c.head(&chunks[0].key).await.unwrap(),
+        None,
+        "the damaged chunk is removed"
+    );
+    {
+        let e = events.lock().unwrap();
+        assert_eq!(
+            e.iter().filter(|e| e.kind == VerifyEventKind::Bad).count(),
+            1,
+            "{e:?}"
+        );
+        assert!(
+            e[0].message.contains("offsite target minio"),
+            "{}",
+            e[0].message
+        );
+    }
+    // the same problem does not alarm again
+    mgr.verify_target("minio").await.unwrap();
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == VerifyEventKind::Bad)
+            .count(),
+        1
+    );
+    // the copy was queued again; it sends the missing chunk and the next check closes the alarm
+    assert!(mgr.run_pending_copies().await >= 1);
+    let r = mgr.verify_target("minio").await.unwrap();
+    assert_eq!(r.last_ok, Some(true), "{r:?}");
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == VerifyEventKind::Good)
+            .count(),
+        1
+    );
+
+    // an archive that vanished at the target is found by the cheap check
+    let akey = c
+        .list(&format!("node-a/backups/{}/", b1.id), None)
+        .await
+        .unwrap()
+        .objects
+        .into_iter()
+        .find(|o| !o.key.ends_with("meta.json"))
+        .unwrap()
+        .key;
+    c.delete(&akey).await.unwrap();
+    // ... by the nightly pass, once per night
+    let at = chrono::Local.with_ymd_and_hms(2027, 1, 2, 3, 0, 0).unwrap();
+    mgr.verify_pass(at).await;
+    let s = mgr.list_targets().await.unwrap().remove(0).verify.unwrap();
+    assert_eq!(s.last_ok, Some(false), "{s:?}");
+    assert!(
+        s.problems
+            .iter()
+            .any(|p| p.backup_id == b1.id && p.reason.contains("missing")),
+        "{s:?}"
+    );
+    let first = s.last_at;
+    mgr.verify_pass(at + chrono::Duration::minutes(10)).await;
+    assert_eq!(
+        mgr.list_targets()
+            .await
+            .unwrap()
+            .remove(0)
+            .verify
+            .unwrap()
+            .last_at,
+        first
+    );
+    assert!(mgr.run_pending_copies().await >= 1);
+    let r = mgr.verify_target("minio").await.unwrap();
+    assert_eq!(r.last_ok, Some(true), "{r:?}");
+    assert_eq!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == VerifyEventKind::Good)
+            .count(),
+        2
+    );
+
+    // a node with the wrong key cannot check anything, and says so
+    let nb = Env::new().await;
+    let mgr_b = nb.manager().await;
+    let (other, _) = horcrux_api::backup::seal::Seal::generate();
+    mgr_b
+        .add_target(TargetInput {
+            recovery_key: Some(horcrux_api::backup::seal::recovery_key(&other)),
+            ..target(&srv, "vfybucket")
+        })
+        .await
+        .unwrap();
+    let r = mgr_b.verify_target("minio").await.unwrap();
+    assert_eq!(r.last_ok, Some(false));
+    assert!(!r.problems.is_empty() || r.last_error.is_some(), "{r:?}");
+    let _ = recovery;
+}

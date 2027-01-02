@@ -399,6 +399,41 @@ pub struct Target {
     pub protects_against_hacked_node: Option<bool>,
     #[serde(default)]
     pub protection_text: String,
+    #[serde(default = "default_sample_mb")]
+    pub verify_sample_mb: u32,
+    /// The last verify of the copies at this target (None = never).
+    #[serde(default)]
+    pub verify: Option<RemoteVerify>,
+}
+
+fn default_sample_mb() -> u32 {
+    256
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteProblem {
+    #[serde(default)]
+    pub backup_id: String,
+    pub reason: String,
+}
+
+/// Result of verifying the copies at a target (cheap check + sampled download with hash).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteVerify {
+    #[serde(default)]
+    pub last_at: Option<i64>,
+    #[serde(default)]
+    pub last_ok: Option<bool>,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub backups_checked: u32,
+    #[serde(default)]
+    pub problems: Vec<RemoteProblem>,
+    #[serde(default)]
+    pub sampled_objects: u32,
+    #[serde(default)]
+    pub sampled_bytes: u64,
 }
 
 /// What a retention run at a target did.
@@ -436,6 +471,7 @@ pub struct TargetInput {
     pub keep_last: u32,
     pub keep_days: u32,
     pub lock_days: u32,
+    pub verify_sample_mb: u32,
     pub encrypt: bool,
     /// Recovery key of an encrypted target, for a node that lacks the key.
     pub recovery_key: Option<String>,
@@ -512,6 +548,14 @@ pub async fn delete_backup_target(id: &str) -> Result<(), ApiError> {
 pub async fn prune_backup_target(id: &str) -> Result<RetentionReport, ApiError> {
     post_json(
         &format!("/backup-targets/{}/prune", id),
+        &serde_json::json!({}),
+    )
+    .await
+}
+
+pub async fn verify_backup_target(id: &str) -> Result<RemoteVerify, ApiError> {
+    post_json(
+        &format!("/backup-targets/{}/verify", id),
         &serde_json::json!({}),
     )
     .await

@@ -219,6 +219,9 @@ pub enum TargetCommands {
         /// Object lock: every uploaded object is retained N days (bucket needs object lock; 0 = off)
         #[arg(long, default_value_t = 0)]
         lock_days: u32,
+        /// MiB the nightly verify downloads from this target and checks (0 = cheap check only)
+        #[arg(long, default_value_t = 256)]
+        verify_sample_mb: u32,
         /// Encrypt everything on this node before it is uploaded. A new key is made; its
         /// recovery key is printed ONCE: keep it away from this node, without it the copies cannot be read
         #[arg(long)]
@@ -256,7 +259,12 @@ pub enum TargetCommands {
         /// Object lock retention in days for new objects (0 = off)
         #[arg(long)]
         lock_days: Option<u32>,
+        /// MiB the nightly verify downloads from this target and checks (0 = cheap check only)
+        #[arg(long)]
+        verify_sample_mb: Option<u32>,
     },
+    /// Verify the copies at a target now: every backup there is checked, and a sample is downloaded and hashed
+    Verify { id: String },
     /// Apply the target's retention now: remove old backups (and chunks nothing uses) there
     Prune { id: String },
     /// Check a target: connect, write, read back, delete a probe object
@@ -662,6 +670,14 @@ pub async fn handle_backup_command(
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+struct TargetVerify {
+    #[serde(default)]
+    last_ok: Option<bool>,
+    #[serde(default)]
+    problems: Vec<Value>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 struct Target {
     id: String,
     name: String,
@@ -685,6 +701,8 @@ struct Target {
     #[serde(default)]
     protection: String,
     #[serde(default)]
+    verify: Option<TargetVerify>,
+    #[serde(default)]
     protects_against_hacked_node: Option<bool>,
     /// only in the answer to create
     #[serde(default)]
@@ -701,6 +719,7 @@ struct TargetRow {
     encrypted: String,
     retention: String,
     protected: String,
+    verified: String,
     tested: String,
 }
 
@@ -718,6 +737,12 @@ impl From<Target> for TargetRow {
                 (n, 0) => format!("last {n}"),
                 (0, d) => format!("{d} days"),
                 (n, d) => format!("last {n} + {d} days"),
+            },
+            verified: match t.verify.as_ref().map(|v| (v.last_ok, v.problems.len())) {
+                Some((Some(true), _)) => "ok".into(),
+                Some((Some(false), n)) if n > 0 => format!("{n} problem(s)"),
+                Some((Some(false), _)) => "target unreadable".into(),
+                _ => "never".into(),
             },
             protected: match t.protects_against_hacked_node {
                 Some(true) => "yes".into(),
@@ -757,6 +782,7 @@ async fn handle_target_command(
             keep_last,
             keep_days,
             lock_days,
+            verify_sample_mb,
             encrypt,
             recovery_key,
         } => {
@@ -772,6 +798,7 @@ async fn handle_target_command(
                         "secret_key": secret_key, "path_style": !virtual_hosted,
                         "bandwidth_kib_s": bandwidth_kib_s,
                         "keep_last": keep_last, "keep_days": keep_days, "lock_days": lock_days,
+                        "verify_sample_mb": verify_sample_mb,
                         "encrypt": encrypt,
                         "recovery_key": recovery_key.filter(|k| !k.trim().is_empty()),
                     }),
@@ -801,6 +828,7 @@ async fn handle_target_command(
             keep_last,
             keep_days,
             lock_days,
+            verify_sample_mb,
         } => {
             let all: Vec<Value> = api.get("/api/backup-targets").await?;
             let cur = all
@@ -819,6 +847,7 @@ async fn handle_target_command(
                 "keep_last": keep_last.map(u64::from).unwrap_or(cur["keep_last"].as_u64().unwrap_or(0)),
                 "keep_days": keep_days.map(u64::from).unwrap_or(cur["keep_days"].as_u64().unwrap_or(0)),
                 "lock_days": lock_days.map(u64::from).unwrap_or(cur["lock_days"].as_u64().unwrap_or(0)),
+                "verify_sample_mb": verify_sample_mb.map(u64::from).unwrap_or(cur["verify_sample_mb"].as_u64().unwrap_or(256)),
             });
             let t: Target = api
                 .put(&format!("/api/backup-targets/{}", id), &body)
@@ -843,6 +872,28 @@ async fn handle_target_command(
             } else {
                 anyhow::bail!("target '{id}' FAILED the test");
             }
+        }
+        TargetCommands::Verify { id } => {
+            let r: Value = api
+                .post(&format!("/api/backup-targets/{}/verify", id), &json!({}))
+                .await?;
+            println!(
+                "{} backup(s) checked, {} object(s) / {} byte(s) downloaded and hashed",
+                r["backups_checked"].as_u64().unwrap_or(0),
+                r["sampled_objects"].as_u64().unwrap_or(0),
+                r["sampled_bytes"].as_u64().unwrap_or(0)
+            );
+            if let Some(e) = r["last_error"].as_str() {
+                anyhow::bail!("target '{id}' could not be read: {e}");
+            }
+            let problems = r["problems"].as_array().cloned().unwrap_or_default();
+            for p in &problems {
+                println!("PROBLEM {}: {}", p["backup_id"].as_str().unwrap_or("-"), p["reason"].as_str().unwrap_or(""));
+            }
+            if !problems.is_empty() {
+                anyhow::bail!("{} problem(s) found with the copies at '{id}'", problems.len());
+            }
+            output::print_success(&format!("The copies at '{id}' are good"));
         }
         TargetCommands::Prune { id } => {
             let r: Value = api

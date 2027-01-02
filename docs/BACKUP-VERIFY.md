@@ -29,6 +29,9 @@
 ## Offsite copies (S3-compatible targets)
 A backup job can copy every backup to an S3-compatible bucket (`copy_to`); see the user manual, "Offsite copies". Archives (none, lzo, gzip,
 zstd) and space-saving (dedup) backups (only the missing chunks) are copied in the background after the local backup, resumable, with an optional bandwidth limit; `meta.json` is written last, so a half copy is
-never listed. What exists: target test, copy, restore from a target on any node (checksum checked). What is missing: the nightly check does NOT cover the
-copies yet (no cheap remote check, no sampled download with hash), no retention at the target, no client-side encryption, no second
+never listed. What exists: target test, copy, restore from a target on any node (checksum checked), client-side encryption with a recovery key, retention per target
+with object-lock/protection status, and **the nightly check covers the copies**: once per night and target, inside the same window, a cheap check of every
+backup at the target (meta.json opens, archive object has the right size, every chunk of a dedup backup is there) and a sampled download with hash
+(`verify_sample_mb` per target, default 256). One alarm per damaged copy through the same alert path; the copy is queued again while the local backup exists;
+the alarm closes when the next check finds it good. Manual: `horcrux backup target verify ID`, `POST /api/backup-targets/:id/verify`. What is missing: a second
 Horcrux node as a target. A pool of type `s3` still cannot be a local backup target (`resolve_storage` refuses it); use an offsite target instead.

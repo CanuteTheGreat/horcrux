@@ -305,6 +305,8 @@ PUT|DELETE /api/backup-targets/:id            (PUT: empty secret_key keeps the s
                                                POST with recovery_key:"HXRK-.." adds an encrypted target on a node without the key
 POST   /api/backup-targets/:id/test           -> 200 {ok, steps:[{name, ok, ms, detail}]}  (stores Target.protection:
                                                object-lock | delete-refused | none; Target.protects_against_hacked_node, protection_text)
+POST   /api/backup-targets/:id/verify         -> 200 {last_ok, last_error, backups_checked, problems:[{backup_id, reason}],
+                                               sampled_objects, sampled_bytes}  (also shown as Target.verify; Target.verify_sample_mb)
 POST   /api/backup-targets/:id/prune          -> 200 {removed_backups, kept_backups, removed_chunks, refused, note}
                                                (Target fields keep_last, keep_days, lock_days set the retention)
 GET    /api/backup-targets/:id/backups        -> complete backups stored at the target

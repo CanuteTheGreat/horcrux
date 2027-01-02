@@ -20,6 +20,7 @@ pub mod archive;
 pub mod dedup;
 pub(crate) mod helper;
 pub mod remote;
+pub mod remote_verify;
 pub mod retention;
 pub mod s3;
 pub mod scheduler;

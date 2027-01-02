@@ -96,6 +96,14 @@
           "text": "Secret key (default: read HORCRUX_TARGET_SECRET, so it stays out of the process list)",
           "values": []
         },
+        "verify-sample-mb": {
+          "defaults": [
+            "256"
+          ],
+          "required": false,
+          "text": "MiB the nightly verify downloads from this target and checks (0 = cheap check only)",
+          "values": []
+        },
         "virtual-hosted": {
           "defaults": [
             "false"

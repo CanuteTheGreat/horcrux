@@ -1,5 +1,17 @@
 {
   "commands": {
+    "horcrux backup target verify": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Verify the copies at a target now: every backup there is checked, and a sample is downloaded and hashed"
+    },
     "horcrux backup verify": {
       "args": {
         "id": {

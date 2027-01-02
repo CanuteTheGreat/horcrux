@@ -59,6 +59,8 @@ pub mod kinds {
     pub const BACKUP_TARGET: &str = "backup_target";
     /// Queue/state of offsite copies, keyed `backup~target`.
     pub const BACKUP_COPY: &str = "backup_copy";
+    /// Result of the last verify of the copies at an offsite target, keyed by target id.
+    pub const BACKUP_REMOTE_VERIFY: &str = "backup_remote_verify";
     /// SDN CNI network definitions (their conflists are rewritten from these).
     pub const CNI_NETWORK: &str = "cni_network";
     /// Containers attached to CNI networks, keyed `container_id/network`.

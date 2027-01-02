@@ -8,7 +8,7 @@ use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
     delete_backup_target, list_copies, list_target_backups, prune_backup_target,
-    restore_from_target, test_backup_target,
+    restore_from_target, test_backup_target, verify_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -59,6 +59,25 @@ pub fn Offsite() -> impl IntoView {
                 Err(e) => ui.bad(format!("Could not run the test: {}", e.message)),
             }
             testing.try_set(None);
+            reload();
+        });
+    };
+    let verify = move |id: String| {
+        ui.info(format!(
+            "Checking the copies at {id}… this downloads a sample."
+        ));
+        spawn_local(async move {
+            match verify_backup_target(&id).await {
+                Ok(r) if r.last_ok == Some(true) => ui.ok(format!(
+                    "The copies at {id} are good: {} backup(s) checked, {} object(s) downloaded and hashed.",
+                    r.backups_checked, r.sampled_objects
+                )),
+                Ok(r) => ui.bad(format!(
+                    "The copies at {id} have problems: {}",
+                    r.last_error.clone().unwrap_or_else(|| r.problems.iter().map(|p| p.reason.clone()).collect::<Vec<_>>().join("; "))
+                )),
+                Err(e) => ui.bad(format!("Could not verify {id}: {}", e.message)),
+            }
             reload();
         });
     };
@@ -150,6 +169,17 @@ pub fn Offsite() -> impl IntoView {
             };
             view! { <span class="muted" data-testid="target-retention">{s}</span> }.into_view()
         }),
+        Col::new("ver", "Copies verified", |t: &bk::Target| match &t.verify {
+            Some(v) if v.last_ok == Some(true) => {
+                let at = v.last_at.map(clock::date_time).unwrap_or_default();
+                view! { <span class="chip ok" data-testid="target-verify" title=format!("{} backup(s), {} object(s) hashed", v.backups_checked, v.sampled_objects)>"good · "{at}</span> }.into_view()
+            }
+            Some(v) => {
+                let why = v.last_error.clone().unwrap_or_else(|| v.problems.iter().map(|p| p.reason.clone()).collect::<Vec<_>>().join("; "));
+                view! { <span class="chip crit" data-testid="target-verify" title=why>"PROBLEM"</span> }.into_view()
+            }
+            None => view! { <span class="muted" data-testid="target-verify">"never"</span> }.into_view(),
+        }),
         Col::new("prot", "Hacked node?", |t: &bk::Target| {
             let (cls, word) = match t.protects_against_hacked_node {
                 Some(true) => ("chip ok", "protected"),
@@ -169,17 +199,19 @@ pub fn Offsite() -> impl IntoView {
         }),
     ];
     let actions: Rc<dyn Fn(&bk::Target) -> View> = Rc::new(move |t: &bk::Target| {
-        let (a, b, c, e, p) = (
+        let (a, b, c, e, p, vv) = (
             t.id.clone(),
             t.id.clone(),
             t.id.clone(),
             t.clone(),
+            t.id.clone(),
             t.id.clone(),
         );
         view! {
             <span class="row">
                 <Btn sm=true icon="shield" testid="target-test" disabled=Signal::derive(move || testing.get().is_some()) on_click=Callback::new(move |_| test(a.clone()))>"Test"</Btn>
                 <Btn sm=true testid="target-edit" on_click=Callback::new(move |_| { editing.set(Some(e.clone())); adding.set(true) })>"Edit"</Btn>
+                <Btn sm=true testid="target-verify-now" on_click=Callback::new(move |_| verify(vv.clone()))>"Verify copies"</Btn>
                 <Btn sm=true testid="target-prune" on_click=Callback::new(move |_| prune(p.clone()))>"Apply retention"</Btn>
                 <Btn sm=true testid="target-browse" on_click=Callback::new(move |_| browse(b.clone()))>"Backups here"</Btn>
                 <Btn sm=true testid="target-delete" on_click=Callback::new(move |_| remove_target(c.clone()))>"Remove"</Btn>
@@ -285,10 +317,10 @@ fn AddTarget(
     on_saved: Callback<()>,
 ) -> impl IntoView {
     let ui = use_ui();
-    let f = [(); 10].map(|_| create_rw_signal(String::new()));
+    let f = [(); 11].map(|_| create_rw_signal(String::new()));
     let (name, endpoint, bucket, prefix, access, secret, limit) =
         (f[0], f[1], f[2], f[3], f[4], f[5], f[6]);
-    let (keep_last, keep_days, lock_days) = (f[7], f[8], f[9]);
+    let (keep_last, keep_days, lock_days, sample_mb) = (f[7], f[8], f[9], f[10]);
     let virt = create_rw_signal(false);
     let encrypt = create_rw_signal(bool::default());
     let recovery = create_rw_signal(String::new());
@@ -309,6 +341,7 @@ fn AddTarget(
                 ] {
                     x.set(String::new());
                 }
+                sample_mb.set("256".into());
                 virt.set(false);
             }
             Some(t) => {
@@ -322,6 +355,7 @@ fn AddTarget(
                 keep_last.set(num(t.keep_last));
                 keep_days.set(num(t.keep_days));
                 lock_days.set(num(t.lock_days));
+                sample_mb.set(t.verify_sample_mb.to_string());
                 limit.set(if t.bandwidth_kib_s == 0 {
                     String::new()
                 } else {
@@ -366,6 +400,13 @@ fn AddTarget(
                 return;
             }
         };
+        let vs = match num(sample_mb.get_untracked(), "The verify sample") {
+            Ok(v) => v,
+            Err(e) => {
+                err.set(Some(e));
+                return;
+            }
+        };
         let input = bk::TargetInput {
             id: String::new(),
             name: name.get_untracked(),
@@ -380,6 +421,7 @@ fn AddTarget(
             keep_last: kl,
             keep_days: kd,
             lock_days: ld,
+            verify_sample_mb: vs,
             encrypt: encrypt.get_untracked(),
             recovery_key: Some(recovery.get_untracked()).filter(|k| !k.trim().is_empty()),
         };
@@ -431,6 +473,7 @@ fn AddTarget(
                     {input("t-secret", "Secret key", secret, "stored encrypted, never shown again (empty when editing = keep)", "password")}
                     {input("t-limit", "Speed limit (KiB/s)", limit, "empty = no limit", "text")}
                     <super::add::RetentionFields keep_last=keep_last keep_days=keep_days lock_days=lock_days/>
+                    {input("t-sample", "Nightly verify: MiB to download and hash", sample_mb, "256; 0 = cheap check only", "text")}
                     {move || editing.get().is_none().then(|| view! {
                         <label class="row" style="color:var(--text)">
                             <input type="checkbox" class="cb" data-testid="t-encrypt" prop:checked=move || encrypt.get() on:change=move |e| encrypt.set(event_target_checked(&e))/>

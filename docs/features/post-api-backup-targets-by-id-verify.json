@@ -1,0 +1,40 @@
+{
+  "commands": {
+    "horcrux backup target verify": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Verify the copies at a target now: every backup there is checked, and a sample is downloaded and hashed"
+    },
+    "horcrux backup verify": {
+      "args": {
+        "id": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Verify a backup archive (checksums, unpack, qemu-img check)"
+    }
+  },
+  "feature": "POST /api/backup-targets/:id/verify",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/backup-targets/:id/verify",
+  "web": {
+    "ui2/pages/backups/offsite.rs#verify_backup_target": [
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)",
+      "create_rw_signal(false)"
+    ]
+  }
+}

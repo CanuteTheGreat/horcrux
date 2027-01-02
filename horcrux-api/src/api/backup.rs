@@ -102,6 +102,7 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/api/backup-targets/:id/test", post(test_target))
         .route("/api/backup-targets/:id/prune", post(prune_target))
+        .route("/api/backup-targets/:id/verify", post(verify_target))
         .route("/api/backup-targets/:id/backups", get(list_target_backups))
         .route("/api/backup-targets/:id/restore", post(restore_from_target))
         .route("/api/backup-copies", get(list_copies))
@@ -151,6 +152,14 @@ async fn test_target(
     Path(id): Path<String>,
 ) -> Result<Json<TestResult>, ApiError> {
     Ok(Json(state.backup_manager.test_target(&id).await?))
+}
+
+/// Verify the copies at a target now: cheap check of every backup and a sampled download with hash.
+async fn verify_target(
+    State(state): St,
+    Path(id): Path<String>,
+) -> Result<Json<crate::backup::remote_verify::RemoteVerifyState>, ApiError> {
+    Ok(Json(state.backup_manager.verify_target(&id).await?))
 }
 
 /// Apply the target's retention now.

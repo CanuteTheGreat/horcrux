@@ -1070,6 +1070,7 @@ N periods not already covered. Protected backups are always kept.
 | PUT / DELETE | `/api/backup-targets/:id` | `TargetInput` (PUT) | `Target` / 204 |
 | POST | `/api/backup-targets/:id/test` | | `{ok, steps}`; sets `protection` on the target |
 | POST | `/api/backup-targets/:id/prune` | | `RetentionReport` (apply the target's retention now) |
+| POST | `/api/backup-targets/:id/verify` | | `RemoteVerifyState` (cheap check + sampled download with hash of the copies) |
 | GET | `/api/backup-targets/:id/backups` | | complete backups at the target |
 | POST | `/api/backup-targets/:id/restore` | `{backup_id, target_id?, name?, force?, start?}` | `RestoreResult` |
 | POST | `/api/backups/:id/copy` | `{target_id}` | 202 `CopyTask` |

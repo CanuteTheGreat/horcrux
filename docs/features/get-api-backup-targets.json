@@ -84,6 +84,12 @@
           "required": false,
           "text": "New secret key (default: HORCRUX_TARGET_SECRET; none = keep the stored one)",
           "values": []
+        },
+        "verify-sample-mb": {
+          "defaults": [],
+          "required": false,
+          "text": "MiB the nightly verify downloads from this target and checks (0 = cheap check only)",
+          "values": []
         }
       },
       "leaf": true,

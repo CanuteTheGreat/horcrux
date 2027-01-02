@@ -300,7 +300,27 @@ How it behaves:
   target does not hold yet (the first copy sends everything, the next one only what changed), then the small
   index, then `meta.json`: a crash in between leaves reusable chunks but nothing that looks like a backup.
   `backup target copies` shows how many chunks a copy had to send.
-- Not yet available: verification of the copies, a second Horcrux node as a target.
+- Not yet available: a second Horcrux node as a target.
+
+**Verify of the copies.** The nightly verify (see *Scheduled verify*) covers every offsite target once per night,
+in the same window, and it can be run by hand: `horcrux backup target verify b2-eu` (web: *Verify copies*;
+`POST /api/backup-targets/:id/verify`).
+
+- *Cheap check* of every backup at the target: `meta.json` opens (with the wrong key it does not), the archive
+  object is there with exactly the size it must have, and for a space-saving backup the index opens and every chunk
+  it names is at the target.
+- *Sampled download with hash*: about `--verify-sample-mb` MiB (default 256; 0 = cheap check only) are read back,
+  decrypted when the target is encrypted, and hashed. Space-saving backups: random chunks are checked against their
+  hash. An archive that fits in the sample is downloaded completely and compared with its stored sha256; a bigger
+  one gets random parts read back (encrypted target: every part is authenticated; plain target: there is no hash per
+  part, so the read only proves the bytes are there). The backups sampled longest ago come first, so over time every
+  backup is covered.
+- A problem raises **one alarm per copy** through the same alert path as a bad local backup ("The copy of backup X
+  at offsite target T is damaged or incomplete: …"); it is not repeated. A damaged chunk is removed at the target and
+  the copy is queued again (as long as the local backup still exists), so the next copy sends it; the next check finds
+  the copy good and closes the alarm with a message. A target that cannot be read at all (connection, credentials,
+  wrong key) shows as a problem on the page and in `backup target list`, without an alarm.
+- The Offsite page and `backup target list` show the result of the last verify per target.
 
 **Retention per target.** `--keep-last N` keeps the newest N backups at the target,
 `--keep-days D` keeps those younger than D days (a backup is kept if either rule keeps it; both

@@ -580,6 +580,19 @@ impl BackupManager {
     // ------------------------------------------------------------------------------------------
 
     fn bad_text(a: &VerifyAlarm) -> String {
+        if let Some(target) = a.storage.strip_prefix("remote:") {
+            let bid = a.backup_id.split('~').next().unwrap_or(&a.backup_id);
+            return format!(
+                "The copy of backup {} of {} ({}) at offsite target {target} is damaged or incomplete: {}. \
+                 Horcrux copies it again by itself while the local backup exists; if it does not, make a new backup \
+                 and copy it: `horcrux backup copy <new backup> --to {target}`. The alarm closes by itself when the \
+                 next check of the target finds the copy good.",
+                super::short_id(bid),
+                a.target_id,
+                a.target_name,
+                a.reason
+            );
+        }
         let storage = if a.storage.is_empty() || a.storage == "local" {
             String::new()
         } else {
@@ -646,6 +659,55 @@ impl BackupManager {
         .await;
     }
 
+    /// A copy at an offsite target failed its check. One alarm per incident: a closed alarm opens
+    /// again when the same copy goes bad again.
+    pub(super) async fn raise_alarm_for(&self, b: &Backup, _real_id: &str, reason: &str) {
+        if let Some(old) = self.store.get_alarm(&b.id).await {
+            if old.open {
+                return;
+            }
+        }
+        let t = now();
+        let a = VerifyAlarm {
+            backup_id: b.id.clone(),
+            target_id: b.target_id.clone(),
+            target_name: b.target_name.clone(),
+            storage: b.storage.clone(),
+            backup_timestamp: b.timestamp,
+            reason: reason.to_string(),
+            raised_at: t,
+            last_sent: t,
+            open: true,
+            closed_at: None,
+            closed_by: None,
+        };
+        if self.store.put_alarm(&a).await.is_err() {
+            return;
+        }
+        tracing::error!("copy {} failed its check: {reason}", b.id);
+        self.emit(VerifyEvent {
+            kind: VerifyEventKind::Bad,
+            backup_id: a.backup_id.clone(),
+            target_id: a.target_id.clone(),
+            message: Self::bad_text(&a),
+        })
+        .await;
+    }
+
+    /// The copy passed its check: its open alarm (if any) closes.
+    pub(super) async fn close_remote_alarm(&self, copy: &str, target: &str, real_id: &str) {
+        if let Some(a) = self.store.get_alarm(copy).await {
+            if a.open {
+                let text = format!(
+                    "The copy of backup {} of {} at offsite target {target} is good again; the alarm is closed.",
+                    super::short_id(real_id),
+                    a.target_id
+                );
+                self.close_alarm(a, "verified", text).await;
+            }
+        }
+    }
+
     async fn close_alarm(&self, mut a: VerifyAlarm, by: &str, text: String) {
         a.open = false;
         a.closed_at = Some(now());
@@ -666,7 +728,11 @@ impl BackupManager {
     /// `good` passed a check: every open alarm of the same guest about this or an older backup closes.
     pub(super) async fn close_alarms_for(&self, good: &Backup, why: &str) {
         for a in self.store.alarms().await {
-            if a.open && a.target_id == good.target_id && a.backup_timestamp <= good.timestamp {
+            if a.open
+                && !a.storage.starts_with("remote:")
+                && a.target_id == good.target_id
+                && a.backup_timestamp <= good.timestamp
+            {
                 let text = format!(
                     "Backups of {} ({}) are good again: backup {} is good ({why}). The earlier alarm about backup {} is closed.",
                     a.target_id,
@@ -684,6 +750,17 @@ impl BackupManager {
         let settings = self.store.verify_settings().await;
         let t = now();
         for a in self.store.alarms().await.into_iter().filter(|a| a.open) {
+            if let Some(target) = a.storage.strip_prefix("remote:") {
+                // an alarm about a copy goes when the target (or the backup) is gone
+                if self.store.get_target(target).await.ok().flatten().is_none() {
+                    let text = format!(
+                        "Offsite target {target} was removed; the alarm about its copy of {} is closed.",
+                        a.target_id
+                    );
+                    self.close_alarm(a, "removed", text).await;
+                }
+                continue;
+            }
             if self
                 .store
                 .get_backup(&a.backup_id)
@@ -755,6 +832,7 @@ impl BackupManager {
             return PassOutcome::default();
         };
         let mut out = PassOutcome::default();
+        let mut remote_done = false;
         let started = now();
         let clock = std::time::Instant::now();
         loop {
@@ -765,6 +843,11 @@ impl BackupManager {
             }
             let mut st = self.store.verify_state().await;
             let night = settings.night_key(at_now);
+            if !remote_done {
+                // the copies at the offsite targets: once per night and target
+                remote_done = true;
+                self.verify_remote_pass(&night).await;
+            }
             if st.night != night {
                 st.night = night;
                 st.night_bytes.clear();
