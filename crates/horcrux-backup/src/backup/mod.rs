@@ -440,6 +440,9 @@ pub struct BackupManager {
     /// Serializes read-modify-write of job records (the scheduler, job
     /// runs and API edits all update them).
     job_lock: tokio::sync::Mutex<()>,
+    /// Serialize prune decisions and removal with edits and verification commits.
+    /// Archive reads run outside this lock.
+    catalog_lock: tokio::sync::Mutex<()>,
 }
 
 impl Default for BackupManager {
@@ -467,6 +470,7 @@ impl BackupManager {
             verify_hook: OnceLock::new(),
             verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
+            catalog_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -491,6 +495,7 @@ impl BackupManager {
             verify_hook: OnceLock::new(),
             verify_pass_lock: tokio::sync::Mutex::new(()),
             job_lock: tokio::sync::Mutex::new(()),
+            catalog_lock: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -681,6 +686,7 @@ impl BackupManager {
     }
 
     pub async fn update_backup(&self, id: &str, update: BackupUpdate) -> Result<Backup> {
+        let _catalog = self.catalog_lock.lock().await;
         let mut b = self.get_backup(id).await?;
         if let Some(n) = update.notes {
             b.notes = if n.trim().is_empty() { None } else { Some(n) };
@@ -694,6 +700,7 @@ impl BackupManager {
 
     /// Delete a backup and its archive. Protected backups are refused.
     pub async fn delete_backup(&self, backup_id: &str) -> Result<()> {
+        let _catalog = self.catalog_lock.lock().await;
         let b = self.get_backup(backup_id).await?;
         if b.protected {
             return Err(Error::Conflict(format!(
@@ -1308,9 +1315,12 @@ impl BackupManager {
     /// payload bytes the verify read.
     async fn record_verify(
         &self,
-        mut b: Backup,
+        snapshot: Backup,
         outcome: Result<(usize, u64)>,
     ) -> Result<(VerifyResult, u64)> {
+        // Verification can outlive a prune or a protection edit. Never upsert its stale snapshot.
+        let catalog = self.catalog_lock.lock().await;
+        let mut b = self.get_backup(&snapshot.id).await?;
         let checked_at = now();
         let (ok, files_checked, bytes, error) = match outcome {
             Ok((n, bytes)) => (true, n, bytes, None),
@@ -1320,6 +1330,7 @@ impl BackupManager {
         b.verified_at = Some(checked_at);
         b.verify_error = error.clone();
         self.store.put_backup(&b).await?;
+        drop(catalog);
         self.after_verify(&b, ok, error.as_deref()).await;
         Ok((
             VerifyResult {
@@ -1853,6 +1864,7 @@ impl BackupManager {
     /// Apply a retention policy to one guest's backups (each storage
     /// separately). Returns every decision; removes backups unless dry_run.
     pub async fn prune(&self, req: &PruneRequest) -> Result<Vec<PruneDecision>> {
+        let _catalog = self.catalog_lock.lock().await;
         let all = self.list_backups(Some(req.target_id.clone())).await?;
         let mut storages: Vec<String> = all.iter().map(|b| b.storage.clone()).collect();
         storages.sort();

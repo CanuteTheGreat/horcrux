@@ -384,8 +384,7 @@ async fn backup_corrupt_restore_and_scheduled_job_over_http() {
     assert_eq!(b["verify_state"], "failed");
 
     // The server's scheduler loop fires an every-minute job, which keeps
-    // only the newest backup it makes (keep_last=1, its own backups and
-    // the protected one aside).
+    // the newest plus the last verified copy and any protected backups.
     let (s, j) = a
         .post(
             "/backup-jobs",
@@ -409,10 +408,32 @@ async fn backup_corrupt_restore_and_scheduled_job_over_http() {
         tokio::time::sleep(Duration::from_secs(2)).await;
     }
     assert_eq!(runs, 2, "scheduler did not run the every-minute job twice");
+    // The night pass may have verified the first archive between runs.
+    // Prove that the newest is good before expecting the older one to go.
+    let (_, list) = a.get(&format!("/backups?target_id={vm}")).await;
+    let scheduled: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["job_id"] == job)
+        .collect();
+    assert!(
+        scheduled.len() == 1 || (scheduled.len() == 2 && scheduled[1]["verify_state"] == "ok"),
+        "{list}"
+    );
+    let newest = scheduled[0];
+    let id = newest["id"].as_str().unwrap();
+    let (_, v) = a.post(&format!("/backups/{id}/verify"), json!({})).await;
+    assert_eq!(v["ok"], true, "{v}");
+    let (status, _) = a
+        .post(&format!("/backups/retention/{vm}"), json!({"keep_last": 1}))
+        .await;
+    assert_eq!(status, 200);
     let (_, list) = a.get(&format!("/backups?target_id={vm}")).await;
     let list = list.as_array().unwrap();
     let from_job: Vec<&Value> = list.iter().filter(|b| b["job_id"] == job).collect();
     assert_eq!(from_job.len(), 1, "keep_last=1 retention applied: {list:?}");
+    assert_eq!(from_job[0]["id"], id);
     assert!(
         list.iter().any(|b| b["id"] == bid.as_str()),
         "protected backup survives retention"

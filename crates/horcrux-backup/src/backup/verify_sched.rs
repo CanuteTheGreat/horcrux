@@ -517,13 +517,17 @@ impl BackupManager {
             }
             Err(e) => {
                 let reason = format!("the new backup failed its check: {e}");
-                let mut bad = b.clone();
+                let catalog = self.catalog_lock.lock().await;
+                let Ok(mut bad) = self.get_backup(&b.id).await else {
+                    return Some(reason);
+                };
                 bad.verify_state = Some("failed".into());
                 bad.verified_at = Some(now());
                 bad.verify_error = Some(e.to_string());
                 if let Err(e2) = self.store.put_backup(&bad).await {
                     tracing::warn!("cannot record the failed check of backup {}: {e2}", b.id);
                 }
+                drop(catalog);
                 self.raise_alarm(&bad, &e.to_string()).await;
                 Some(reason)
             }
@@ -1240,6 +1244,53 @@ mod tests {
         let st = m.verify_status().await;
         assert_eq!((st.failed, st.verified_ok, st.open_alarms.len()), (6, 1, 6));
         assert!(st.last_run.is_some());
+    }
+
+    #[tokio::test]
+    async fn retention_during_verify_keeps_the_good_copy_without_resurrecting_pruned_rows() {
+        use crate::backup::{PruneMark, PruneRequest, RetentionPolicy};
+        let dir = tempfile::tempdir().unwrap();
+        let m = BackupManager::new();
+        let old = dedup_backup(&m, dir.path(), "100", 1000, 1).await;
+        assert!(m.verify_backup(&old.id).await.unwrap().ok);
+        let new = dedup_backup(&m, dir.path(), "100", 2000, 2).await;
+        let mut req = PruneRequest {
+            target_id: "100".into(),
+            storage: None,
+            policy: RetentionPolicy {
+                keep_last: Some(1),
+                ..Default::default()
+            },
+            dry_run: true,
+        };
+        // Reproduce the night pass between two runs, then fail the newest archive.
+        assert!(m
+            .prune(&req)
+            .await
+            .unwrap()
+            .iter()
+            .all(|d| d.mark == PruneMark::Keep));
+        damage_backup(&new, Damage::Emptied);
+        assert!(!m.verify_backup(&new.id).await.unwrap().ok);
+        req.dry_run = false;
+        m.prune(&req).await.unwrap();
+        assert!(old.path.exists() && m.get_backup(&old.id).await.is_ok());
+
+        // Pause a second verify just before committing its result. A newer good
+        // copy now allows pruning. Simulate archives already gone on disk so
+        // this test needs no privileged helper.
+        let outcome = m.verify_archive_sized(&old).await;
+        assert!(outcome.is_ok());
+        let next = dedup_backup(&m, dir.path(), "100", 3000, 3).await;
+        assert!(m.verify_backup(&next.id).await.unwrap().ok);
+        for b in [&old, &new] {
+            std::fs::remove_file(&b.path).unwrap();
+        }
+        m.prune(&req).await.unwrap();
+        assert!(m.record_verify(old.clone(), outcome).await.is_err());
+        assert!(m.get_backup(&old.id).await.is_err());
+        assert!(m.get_backup(&new.id).await.is_err());
+        assert!(next.path.exists() && m.verify_backup(&next.id).await.unwrap().ok);
     }
 
     #[tokio::test]
