@@ -36,7 +36,10 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/api/occlumency/svcvm/usb/forwards/:ask/answer",
             post(forward_answer),
         )
-        .route("/api/occlumency/svcvm/usb/forwards/:key", delete(forward_stop))
+        .route(
+            "/api/occlumency/svcvm/usb/forwards/:key",
+            delete(forward_stop),
+        )
 }
 
 fn config() -> Result<Config, ApiError> {
@@ -149,7 +152,14 @@ struct ForwardBody {
 async fn forward(Json(b): Json<ForwardBody>) -> Result<Json<Value>, ApiError> {
     config()?;
     let msg = tokio::task::spawn_blocking(move || {
-        ops::forward(&Store::system(), Path::new(RUN_DIR), who(), &b.key, &b.domain, false)
+        ops::forward(
+            &Store::system(),
+            Path::new(RUN_DIR),
+            who(),
+            &b.key,
+            &b.domain,
+            false,
+        )
     })
     .await
     .map_err(|e| ApiError::Internal(e.to_string()))?
@@ -244,7 +254,11 @@ mod tests {
             Err(ApiError::NotAvailable { .. })
         ));
         assert!(matches!(
-            forward(Json(ForwardBody { key: "a".into(), domain: "work".into() })).await,
+            forward(Json(ForwardBody {
+                key: "a".into(),
+                domain: "work".into()
+            }))
+            .await,
             Err(ApiError::NotAvailable { .. })
         ));
         assert!(matches!(

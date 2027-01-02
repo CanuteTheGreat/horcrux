@@ -563,7 +563,11 @@ mod tests {
             proto: 0x50,
         });
         let d = ev(&mut st, &mut rt, &changed);
-        assert_eq!(d.action, Action::Deny, "a keyboard that grew a disk gets nothing at all");
+        assert_eq!(
+            d.action,
+            Action::Deny,
+            "a keyboard that grew a disk gets nothing at all"
+        );
         assert!(d.flags.contains(&"hid+storage".to_string()), "{d:?}");
         // and one that turns from keyboard into a pointer only
         let mut ptr = kbd("A", "1-1");

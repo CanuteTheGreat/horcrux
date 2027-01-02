@@ -1,0 +1,19 @@
+{
+  "commands": {
+    "horcrux svcvm unforward": {
+      "args": {
+        "key": {
+          "defaults": [],
+          "required": true,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Stop sending a device to its domain (the domain loses it at once)"
+    }
+  },
+  "feature": "horcrux svcvm unforward",
+  "open": "P2",
+  "web": {}
+}

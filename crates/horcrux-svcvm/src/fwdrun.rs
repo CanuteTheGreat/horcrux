@@ -20,8 +20,27 @@ use std::sync::Arc;
 
 pub struct RulesGate<'a>(pub &'a DeviceRules);
 impl Gate for RulesGate<'_> {
-    fn usb(&self, domain: &str, class: &str, vid: &str, pid: &str, serial: &str, has_input: bool) -> GateAnswer {
-        let v = self.0.decide_usb(domain, &UsbQuery { domain, label: "", class, vid, pid, serial, has_input_iface: has_input });
+    fn usb(
+        &self,
+        domain: &str,
+        class: &str,
+        vid: &str,
+        pid: &str,
+        serial: &str,
+        has_input: bool,
+    ) -> GateAnswer {
+        let v = self.0.decide_usb(
+            domain,
+            &UsbQuery {
+                domain,
+                label: "",
+                class,
+                vid,
+                pid,
+                serial,
+                has_input_iface: has_input,
+            },
+        );
         GateAnswer {
             kind: match v.decision {
                 Decision::Allow => GateKind::Allow,
@@ -56,7 +75,13 @@ pub struct Runner {
 impl Default for Runner {
     fn default() -> Self {
         let (tx, rx) = channel();
-        Runner { fwd: Forwarder::new(), live: BTreeMap::new(), tx, rx, results: BTreeMap::new() }
+        Runner {
+            fwd: Forwarder::new(),
+            live: BTreeMap::new(),
+            tx,
+            rx,
+            results: BTreeMap::new(),
+        }
     }
 }
 
@@ -73,17 +98,43 @@ impl Runner {
         }
     }
 
-    fn run_effects(&mut self, fx: Vec<Effect>, devices: &[Device], domains: &[DomainRef], store: &Store) {
+    fn run_effects(
+        &mut self,
+        fx: Vec<Effect>,
+        devices: &[Device],
+        domains: &[DomainRef],
+        store: &Store,
+    ) {
         for e in fx {
             match e {
-                Effect::Export { path, key, domain, .. } => {
-                    let Some(cid) = domains.iter().find(|d| d.id == domain).and_then(|d| d.vsock_cid) else {
-                        let _ = self.tx.send(Ev::Over(key, path, format!("domain {domain} has no vsock CID")));
+                Effect::Export {
+                    path, key, domain, ..
+                } => {
+                    let Some(cid) = domains
+                        .iter()
+                        .find(|d| d.id == domain)
+                        .and_then(|d| d.vsock_cid)
+                    else {
+                        let _ = self.tx.send(Ev::Over(
+                            key,
+                            path,
+                            format!("domain {domain} has no vsock CID"),
+                        ));
                         continue;
                     };
                     let stop = Arc::new(AtomicBool::new(false));
-                    self.live.insert(key.clone(), Live { stop: stop.clone(), path: path.clone() });
-                    store.audit("svcvmd", "forward-start", json!({"key": key, "domain": domain, "cid": cid}));
+                    self.live.insert(
+                        key.clone(),
+                        Live {
+                            stop: stop.clone(),
+                            path: path.clone(),
+                        },
+                    );
+                    store.audit(
+                        "svcvmd",
+                        "forward-start",
+                        json!({"key": key, "domain": domain, "cid": cid}),
+                    );
                     let tx = self.tx.clone();
                     let _ = devices;
                     std::thread::spawn(move || {
@@ -100,8 +151,13 @@ impl Runner {
                                 fwdio::unexport(&path);
                                 match end {
                                     crate::relay::PumpEnd::Cut => "cut by the host".to_string(),
-                                    crate::relay::PumpEnd::UsbSide => "the USB VM's end closed".to_string(),
-                                    crate::relay::PumpEnd::DomainSide => "the domain's end closed (the domain may have stopped)".to_string(),
+                                    crate::relay::PumpEnd::UsbSide => {
+                                        "the USB VM's end closed".to_string()
+                                    }
+                                    crate::relay::PumpEnd::DomainSide => {
+                                        "the domain's end closed (the domain may have stopped)"
+                                            .to_string()
+                                    }
                                 }
                             }
                         };
@@ -120,9 +176,21 @@ impl Runner {
 
     /// One round. `st` is the locked state (its queue of wishes is emptied).
     #[allow(clippy::too_many_arguments)]
-    pub fn step(&mut self, st: &mut State, store: &Store, devices: &[Device], domains: &[DomainRef], rules: &DeviceRules, now: u64) {
+    pub fn step(
+        &mut self,
+        st: &mut State,
+        store: &Store,
+        devices: &[Device],
+        domains: &[DomainRef],
+        rules: &DeviceRules,
+        now: u64,
+    ) {
         let gate = RulesGate(rules);
-        let running: Vec<String> = domains.iter().filter(|d| d.vsock_cid.is_some()).map(|d| d.id.clone()).collect();
+        let running: Vec<String> = domains
+            .iter()
+            .filter(|d| d.vsock_cid.is_some())
+            .map(|d| d.id.clone())
+            .collect();
         let mut fx = Vec::new();
         // what the session threads report
         while let Ok(ev) = self.rx.try_recv() {
@@ -135,13 +203,23 @@ impl Runner {
                     if self.fwd.sessions.contains_key(&k) {
                         self.fwd.failed(&k, &why, now, &mut fx);
                     }
-                    store.audit("svcvmd", "forward-over", json!({"key": k, "path": path, "why": why}));
+                    store.audit(
+                        "svcvmd",
+                        "forward-over",
+                        json!({"key": k, "path": path, "why": why}),
+                    );
                 }
             }
         }
         // the world as the USB VM and the domains list say it is now
         self.fwd.on_report(devices, now, &mut fx);
-        let gone: Vec<String> = self.fwd.sessions.values().map(|s| s.domain.clone()).filter(|d| !running.contains(d)).collect();
+        let gone: Vec<String> = self
+            .fwd
+            .sessions
+            .values()
+            .map(|s| s.domain.clone())
+            .filter(|d| !running.contains(d))
+            .collect();
         for d in gone {
             self.fwd.domain_stopped(&d, now, &mut fx);
         }
@@ -150,18 +228,32 @@ impl Runner {
         for c in std::mem::take(&mut st.cmds) {
             let id = c.id();
             match c {
-                FwdCmd::Request { key, domain, by, .. } => {
+                FwdCmd::Request {
+                    key, domain, by, ..
+                } => {
                     let Some(dev) = devices.iter().find(|d| d.key() == key) else {
-                        self.result(id, false, format!("{key} is not plugged in (or the USB VM does not report it)"), now);
+                        self.result(
+                            id,
+                            false,
+                            format!("{key} is not plugged in (or the USB VM does not report it)"),
+                            now,
+                        );
                         continue;
                     };
                     if self.live.values().any(|l| l.path == dev.path) {
                         self.result(id, false, "the previous forwarding of this port is still closing: try again in a moment", now);
                         continue;
                     }
-                    match self.fwd.request(dev, &domain, false, false, &running, &gate, now, &mut fx) {
+                    match self
+                        .fwd
+                        .request(dev, &domain, false, false, &running, &gate, now, &mut fx)
+                    {
                         Ok(Requested::Started) => {
-                            store.audit(&by, "forward-request", json!({"key": key, "domain": domain, "result": "started"}));
+                            store.audit(
+                                &by,
+                                "forward-request",
+                                json!({"key": key, "domain": domain, "result": "started"}),
+                            );
                             self.result(id, true, format!("sending {key} to {domain}"), now);
                         }
                         Ok(Requested::Asking { ask }) => {
@@ -174,20 +266,41 @@ impl Runner {
                         }
                     }
                 }
-                FwdCmd::Answer { ask, yes, by, .. } => match self.fwd.answer(&ask, yes, devices, &running, &gate, now, &mut fx) {
+                FwdCmd::Answer { ask, yes, by, .. } => match self
+                    .fwd
+                    .answer(&ask, yes, devices, &running, &gate, now, &mut fx)
+                {
                     Ok(()) => {
                         store.audit(&by, "forward-answer", json!({"ask": ask, "yes": yes}));
-                        self.result(id, true, if yes { "yes: sending the device".to_string() } else { "no: nothing is sent".to_string() }, now);
+                        self.result(
+                            id,
+                            true,
+                            if yes {
+                                "yes: sending the device".to_string()
+                            } else {
+                                "no: nothing is sent".to_string()
+                            },
+                            now,
+                        );
                     }
                     Err(e) => {
-                        store.audit(&by, "forward-answer", json!({"ask": ask, "yes": yes, "refused": e}));
+                        store.audit(
+                            &by,
+                            "forward-answer",
+                            json!({"ask": ask, "yes": yes, "refused": e}),
+                        );
                         self.result(id, false, e, now);
                     }
                 },
                 FwdCmd::Stop { key, by, .. } => match self.fwd.stop(&key, now, &mut fx) {
                     Ok(()) => {
                         store.audit(&by, "forward-stop", json!({"key": key}));
-                        self.result(id, true, format!("{key} is no longer sent to its domain"), now);
+                        self.result(
+                            id,
+                            true,
+                            format!("{key} is no longer sent to its domain"),
+                            now,
+                        );
                     }
                     Err(e) => self.result(id, false, e, now),
                 },
@@ -209,14 +322,38 @@ impl Runner {
 
     pub fn publish(&self, run: &Path, now: u64) {
         let doc = self.document(now);
-        let _ = horcrux_netvm::status::write_atomic(&run.join("usb-forwards.json"), doc.to_string().as_bytes());
+        let _ = horcrux_netvm::status::write_atomic(
+            &run.join("usb-forwards.json"),
+            doc.to_string().as_bytes(),
+        );
     }
 
     pub fn document(&self, now: u64) -> Value {
-        let sessions: Vec<Value> = self.fwd.sessions.values().map(|s| serde_json::to_value(s).unwrap_or(Value::Null)).collect();
-        let asks: Vec<Value> = self.fwd.asks.values().map(|a| serde_json::to_value(a).unwrap_or(Value::Null)).collect();
-        let notices: Vec<Value> = self.fwd.notices.iter().rev().take(20).map(|n| json!({"at": n.at, "key": n.key, "text": n.text})).collect();
-        let results: BTreeMap<String, Value> = self.results.iter().map(|(k, (ok, m, at))| (k.to_string(), json!({"ok": ok, "message": m, "at": at}))).collect();
+        let sessions: Vec<Value> = self
+            .fwd
+            .sessions
+            .values()
+            .map(|s| serde_json::to_value(s).unwrap_or(Value::Null))
+            .collect();
+        let asks: Vec<Value> = self
+            .fwd
+            .asks
+            .values()
+            .map(|a| serde_json::to_value(a).unwrap_or(Value::Null))
+            .collect();
+        let notices: Vec<Value> = self
+            .fwd
+            .notices
+            .iter()
+            .rev()
+            .take(20)
+            .map(|n| json!({"at": n.at, "key": n.key, "text": n.text}))
+            .collect();
+        let results: BTreeMap<String, Value> = self
+            .results
+            .iter()
+            .map(|(k, (ok, m, at))| (k.to_string(), json!({"ok": ok, "message": m, "at": at})))
+            .collect();
         json!({"at": now, "sessions": sessions, "asks": asks, "notices": notices, "results": results})
     }
 }

@@ -1,0 +1,21 @@
+{
+  "commands": {
+    "horcrux svcvm forwards": {
+      "args": {
+        "json": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Devices sent to domains right now, questions waiting for your answer, and what was cut off and why"
+    }
+  },
+  "feature": "horcrux svcvm forwards",
+  "open": "P2",
+  "web": {}
+}

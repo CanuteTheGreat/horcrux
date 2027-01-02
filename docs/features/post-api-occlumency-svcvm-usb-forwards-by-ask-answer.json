@@ -1,0 +1,8 @@
+{
+  "commands": {},
+  "feature": "POST /api/occlumency/svcvm/usb/forwards/:ask/answer",
+  "open": "P2",
+  "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
+  "route": "POST /api/occlumency/svcvm/usb/forwards/:ask/answer",
+  "web": {}
+}

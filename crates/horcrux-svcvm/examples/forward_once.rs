@@ -7,7 +7,11 @@ use std::sync::Arc;
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let (path, cid, secs) = (&a[1], a[2].parse::<u32>().unwrap(), a[3].parse::<u64>().unwrap());
+    let (path, cid, secs) = (
+        &a[1],
+        a[2].parse::<u32>().unwrap(),
+        a[3].parse::<u64>().unwrap(),
+    );
     let mut ends = match fwdio::establish(path, cid) {
         Ok(e) => e,
         Err((m, exported)) => {
@@ -18,7 +22,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    println!("LAB|established|devid={} speed={}", ends.export.devid, ends.export.speed);
+    println!(
+        "LAB|established|devid={} speed={}",
+        ends.export.devid, ends.export.speed
+    );
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
     std::thread::spawn(move || {

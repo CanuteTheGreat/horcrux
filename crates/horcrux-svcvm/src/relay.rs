@@ -41,7 +41,11 @@ pub fn domain_header(x: &Export) -> String {
 }
 
 fn digits(s: &str, max: u64) -> Option<u64> {
-    if s.is_empty() || s.len() > 10 || !s.bytes().all(|c| c.is_ascii_digit()) || (s.len() > 1 && s.starts_with('0')) {
+    if s.is_empty()
+        || s.len() > 10
+        || !s.bytes().all(|c| c.is_ascii_digit())
+        || (s.len() > 1 && s.starts_with('0'))
+    {
         return None;
     }
     s.parse::<u64>().ok().filter(|n| *n <= max)
@@ -52,11 +56,17 @@ pub fn parse_export_reply(line: &str) -> Result<Export, &'static str> {
     if line.len() > LINE_MAX {
         return Err("reply too long");
     }
-    let rest = line.strip_prefix(r#"{"ok":true,"devid":"#).ok_or("the USB VM did not say ok")?;
+    let rest = line
+        .strip_prefix(r#"{"ok":true,"devid":"#)
+        .ok_or("the USB VM did not say ok")?;
     let (d, rest) = rest.split_once(r#","speed":"#).ok_or("no speed")?;
     let sp = rest.strip_suffix('}').ok_or("bad end")?;
-    let devid = digits(d, 0x7fff_ffff).filter(|n| *n > 0).ok_or("bad devid")? as u32;
-    let speed = digits(sp, 6).filter(|n| matches!(n, 1 | 2 | 3 | 5 | 6)).ok_or("bad speed")? as u8;
+    let devid = digits(d, 0x7fff_ffff)
+        .filter(|n| *n > 0)
+        .ok_or("bad devid")? as u32;
+    let speed = digits(sp, 6)
+        .filter(|n| matches!(n, 1 | 2 | 3 | 5 | 6))
+        .ok_or("bad speed")? as u8;
     Ok(Export { devid, speed })
 }
 
@@ -65,7 +75,9 @@ pub fn parse_domain_answer(line: &str) -> Result<(), String> {
     if line == "OK" {
         return Ok(());
     }
-    let why = line.strip_prefix("NO ").unwrap_or("no answer in the expected form");
+    let why = line
+        .strip_prefix("NO ")
+        .unwrap_or("no answer in the expected form");
     Err(crate::proto::sanitize(why, 60))
 }
 
@@ -78,7 +90,8 @@ pub fn read_line_exact<R: Read>(r: &mut R, cap: usize) -> Result<String, String>
             Ok(0) => return Err("the other end closed the connection".into()),
             Ok(_) => {
                 if b[0] == b'\n' {
-                    return String::from_utf8(out).map_err(|_| "the answer is not text".to_string());
+                    return String::from_utf8(out)
+                        .map_err(|_| "the answer is not text".to_string());
                 }
                 if out.len() >= cap {
                     return Err("the answer is too long".into());

@@ -1,0 +1,25 @@
+{
+  "commands": {
+    "horcrux svcvm forward": {
+      "args": {
+        "domain": {
+          "defaults": [],
+          "required": true,
+          "text": "the domain that gets the device",
+          "values": []
+        },
+        "key": {
+          "defaults": [],
+          "required": true,
+          "text": "the device key from `status` (vendor:product:serial@port)",
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Send one plugged-in USB device (a stick) to ONE domain you name. The policy (`[[usb]]` rules, default deny) decides: allow, deny, or ask you (see `forwards`, `answer`). A keyboard or mouse never goes this way. The device is not mounted or used by the host or by the USB VM"
+    }
+  },
+  "feature": "horcrux svcvm forward",
+  "open": "P2",
+  "web": {}
+}

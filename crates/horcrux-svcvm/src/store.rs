@@ -76,9 +76,26 @@ pub struct AudioRule {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "cmd", rename_all = "kebab-case")]
 pub enum FwdCmd {
-    Request { id: u64, key: String, domain: String, by: String, at: u64 },
-    Answer { id: u64, ask: String, yes: bool, by: String, at: u64 },
-    Stop { id: u64, key: String, by: String, at: u64 },
+    Request {
+        id: u64,
+        key: String,
+        domain: String,
+        by: String,
+        at: u64,
+    },
+    Answer {
+        id: u64,
+        ask: String,
+        yes: bool,
+        by: String,
+        at: u64,
+    },
+    Stop {
+        id: u64,
+        key: String,
+        by: String,
+        at: u64,
+    },
 }
 impl FwdCmd {
     pub fn id(&self) -> u64 {

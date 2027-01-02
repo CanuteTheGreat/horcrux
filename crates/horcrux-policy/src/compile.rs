@@ -72,11 +72,19 @@ impl Compiled {
         crate::devices::DeviceRules {
             usb: self.usb.clone(),
             mic: self.mic.clone(),
-            labels: self.domains.iter().map(|x| (x.id.clone(), x.label.clone())).collect(),
+            labels: self
+                .domains
+                .iter()
+                .map(|x| (x.id.clone(), x.label.clone()))
+                .collect(),
         }
     }
     /// May this device be handed to this domain? A domain the policy does not know, and a vault, get nothing.
-    pub fn decide_usb(&self, domain: &str, q: &crate::devices::UsbQuery) -> crate::devices::Verdict {
+    pub fn decide_usb(
+        &self,
+        domain: &str,
+        q: &crate::devices::UsbQuery,
+    ) -> crate::devices::Verdict {
         self.device_rules().decide_usb(domain, q)
     }
     /// May this domain record from the microphone?

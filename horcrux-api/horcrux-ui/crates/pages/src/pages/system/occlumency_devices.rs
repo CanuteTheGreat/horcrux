@@ -125,7 +125,9 @@ pub fn DevicesPage() -> impl IntoView {
     };
     let forward_stop = move |key: String| {
         spawn_local(async move {
-            if let Err(e) = api::delete_json(&format!("/occlumency/svcvm/usb/forwards/{}", enc(&key))).await {
+            if let Err(e) =
+                api::delete_json(&format!("/occlumency/svcvm/usb/forwards/{}", enc(&key))).await
+            {
                 set_err.set(Some(e.message));
             }
             load();

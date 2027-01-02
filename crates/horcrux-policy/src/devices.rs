@@ -157,15 +157,26 @@ impl DeviceRules {
         match crate::parse::parse(text) {
             Ok(p) => (Self::from_policy(&p, domains), None),
             Err(e) => (
-                DeviceRules { usb: vec![], mic: vec![], labels: domains.iter().cloned().collect() },
-                Some(e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; ")),
+                DeviceRules {
+                    usb: vec![],
+                    mic: vec![],
+                    labels: domains.iter().cloned().collect(),
+                },
+                Some(
+                    e.iter()
+                        .map(|d| d.to_string())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
             ),
         }
     }
     fn refusal(&self, domain: &str, what: &str) -> Option<Verdict> {
         match self.labels.get(domain).map(String::as_str) {
             None => Some(Verdict::deny(format!("{domain:?} is not a known domain"))),
-            Some("black") => Some(Verdict::deny(format!("a vault accepts no device and never records ({what})"))),
+            Some("black") => Some(Verdict::deny(format!(
+                "a vault accepts no device and never records ({what})"
+            ))),
             Some(_) => None,
         }
     }
@@ -174,7 +185,14 @@ impl DeviceRules {
             return v;
         }
         let label = &self.labels[domain];
-        usb_verdict(&self.usb, &UsbQuery { domain, label, ..*q })
+        usb_verdict(
+            &self.usb,
+            &UsbQuery {
+                domain,
+                label,
+                ..*q
+            },
+        )
     }
     pub fn decide_mic(&self, domain: &str) -> Verdict {
         if let Some(v) = self.refusal(domain, "mic") {

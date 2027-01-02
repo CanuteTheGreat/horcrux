@@ -360,7 +360,10 @@ struct UsbRun {
 
 /// The device rules of the policy file. A file that is missing means no rule (deny); one that does not parse means deny everything and the reason is said once.
 fn device_rules(domains: &[audio::DomainRef]) -> horcrux_policy::devices::DeviceRules {
-    let labels: Vec<(String, String)> = domains.iter().map(|d| (d.id.clone(), d.label.clone())).collect();
+    let labels: Vec<(String, String)> = domains
+        .iter()
+        .map(|d| (d.id.clone(), d.label.clone()))
+        .collect();
     let path = horcrux_policy::paths::Paths::under(Path::new("/")).policy_file;
     match std::fs::read_to_string(&path) {
         Ok(t) => {
@@ -373,7 +376,10 @@ fn device_rules(domains: &[audio::DomainRef]) -> horcrux_policy::devices::Device
             }
             r
         }
-        Err(_) => horcrux_policy::devices::DeviceRules::from_policy(&horcrux_policy::Policy::default(), &labels),
+        Err(_) => horcrux_policy::devices::DeviceRules::from_policy(
+            &horcrux_policy::Policy::default(),
+            &labels,
+        ),
     }
 }
 
@@ -424,7 +430,8 @@ fn usb_poll(
     }
     usb::drop_absent(&mut st, &mut run.rt, &present);
     let _ = domains;
-    let drefs = audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json")).unwrap_or_default();
+    let drefs =
+        audio::load_domains(&Path::new(status::RUN_DIR).join("domains.json")).unwrap_or_default();
     let rules = device_rules(&drefs);
     run.fwd.step(&mut st, store, &devices, &drefs, &rules, t);
     run.fwd.publish(Path::new(status::RUN_DIR), t);
@@ -507,7 +514,10 @@ fn usb_thread(cfg: Usb2, store: Store) {
         std::thread::sleep(Duration::from_millis(1000));
         if !marker.exists() {
             // fail closed: the USB VM is down, so nothing is authorized anywhere
-            if !run.authorized.is_empty() || run.rt.attached.len() + run.last.len() > 0 || !run.fwd.fwd.sessions.is_empty() {
+            if !run.authorized.is_empty()
+                || run.rt.attached.len() + run.last.len() > 0
+                || !run.fwd.fwd.sessions.is_empty()
+            {
                 run.fwd.usbvm_gone(&store, now());
                 run.fwd.publish(Path::new(status::RUN_DIR), now());
                 run = UsbRun::default();

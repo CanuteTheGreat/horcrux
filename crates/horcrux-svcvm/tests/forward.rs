@@ -123,9 +123,7 @@ fn allow_starts_only_on_the_owners_request_and_only_for_a_running_domain() {
         Ok(Requested::Started)
     );
     assert_eq!(out.len(), 1);
-    assert!(
-        matches!(&out[0], Effect::Export { read_only: true, domain, .. } if domain == "work")
-    );
+    assert!(matches!(&out[0], Effect::Export { read_only: true, domain, .. } if domain == "work"));
     // on its own nothing changes: a report that still shows the device does not start or stop anything
     let mut o2 = vec![];
     f.on_report(&[stick("1-1", "A")], 101, &mut o2);
@@ -196,15 +194,7 @@ fn ask_is_drawn_answered_and_re_checked() {
     let mut o = vec![];
     let deny = Rules::of(&[]);
     assert!(f
-        .answer(
-            &ask,
-            true,
-            &[stick("1-1", "A")],
-            &doms(),
-            &deny,
-            11,
-            &mut o
-        )
+        .answer(&ask, true, &[stick("1-1", "A")], &doms(), &deny, 11, &mut o)
         .is_err());
     assert!(o.is_empty() && f.sessions.is_empty());
     // a fresh question, yes
@@ -223,28 +213,12 @@ fn ask_is_drawn_answered_and_re_checked() {
     else {
         panic!()
     };
-    f.answer(
-        &ask,
-        true,
-        &[stick("1-1", "A")],
-        &doms(),
-        &g,
-        13,
-        &mut o,
-    )
-    .unwrap();
+    f.answer(&ask, true, &[stick("1-1", "A")], &doms(), &g, 13, &mut o)
+        .unwrap();
     assert_eq!(o.len(), 1);
     // an answer is used once
     assert!(f
-        .answer(
-            &ask,
-            true,
-            &[stick("1-1", "A")],
-            &doms(),
-            &g,
-            14,
-            &mut o
-        )
+        .answer(&ask, true, &[stick("1-1", "A")], &doms(), &g, 14, &mut o)
         .is_err());
 }
 
@@ -383,16 +357,8 @@ fn unplug_and_replug_leave_no_permission_behind() {
     else {
         panic!()
     };
-    f.answer(
-        &ask,
-        true,
-        &[stick("1-1", "A")],
-        &doms(),
-        &g,
-        2,
-        &mut out,
-    )
-    .unwrap();
+    f.answer(&ask, true, &[stick("1-1", "A")], &doms(), &g, 2, &mut out)
+        .unwrap();
     f.attached(&stick("1-1", "A").key());
     let mut o = vec![];
     f.on_report(&[], 3, &mut o); // unplugged
@@ -615,7 +581,13 @@ fn thousands_of_plug_events_stay_bounded() {
 
 #[test]
 fn export_reply_is_strict() {
-    assert_eq!(parse_export_reply(r#"{"ok":true,"devid":65538,"speed":3}"#), Ok(Export { devid: 65538, speed: 3 }));
+    assert_eq!(
+        parse_export_reply(r#"{"ok":true,"devid":65538,"speed":3}"#),
+        Ok(Export {
+            devid: 65538,
+            speed: 3
+        })
+    );
     for bad in [
         r#"{"ok":false}"#,
         r#"{"ok":true,"devid":0,"speed":3}"#,
@@ -638,11 +610,26 @@ fn export_reply_is_strict() {
 #[test]
 fn domain_answer_and_header() {
     assert_eq!(parse_domain_answer("OK"), Ok(()));
-    assert_eq!(parse_domain_answer("NO no free virtual USB port").unwrap_err(), "no free virtual USB port");
-    assert!(parse_domain_answer("NO \u{1b}[31mred\u{7}").unwrap_err().chars().all(|c| c.is_ascii() && !c.is_control()));
+    assert_eq!(
+        parse_domain_answer("NO no free virtual USB port").unwrap_err(),
+        "no free virtual USB port"
+    );
+    assert!(parse_domain_answer("NO \u{1b}[31mred\u{7}")
+        .unwrap_err()
+        .chars()
+        .all(|c| c.is_ascii() && !c.is_control()));
     assert!(parse_domain_answer("whatever").is_err());
-    assert_eq!(domain_header(&Export { devid: 65538, speed: 3 }), "HXD1 65538 3\n");
-    assert_eq!(export_request("1-1.4").unwrap(), r#"{"op":"export","path":"1-1.4"}"#);
+    assert_eq!(
+        domain_header(&Export {
+            devid: 65538,
+            speed: 3
+        }),
+        "HXD1 65538 3\n"
+    );
+    assert_eq!(
+        export_request("1-1.4").unwrap(),
+        r#"{"op":"export","path":"1-1.4"}"#
+    );
     assert!(export_request("../../x").is_err() && unexport_request("1-1\"").is_err());
 }
 
@@ -653,7 +640,10 @@ fn read_line_consumes_nothing_after_the_newline() {
     let mut rest = vec![];
     c.read_to_end(&mut rest).unwrap();
     assert_eq!(rest, b"STREAMBYTES");
-    assert!(read_line_exact(&mut std::io::Cursor::new(vec![b'a'; 500]), 160).is_err(), "endless line");
+    assert!(
+        read_line_exact(&mut std::io::Cursor::new(vec![b'a'; 500]), 160).is_err(),
+        "endless line"
+    );
     assert!(read_line_exact(&mut std::io::Cursor::new(b"no newline".to_vec()), 160).is_err());
 }
 

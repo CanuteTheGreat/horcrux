@@ -78,7 +78,9 @@ pub fn set_audio(
 fn fwd_queue(store: &Store, mk: impl FnOnce(u64) -> FwdCmd) -> Result<u64, String> {
     store.update(|st| {
         if st.cmds.len() >= MAX_CMDS {
-            return Err("too many requests are waiting for the daemon: is horcrux-svcvm running?".into());
+            return Err(
+                "too many requests are waiting for the daemon: is horcrux-svcvm running?".into(),
+            );
         }
         let id = st.next_id;
         st.next_id += 1;
@@ -88,7 +90,14 @@ fn fwd_queue(store: &Store, mk: impl FnOnce(u64) -> FwdCmd) -> Result<u64, Strin
 }
 
 /// Send the plugged-in device `key` to the ONE domain `domain`. The daemon asks the policy; the answer is `Ok(message)` or the plain reason.
-pub fn forward(store: &Store, run: &Path, who: &str, key: &str, domain: &str, read_only: bool) -> Result<String, String> {
+pub fn forward(
+    store: &Store,
+    run: &Path,
+    who: &str,
+    key: &str,
+    domain: &str,
+    read_only: bool,
+) -> Result<String, String> {
     if read_only {
         return Err("read-only cannot be enforced on a forwarded USB device (the domain talks to the device itself): mount it read-only inside the domain, or use a write-protected stick".into());
     }
@@ -99,17 +108,40 @@ pub fn forward(store: &Store, run: &Path, who: &str, key: &str, domain: &str, re
         return Err(format!("{domain:?} is not a domain: a device goes to ONE domain you name, never to the host or to everybody"));
     }
     let (key, domain, who) = (key.to_string(), domain.to_string(), who.to_string());
-    let id = fwd_queue(store, |id| FwdCmd::Request { id, key, domain, by: who, at: now() })?;
+    let id = fwd_queue(store, |id| FwdCmd::Request {
+        id,
+        key,
+        domain,
+        by: who,
+        at: now(),
+    })?;
     fwd_result(run, id)
 }
-pub fn forward_answer(store: &Store, run: &Path, who: &str, ask: &str, yes: bool) -> Result<String, String> {
+pub fn forward_answer(
+    store: &Store,
+    run: &Path,
+    who: &str,
+    ask: &str,
+    yes: bool,
+) -> Result<String, String> {
     let (ask, who) = (ask.to_string(), who.to_string());
-    let id = fwd_queue(store, |id| FwdCmd::Answer { id, ask, yes, by: who, at: now() })?;
+    let id = fwd_queue(store, |id| FwdCmd::Answer {
+        id,
+        ask,
+        yes,
+        by: who,
+        at: now(),
+    })?;
     fwd_result(run, id)
 }
 pub fn forward_stop(store: &Store, run: &Path, who: &str, key: &str) -> Result<String, String> {
     let (key, who) = (key.to_string(), who.to_string());
-    let id = fwd_queue(store, |id| FwdCmd::Stop { id, key, by: who, at: now() })?;
+    let id = fwd_queue(store, |id| FwdCmd::Stop {
+        id,
+        key,
+        by: who,
+        at: now(),
+    })?;
     fwd_result(run, id)
 }
 
@@ -123,7 +155,10 @@ fn fwd_result(run: &Path, id: u64) -> Result<String, String> {
             return if r["ok"] == true { Ok(msg) } else { Err(msg) };
         }
     }
-    Err("the daemon did not answer in 15 seconds: is horcrux-svcvm running (and is the USB VM up)?".into())
+    Err(
+        "the daemon did not answer in 15 seconds: is horcrux-svcvm running (and is the USB VM up)?"
+            .into(),
+    )
 }
 
 /// What is forwarded, what is being asked, and what was cut and why (plain sentences), as the daemon last published it.

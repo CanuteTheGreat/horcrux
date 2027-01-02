@@ -1,0 +1,35 @@
+{
+  "commands": {
+    "horcrux svcvm answer": {
+      "args": {
+        "ask": {
+          "defaults": [],
+          "required": true,
+          "text": "the question number, like u3",
+          "values": []
+        },
+        "no": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        },
+        "yes": {
+          "defaults": [
+            "false"
+          ],
+          "required": false,
+          "text": null,
+          "values": []
+        }
+      },
+      "leaf": true,
+      "text": "Answer a question from `forwards`: --yes sends the device, --no (or no answer in two minutes) does not"
+    }
+  },
+  "feature": "horcrux svcvm answer",
+  "open": "P2",
+  "web": {}
+}
