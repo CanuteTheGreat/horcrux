@@ -41,7 +41,7 @@ jobs:
       - id: g
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 ci/kvm-gate.py --workflow migrate-old-installs.yml --job Migrate --gap-h 24 --no-rerun-red --legs baseline-openrc-zfs,baseline-openrc-ext4,current-gnome-openrc-zfs,current-gnome-systemd-zfs,current-kde-openrc-zfs,current-kde-systemd-zfs,current-server-openrc-zfs,current-server-systemd-zfs --paths 'gentoo/sys-apps/horcrux-core/**,gentoo/sys-apps/horcrux-be/**,gentoo/sys-apps/horcrux-occlumency/**,crates/horcrux-convert/src/migrate/**,tools/vmtest/scenarios/migrate_old_install.py,tools/vmtest/vmtest/**'
+        run: python3 ci/kvm-gate.py --workflow migrate-old-installs.yml --job Migrate --gap-h 24 --no-rerun-red --legs baseline-openrc-zfs,baseline-openrc-ext4,current-gnome-openrc-zfs,current-gnome-systemd-zfs,current-kde-openrc-zfs,current-kde-systemd-zfs,current-server-openrc-zfs,current-server-systemd-zfs --paths 'gentoo/sys-apps/horcrux-core/**,gentoo/sys-apps/horcrux-be/**,gentoo/sys-apps/horcrux-occlumency/**,crates/horcrux-convert/src/migrate/**,tools/vmtest/scenarios/migrate_old_install.py,tools/vmtest/vmtest/**,tools/vmtest/chains/migrate-old-installs.json,ci/vmt-fetch-iso.sh'
   migrate:
     needs: gate
     if: ${{ !cancelled() && needs.gate.outputs.run != 'false' }}
@@ -77,19 +77,28 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-x86 qemu-utils ovmf python3 curl ca-certificates openssh-client e2fsprogs openssl rsync >/dev/null
           ls -l /dev/kvm
-      - name: Fetch the image
+      - name: Prepared image, stage D (old install + bridge + restore-dev + the normal update, checked), the saved one or built now
         if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
+        env:
+          # the daily run (schedule) walks the WHOLE road from the published image, stage by stage, and WRITES the image; every other run (dispatch, re-run after a fix,
+          # push) takes the image saved on this runner. A stage whose steps (or ebuilds, or the day's package index) changed is built again and its checks run in
+          # this job: a saved image never hides a broken step (tools/vmtest/vmtest/imgchain.py, tools/vmtest/chains/migrate-old-installs.json)
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
+          VMT_IMG_MAX_GB: '24'
         run: |
-          curl -fsSL --retry 3 -o /tmp/image.iso '${{ matrix.url }}'; ls -l /tmp/image.iso
-          if [ -n '${{ matrix.sha }}' ]; then echo '${{ matrix.sha }}  /tmp/image.iso' | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }; fi
-      - name: Install, update, migrate, go back, power cuts
+          cd tools/vmtest
+          python3 -B -u -m vmtest.imgchain --chain chains/migrate-old-installs.json --target D --lineage 'migrate-${{ matrix.name }}' \
+            --id-url '${{ matrix.url }}' --id-sha '${{ matrix.sha }}' --var fs=${{ matrix.fs }} --var cpus=4 --root "$GITHUB_WORKSPACE" \
+            --out $OUT/${{ matrix.name }}-stages --env-prefix MIG
+      - name: Migrate check, start, back, power cuts (on an overlay of the prepared image)
         if: ${{ ((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name) }}
-        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --arg disk=80G --out $OUT/${{ matrix.name }}
+        run: cd tools/vmtest && python3 -u -m vmtest run scenarios/migrate_old_install.py --arg base=$MIG_DISK --arg key=$MIG_KEY --arg base_stage=D --arg from_stage=D --arg fs=${{ matrix.fs }} --arg cpus=4 --arg mem=5120 --out $OUT/${{ matrix.name }}
       - name: Evidence (always)
         if: ${{ always() && (((needs.gate.outputs.leg == '' && (github.event.inputs.only == '' || github.event.inputs.only == matrix.name)) || needs.gate.outputs.leg == matrix.name)) }}
         run: |
-          cat $OUT/*/result.json 2>/dev/null | head -c 8000 || true
-          python3 - $OUT/*/result.json <<'PY' || true
+          R="$(ls $OUT/${{ matrix.name }}-stages/stage-*/result.json $OUT/${{ matrix.name }}/result.json 2>/dev/null || true)"
+          cat $R 2>/dev/null | head -c 8000 || true
+          python3 - $R <<'PY' || true
           import json, sys
           for f in sys.argv[1:]:
               r = json.load(open(f))
@@ -115,3 +124,6 @@ jobs:
             /tmp/migrate-out/*/result.json
             /tmp/migrate-out/*/migrate-*
             /tmp/migrate-out/*/*-newest-packages.log
+            /tmp/migrate-out/*-stages/stage-*/result.json
+            /tmp/migrate-out/*-stages/stage-*/migrate-*
+            /tmp/migrate-out/*-stages/chain.json

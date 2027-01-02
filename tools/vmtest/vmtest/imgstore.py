@@ -69,14 +69,37 @@ def file_hash(path):
     return h.hexdigest()
 
 
+def _regions(src, names):
+    """the text between `# >>> recipe: NAME` and `# <<< recipe: NAME` lines, for every NAME asked for (a scenario marks the steps that BUILD a stage)"""
+    out = []
+    for nm in names:
+        body, inside = [], False
+        for line in src.splitlines():
+            t = line.strip()
+            if t == f"# >>> recipe: {nm}":
+                inside = True
+            elif t == f"# <<< recipe: {nm}":
+                inside = False
+            elif inside:
+                body.append(line)
+        if not body:
+            raise SystemExit(f"recipe: no region `{nm}` (# >>> recipe: {nm} ... # <<< recipe: {nm}) in the file")
+        out.append("\n".join(body))
+    return out
+
+
 def recipe_hash(spec):
     """`file` = the whole file; `file::func+func` = only the source of those functions (the part of a scenario that BUILDS the base: an edit of the test
-    steps does not make the base stale, an edit of the install recipe does)"""
+    steps does not make the base stale, an edit of the install recipe does); `file::@name+name` = only the marked regions of the file
+    (`# >>> recipe: name` ... `# <<< recipe: name`): the steps of one stage of a chain (vmtest/imgchain.py). `a.py::f,g` is not a thing: give the
+    files as separate recipe entries."""
     if "::" not in spec:
         return file_hash(spec)
-    import ast
     path, funcs = spec.split("::", 1)
     src = open(path).read()
+    if funcs.startswith("@"):
+        return hashlib.sha256("\n".join(_regions(src, funcs[1:].split("+"))).encode()).hexdigest()
+    import ast
     want, parts = set(funcs.split("+")), []
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in want:
@@ -85,6 +108,31 @@ def recipe_hash(spec):
     if want:
         raise SystemExit(f"recipe: {path} has no function {sorted(want)}")
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+
+def tree_hash(path):
+    """a hash of every file below `path` (names and bytes, sorted): an input that is a directory of the repo (an ebuild and its files)"""
+    h = hashlib.sha256()
+    if os.path.isfile(path):
+        return file_hash(path)
+    for root, dirs, files in os.walk(path):
+        dirs.sort()
+        for f in sorted(files):
+            fp = os.path.join(root, f)
+            h.update(os.path.relpath(fp, path).encode())
+            h.update(file_hash(fp).encode())
+    return h.hexdigest()
+
+
+def day_stamp(now=None, shift_h=3):
+    """the day a package index belongs to: the UTC date, turning at 03:00 UTC, BEFORE the daily run (19:30 PST = 03:30 UTC) writes its images: a run after it
+    finds the images of that run, a run before it the ones of the day before"""
+    return time.strftime("%Y-%m-%d", time.gmtime((time.time() if now is None else now) - shift_h * 3600))
+
+
+def key_for(stage, lineage, inputs):
+    """the key `ensure` will use (a parent stage's key is an input of the next one, so it has to be known before anything is built)"""
+    return key_of(stage, dict(inputs, lineage=lineage, stage=stage))
 
 
 def url_identity(url, sha=""):
@@ -310,7 +358,7 @@ def ensure(stage, lineage, inputs, build, out_dir, names=("qcow2", "key"), fresh
     build(paths) must write every file in `paths` ({name: path}); it runs only when the image is not in the store (or on the daily run)."""
     fresh = bool(os.environ.get("VMT_IMG_FRESH")) if fresh is None else fresh
     st = default_store() if store == "default" else store
-    key = key_of(stage, dict(inputs, lineage=lineage, stage=stage))
+    key = key_for(stage, lineage, inputs)
     os.makedirs(out_dir, exist_ok=True)
     paths = {nm: os.path.join(out_dir, f"{key}.{nm}") for nm in names}
     t0 = time.time()

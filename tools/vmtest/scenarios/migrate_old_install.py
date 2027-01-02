@@ -18,6 +18,18 @@ What it proves (each is a `check` in result.json, and nothing else is claimed):
      label its owner chose (text and colour) and the frame, a guest the owner kept as a server workload says NO DOMAIN LABEL, after `migrate back` the
      pages are plain again. The hostile-guest tests of the picture itself are frames_e2e / frames_guest_e2e (Chromium); here only what depends on
      the migrated installation is checked, from the page the migrated node really serves.
+
+PREPARED IMAGES (vmtest/imgstore.py, vmtest/imgchain.py, tools/vmtest/chains/migrate-old-installs.json): the road is cut into stages, each one a stored image,
+and a leg starts from an overlay of the last stage it does not test itself:
+    A  the published image installed, first boot finished                (stage=A, recipes.build_stage_a)
+    B  A + guests with data + tree sync + the bridge                     (stage=B base=A)
+    C  B + horcrux-restore-dev                                           (stage=C base=B)
+    D  C + the NORMAL update (@world), etc-update, reboot, its checks    (stage=D base=C)
+    -  the leg itself: check, start, back, power cuts                    (from_stage=D)
+The recipe of a stage is the text between its `# >>> recipe: X` and `# <<< recipe: X` lines (+ `common`) and it is part of the key of the image, so an
+edit of a step makes THAT stage and every later one rebuild (and its checks run again in the job); the checks of a stage that was taken from the store
+ran when it was built. The daily run (VMT_IMG_FRESH=1) builds every stage again from the published image. Without `base`/`stage` the whole road
+runs in one job, as before (frames-migrated-install: arg update=0).
 `bin` = a `horcrux` CLI built from the branch (stands in for the package until the package is published); without it the packaged one is used.
 Not covered: host hardening and the network card hand-over (they wait for the network VM), real hardware, clusters (see cluster_rolling in docs).
 """
@@ -43,16 +55,57 @@ BACK_STAGES = ["snapshot", "stage", "restore-nets", "unadopt", "finish", "verify
 GUESTS = ["web", "db", "tv"]
 
 
-def define(args):
-    project = "horcrux"
-    P = PROJECTS[project]
-    mode, fs = args.get("mode", "uefi"), args.get("fs", "zfs")
+ORDER = "ABCD"
+
+
+def define_base(args):
+    """stage=A: STAGE A (vmtest/imgstore.py): the old image installed with this scenario's answer file, first boot finished, powered off, flattened into out_base."""
+    from vmtest.recipes import build_stage_a
+    project, P = "horcrux", PROJECTS["horcrux"]
+    fs, mode = args.get("fs", "zfs"), args.get("mode", "uefi")
     answers, key = make_answers(project, fs=fs, disks=["/dev/vda"], preset=args.get("preset", "recommended"))
     node = NodeSpec(name=project, mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 4)), iso=args["iso"], iso_media="usb", firmware=mode,
                     disks=[Disk(args.get("disk", "60G"))], extra_drives=[(answers, "usb")],
                     nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=key, console="none", boot_timeout=420, cpu="host")
 
+    def run_base(m):
+        build_stage_a(m, m[project], args["out_base"], args["out_key"], key, install_timeout=int(args.get("install_timeout", 5400)),
+                      firstboot_timeout=int(args.get("firstboot_timeout", 2700)))
+    return Test(f"migrate-old-install-base-{fs}", nodes=[node], run=run_base, timeout=7200, description="stage A: the old image installed and first-booted")
+
+
+def define(args):
+    if args.get("stage") == "A":
+        return define_base(args)
+    project = "horcrux"
+    P = PROJECTS[project]
+    mode, fs = args.get("mode", "uefi"), args.get("fs", "zfs")
+    base = args.get("base")                    # a prepared stage (imgstore): an overlay of it is booted, nothing before that stage runs again
+    base_stage = args.get("base_stage", "A") if base else ""
+    stage = args.get("stage", "")              # builder: run the road up to this stage, power off, write out_base/out_key
+    from_stage = args.get("from_stage", "")    # consumer: the leg itself (no building), the base must be this stage
+    if base and not (stage or from_stage) and base_stage != "A":
+        raise ValueError("base=... needs stage=B|C|D (build the next stage) or from_stage=X (the leg itself)")
+    have = ORDER.index(base_stage) if base else -1            # stages already inside the base
+    upto = ORDER.index(stage) if stage else len(ORDER) - 1   # the last stage this job builds
+    if stage and ORDER.index(stage) <= have:
+        raise ValueError(f"stage {stage} is not after the base stage {base_stage}")
+    if from_stage and base_stage != from_stage:
+        raise ValueError(f"from_stage={from_stage} but the base is stage {base_stage}")
+    seg = lambda x: have < ORDER.index(x) <= upto  # noqa: E731   this job runs the steps of stage x
+    tail = not stage                                           # the leg itself (check, migrate, back, cuts)
+    if base:
+        node = NodeSpec(name=project, mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 4)), iso=None, iso_media="usb", firmware=mode,
+                        disks=[Disk(path=base)], extra_drives=[], nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=args["key"],
+                        console="none", boot_timeout=420, cpu="host")
+    else:
+        answers, key = make_answers(project, fs=fs, disks=["/dev/vda"], preset=args.get("preset", "recommended"))
+        node = NodeSpec(name=project, mem=int(args.get("mem", 6144)), cpus=int(args.get("cpus", 4)), iso=args["iso"], iso_media="usb", firmware=mode,
+                        disks=[Disk(args.get("disk", "60G"))], extra_drives=[(answers, "usb")],
+                        nics=[Nic("user", forwards={"ssh": 22, "web": P["port"]})], ssh_key=key, console="none", boot_timeout=420, cpu="host")
+
     def run(m):
+        # >>> recipe: common
         n = m[project]
         out = m.out
         env = f"HX_API=https://127.0.0.1:{P['port']} HX_USER={P['web_user']} HX_PASS='{PW}' "
@@ -106,63 +159,10 @@ def define(args):
             n.wait_for_unit(P["svc"], 300)
             n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 240, 3, "api health")
 
-        # ---------------------------------------------------------------- 1. the old install
-        m.phase("install from the OLD image")
-        # update=False: the install must stay the OLD one (upgrade_path.py does the same); this scenario runs the normal update itself (step 3). The harness's
-        # pre-update to "the newest packages of today" (3 binary @world passes, 413 packages) ran out of its 3600 s on run 19949 (baseline ext4) and made the old
-        # install no longer old.
-        unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)
-        n.start()
-        m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
-        n.wait_for_ssh(120)
-        n.wait_for_unit(P["svc"], 300)
-        n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 240, 3, "api health")
-        init = n.init.name
-        rootfs = n.succeed("findmnt -no FSTYPE /").strip()
-        before = n.succeed("cat /etc/os-release | head -5; uname -r; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1; which horcrux-be zfs 2>&1")
-        open(os.path.join(out, "migrate-old-install.txt"), "w").write(before)
-        m.note("old-install-state", True, f"init={init} rootfs={rootfs}\n" + before[:700])
-
-        # ---------------------------------------------------------------- 2. guests with data (through the OLD api)
-        m.phase("guests with data")
-        d = tempfile.mkdtemp(prefix="hxmig-")
-        shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../horcrux-api/tests/hx_node.py"), d)
         binpath = args.get("bin")
-        if binpath:
-            os.link(binpath, os.path.join(d, "horcrux")) if os.stat(binpath).st_dev == os.stat(d).st_dev else shutil.copy(binpath, os.path.join(d, "horcrux"))
-        srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        try:
-            time.sleep(1)
-            n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/hx_node.py -o /root/hx_node.py && chmod 755 /root/hx_node.py", timeout=120)
-            # the CLI under test is fetched LATER (after the update): the update must not depend on it
-        finally:
-            srv.terminate()
-        seed = r"""set -e
-mkdir -p /root/seed; cd /root/seed
-for g in web db tv; do
-  rm -rf $g; mkdir -p $g/docs $g/bin
-  head -c 3145728 /dev/urandom > $g/docs/blob1.bin
-  head -c 700001 /dev/urandom > $g/docs/blob2.bin
-  head -c 65536 /dev/urandom > $g/bin/tool
-  seq 1 5000 > $g/docs/numbers.txt
-  echo "guest $g created $(date +%s)" > $g/README
-  truncate -s 64M /root/$g.img
-  mkfs.ext4 -q -F -d $g /root/$g.img
-done
-"""
-        n.succeed(seed, timeout=300)
-        # a bridge the OLD install really has (this image: incusbr0, virbr0), not one we invent
-        br = n.succeed("for b in /sys/class/net/*/bridge; do basename $(dirname $b); done | head -1").strip()
-        m.note("guest-bridge", bool(br), br)
-        n.succeed("mkdir -p /var/lib/horcrux/images; for g in web db tv; do mv /root/$g.img /var/lib/horcrux/images/$g.img; done")
-        for g in GUESTS:
-            hx("DELETE", f"/vms/{g}", ok=False)
-            hx("POST", "/vms", {"id": g, "name": g, "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 256, "disk_size": 1, "status": "stopped",
-                               "display": {"protocol": "none"}, "hardware": {"nets": [{"bridge": br, "model": "virtio"}]}})
-            hx("POST", f"/vms/{g}/import-disk", {"source": f"/var/lib/horcrux/images/{g}.img"})
-        snaps = [hx("POST", f"/vms/{g}/snapshots", {"name": "before-migrate", "description": "seed", "include_memory": False}, ok=False)["status"] for g in GUESTS]
-        m.note("seeded-snapshots", all(s < 300 for s in snaps), f"snapshot create statuses {snaps}")
-        hx("POST", "/firewall/rules", {"name": "allow-web", "action": "Accept", "protocol": "Tcp", "source": "any", "destination": "any", "port": 8080, "enabled": True}, ok=False)
+        do_update = args.get("update", "1") not in ("", "0")
+        if stage and not do_update:
+            raise ValueError("a prepared stage is the road WITH the update (update=0 is only for the frames workflow, which runs the whole road)")
 
         sigscript = r"""set -e
 g=$1; p=$(python3 /root/hx_node.py api GET /vms/$g | python3 -c 'import json,sys; print(json.loads(sys.stdin.read())["body"]["disks"][0]["path"])')
@@ -172,7 +172,6 @@ mkdir -p /mnt/sig; mount -i -t ext4 -o ro,loop,noload /tmp/sig.raw /mnt/sig
 echo "files $(cd /mnt/sig && find . -type f -not -path './lost+found/*' -exec sha256sum {} + | sort -k2 | sha256sum | cut -d' ' -f1) $(cd /mnt/sig && find . -type f -not -path './lost+found/*' | wc -l)"
 umount /mnt/sig; rm -f /tmp/sig.raw
 """
-        n.succeed(f"cat > /root/sig.sh <<'EOS'\n{sigscript}\nEOS\nchmod 755 /root/sig.sh")
 
         def collect():
             """everything the owner would notice: guests (without runtime-only fields), firewall rules, the bytes and files of every disk, sshd, api"""
@@ -252,62 +251,147 @@ umount /mnt/sig; rm -f /tmp/sig.raw
         def stable(a, b):
             return same(a, b, ignore=("snapshots",)) and names(a) == names(b)
 
-        orig = collect()
-        m.check("guests-with-data-created", len(orig["vms"]) == len(GUESTS) and all(len(v) == 2 for v in orig["data"].values()), json.dumps(orig["data"])[:600])
 
-        # ---------------------------------------------------------------- 3. the normal update alone
         def nothing_switched(tag):
             rc, o = n.execute("ls /var/lib/horcrux/migrate/manifest.json /etc/horcrux/role.toml /etc/horcrux/occlumency 2>&1; grep -s occlumency /etc/horcrux/role.toml; true", 30)
             ok = "No such file" in o and "role = " not in o
             return ok, o
 
-        if args.get("update", "1") not in ("", "0"):
-            m.phase("the NORMAL update (emerge @world) and a reboot")
-            # A careful owner waits for the first boot to finish: it syncs the Portage tree in the background (emerge-webrsync into the LIVE tree) and a second
-            # `emaint sync` at the same time left the tree without its profiles ("make.profile is not a symlink", run 64276: gnome + server legs) or hung
-            # for the whole hour (baseline ext4 leg). The packages of this image only take the lock from r11 on (horcrux-firstboot), so the old image is waited for.
-            def firstboot_over():
-                return n.execute("! pgrep -f '[h]orcrux-firstboot' >/dev/null && ! pgrep -x emerge-webrsync >/dev/null", 30)[0] == 0
+        def save_orig():
+            """what the machine looked like before the update, kept INSIDE the image: a later stage compares with it (the checks of the update need the state from before the bridge)"""
+            import base64
+            b = base64.b64encode(json.dumps(orig).encode()).decode()
+            n.succeed(f"echo {b} | base64 -d > /root/mig-orig.json", timeout=60)
+
+        def load_orig():
+            return json.loads(n.succeed("cat /root/mig-orig.json", timeout=60))
+
+        # ---------------------------------------------------------------- 1. the old install (the daily full road) or an overlay of a prepared stage
+        if not base:
+            m.phase("install from the OLD image")
+            # update=False: the install must stay the OLD one (upgrade_path.py does the same); this scenario runs the normal update itself (step 3). The harness's
+            # pre-update to "the newest packages of today" (3 binary @world passes, 413 packages) ran out of its 3600 s on run 19949 (baseline ext4) and made the old
+            # install no longer old.
+            unattended_install(m, n, install_timeout=int(args.get("install_timeout", 5400)), update=False)   # vmtest: install-ok (the daily full road; stage A is built by define_base)
+            n.start()
+            m.check("old-image-boots", n.q.expect(r"login:", n.T(420)), "")
+            n.wait_for_ssh(120)
+        else:
+            m.phase(f"the OLD image as prepared (stage {base_stage}): an overlay of it, nothing before that stage runs again")
+            n.start()
+            n.wait_for_ssh(600)     # a prepared image on a busy host (run 73158: login in 1 min, ssh not there after 120 s)
+            m.check("old-image-boots", n.execute("true", 30)[0] == 0, f"overlay of the prepared stage {base_stage}")
+        n.wait_for_unit(P["svc"], 300)
+        n.wait_until(lambda: n.http("web", "/api/health")[0] == 200, 240, 3, "api health")
+        init = n.init.name
+        rootfs = n.succeed("findmnt -no FSTYPE /").strip()
+        before = n.succeed("cat /etc/os-release | head -5; uname -r; qlist -Iv app-emulation/horcrux-bin sys-apps/horcrux-be 2>&1; which horcrux-be zfs 2>&1")
+        open(os.path.join(out, "migrate-old-install.txt"), "w").write(before)
+        m.note("old-install-state", True, f"init={init} rootfs={rootfs}\n" + before[:700])
+        orig = load_orig() if have >= ORDER.index("B") else None
+        # <<< recipe: common
+
+        # >>> recipe: B
+        if seg("B"):
+            # ---------------------------------------------------------------- 2. guests with data (through the OLD api)
+            m.phase("guests with data")
+            d = tempfile.mkdtemp(prefix="hxmig-")
+            shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../../horcrux-api/tests/hx_node.py"), d)
+            srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
-                n.wait_until(firstboot_over, int(args.get("firstboot_timeout", 2700)), 15, "the first boot (tree sync) to finish")
-            except Timeout:
-                m.note("first-boot-still-running", False, n.execute("tail -c 1500 /var/log/horcrux-firstboot.log", 30)[1])
-            try:
-                n.get_file("/var/log/horcrux-firstboot.log", os.path.join(out, "migrate-firstboot.log"))
-            except Exception:
-                pass
-            m.note("first-boot-finished", firstboot_over(), n.execute("tail -c 600 /var/log/horcrux-firstboot.log", 30)[1])
-            # a failed or hung sync is tried again like upgrade_path does (a mirror caught mid-update, a stalled rsync): the log of every try is kept
-            rc, log = 1, ""
-            for i in range(3):
-                name = "emerge-sync" if i == 0 else f"emerge-sync-retry{i}"
+                time.sleep(1)
+                n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/hx_node.py -o /root/hx_node.py && chmod 755 /root/hx_node.py", timeout=120)
+                # the CLI under test is fetched LATER (after the update): the update must not depend on it
+            finally:
+                srv.terminate()
+            shutil.rmtree(d, ignore_errors=True)
+            seed = r"""set -e
+mkdir -p /root/seed; cd /root/seed
+for g in web db tv; do
+  rm -rf $g; mkdir -p $g/docs $g/bin
+  head -c 3145728 /dev/urandom > $g/docs/blob1.bin
+  head -c 700001 /dev/urandom > $g/docs/blob2.bin
+  head -c 65536 /dev/urandom > $g/bin/tool
+  seq 1 5000 > $g/docs/numbers.txt
+  echo "guest $g created $(date +%s)" > $g/README
+  truncate -s 64M /root/$g.img
+  mkfs.ext4 -q -F -d $g /root/$g.img
+done
+"""
+            n.succeed(seed, timeout=300)
+            # a bridge the OLD install really has (this image: incusbr0, virbr0), not one we invent
+            br = n.succeed("for b in /sys/class/net/*/bridge; do basename $(dirname $b); done | head -1").strip()
+            m.note("guest-bridge", bool(br), br)
+            n.succeed("mkdir -p /var/lib/horcrux/images; for g in web db tv; do mv /root/$g.img /var/lib/horcrux/images/$g.img; done")
+            for g in GUESTS:
+                hx("DELETE", f"/vms/{g}", ok=False)
+                hx("POST", "/vms", {"id": g, "name": g, "hypervisor": "qemu", "architecture": "x86_64", "cpus": 1, "memory": 256, "disk_size": 1, "status": "stopped",
+                                   "display": {"protocol": "none"}, "hardware": {"nets": [{"bridge": br, "model": "virtio"}]}})
+                hx("POST", f"/vms/{g}/import-disk", {"source": f"/var/lib/horcrux/images/{g}.img"})
+            snaps = [hx("POST", f"/vms/{g}/snapshots", {"name": "before-migrate", "description": "seed", "include_memory": False}, ok=False)["status"] for g in GUESTS]
+            m.note("seeded-snapshots", all(s < 300 for s in snaps), f"snapshot create statuses {snaps}")
+            hx("POST", "/firewall/rules", {"name": "allow-web", "action": "Accept", "protocol": "Tcp", "source": "any", "destination": "any", "port": 8080, "enabled": True}, ok=False)
+
+            n.succeed(f"cat > /root/sig.sh <<'EOS'\n{sigscript}\nEOS\nchmod 755 /root/sig.sh")
+            orig = collect()
+            m.check("guests-with-data-created", len(orig["vms"]) == len(GUESTS) and all(len(v) == 2 for v in orig["data"].values()), json.dumps(orig["data"])[:600])
+            if do_update:
+                m.phase("the NORMAL update (emerge @world) and a reboot")
+                # A careful owner waits for the first boot to finish: it syncs the Portage tree in the background (emerge-webrsync into the LIVE tree) and a second
+                # `emaint sync` at the same time left the tree without its profiles ("make.profile is not a symlink", run 64276: gnome + server legs) or hung
+                # for the whole hour (baseline ext4 leg). The packages of this image only take the lock from r11 on (horcrux-firstboot), so the old image is waited for.
+                def firstboot_over():
+                    return n.execute("! pgrep -f '[h]orcrux-firstboot' >/dev/null && ! pgrep -x emerge-webrsync >/dev/null", 30)[0] == 0
                 try:
-                    rc, log = bg(name, "emaint sync -a", int(args.get("sync_timeout", 1500)))
+                    n.wait_until(firstboot_over, int(args.get("firstboot_timeout", 2700)), 15, "the first boot (tree sync) to finish")
                 except Timeout:
-                    rc, log = 124, n.execute(f"tail -c 600 {LOGDIR}/{name}.log", 30)[1]
-                    n.execute("pkill -x emaint; pkill -x rsync; sleep 2; pkill -9 -x emaint; pkill -9 -x rsync; true", 60)
-                if rc == 0:
-                    break
-                m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
-                n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
-                time.sleep(120)
-            if rc != 0 and "Manifest verification failed" in log:
-                # run 72583 (gnome OpenRC): the rsync mirror (154.73.32.x) served a tree whose signed top Manifest did not match (dev-lang/R/Manifest missing), 3 times in
-                # a row; Portage keeps the old tree (quarantine), so a user is only told "sync failed". The signed daily snapshot from the distfiles mirrors is the other way in.
-                m.note("emaint-sync-mirror-inconsistent", True, log[-500:])
-                rc, log = bg("emerge-webrsync", "emerge-webrsync", int(args.get("sync_timeout", 1500)))
-            m.check("emaint-sync-ok", rc == 0, log[-600:])
-            # An image installed before the update fixes (baseline 20261218, horcrux-core-1-r14) still has /usr/include stripped and its own old
-            # horcrux-restore-dev (run 19949: this tool existed, so the first version of this bridge was skipped) does not give back every header: the
-            # world update source-builds zfs / mutter and stops at "libudev.h / pixman.h: No such file" (runs 19473, 19949 and 20141, baseline legs).
-            # That is the documented bridge for a system installed before the fixes (upgrade_path.py does the same): the configuration/update packages
-            # first (they carry the newest restore-dev), then the development files; the plain world update follows. Recorded as a note, never hidden.
-            brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
-            m.check("bridge-installs", brc == 0, blog[-800:])
-            m.note("bridge-changed-packages", True, "packages merged by the bridge: " + str(len(re.findall(r">>> Installing", blog))))
+                    m.note("first-boot-still-running", False, n.execute("tail -c 1500 /var/log/horcrux-firstboot.log", 30)[1])
+                try:
+                    n.get_file("/var/log/horcrux-firstboot.log", os.path.join(out, "migrate-firstboot.log"))
+                except Exception:
+                    pass
+                m.note("first-boot-finished", firstboot_over(), n.execute("tail -c 600 /var/log/horcrux-firstboot.log", 30)[1])
+                # a failed or hung sync is tried again like upgrade_path does (a mirror caught mid-update, a stalled rsync): the log of every try is kept
+                rc, log = 1, ""
+                for i in range(3):
+                    name = "emerge-sync" if i == 0 else f"emerge-sync-retry{i}"
+                    try:
+                        rc, log = bg(name, "emaint sync -a", int(args.get("sync_timeout", 1500)))
+                    except Timeout:
+                        rc, log = 124, n.execute(f"tail -c 600 {LOGDIR}/{name}.log", 30)[1]
+                        n.execute("pkill -x emaint; pkill -x rsync; sleep 2; pkill -9 -x emaint; pkill -9 -x rsync; true", 60)
+                    if rc == 0:
+                        break
+                    m.note(f"emaint-sync-try-{i + 1}-failed", False, log[-500:])
+                    n.execute("rm -rf /var/db/repos/gentoo/.tmp-unverified-download-quarantine", 30)
+                    time.sleep(120)
+                if rc != 0 and "Manifest verification failed" in log:
+                    # run 72583 (gnome OpenRC): the rsync mirror (154.73.32.x) served a tree whose signed top Manifest did not match (dev-lang/R/Manifest missing), 3 times in
+                    # a row; Portage keeps the old tree (quarantine), so a user is only told "sync failed". The signed daily snapshot from the distfiles mirrors is the other way in.
+                    m.note("emaint-sync-mirror-inconsistent", True, log[-500:])
+                    rc, log = bg("emerge-webrsync", "emerge-webrsync", int(args.get("sync_timeout", 1500)))
+                m.check("emaint-sync-ok", rc == 0, log[-600:])
+                # An image installed before the update fixes (baseline 20261218, horcrux-core-1-r14) still has /usr/include stripped and its own old
+                # horcrux-restore-dev (run 19949: this tool existed, so the first version of this bridge was skipped) does not give back every header: the
+                # world update source-builds zfs / mutter and stops at "libudev.h / pixman.h: No such file" (runs 19473, 19949 and 20141, baseline legs).
+                # That is the documented bridge for a system installed before the fixes (upgrade_path.py does the same): the configuration/update packages
+                # first (they carry the newest restore-dev), then the development files; the plain world update follows. Recorded as a note, never hidden.
+                brc, blog = bg("bridge", "emerge -1uv --color=n sys-apps/horcrux-repo-config sys-apps/horcrux-autoupdate sys-apps/horcrux-core", 1800)
+                m.check("bridge-installs", brc == 0, blog[-800:])
+                m.note("bridge-changed-packages", True, "packages merged by the bridge: " + str(len(re.findall(r">>> Installing", blog))))
+            if stage:
+                save_orig()
+        # <<< recipe: B
+
+        # >>> recipe: C
+        if seg("C") and do_update:
             if n.execute("test -x /usr/sbin/horcrux-restore-dev", 30)[0] == 0:
                 rrc, rlog = bg("restore-dev", "/usr/sbin/horcrux-restore-dev", 3600, patient=24)
                 m.check("restore-dev-after-bridge", rrc == 0, rlog[-1200:])
+        # <<< recipe: C
+
+        # >>> recipe: D
+        if seg("D") and do_update:
             rc, log = bg("emerge-world", "emerge -vuUND --with-bdeps=y @world", int(args.get("update_timeout", 14400)))
             if rc == 0:
                 m.check("normal-update-applied", True, log[-300:])
@@ -350,8 +434,25 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             only_web_disk = all(orig["data"][g][1:] == first["data"][g][1:] for g in GUESTS) and all(orig["data"][g] == first["data"][g] for g in GUESTS if g != g0)
             m.check("restore-changed-only-the-disk-hash-of-" + g0, only_web_disk and orig["data"][g0][0] != first["data"][g0][0] and same(first, orig, ignore=("data", "snapshots")) and names(first) == names(orig),
                     f"{diff_note(first['data'], orig['data'])} | other keys: {diff_note(first, orig, ignore=('data', 'snapshots'))}")
-        else:
+            if stage:
+                save_orig()
+        # <<< recipe: D
+        if tail and not do_update:
             m.note("update-skipped", True, "update=0: no normal update was run in this leg")
+
+        if stage:
+            # the stage is done: a clean power off, the disk flattened into the base the store keeps, the ssh key the answer file authorises next to it
+            n.execute("sync; poweroff", 15)
+            m.check(f"stage-{stage}-powered-off", n.q.wait_exit(n.T(300)), "clean power off before the disk is copied")
+            subprocess.check_call(["qemu-img", "convert", "-O", "qcow2", n.disks[0], args["out_base"]])
+            shutil.copyfile(args["key"], args["out_key"])
+            os.chmod(args["out_key"], 0o600)
+            m.check(f"stage-{stage}-written", os.path.getsize(args["out_base"]) > 1 << 29, args["out_base"])
+            return
+        if have >= ORDER.index("D"):
+            # the leg itself starts from a stored stage D: prove the image is in the state that was recorded when it was built, then go on from there
+            stored, orig = orig, collect()
+            m.check("prepared-image-as-recorded", stable(stored, orig), diff_note(stored, orig, ignore=("snapshots",)))
 
         # ---------------------------------------------------------------- 3b. the changed package arrives (console frame)
         apipath = args.get("api")
@@ -425,14 +526,16 @@ umount /mnt/sig; rm -f /tmp/sig.raw
 
         # ---------------------------------------------------------------- 4. the CLI under test
         if binpath:
+            d = tempfile.mkdtemp(prefix="hxmig-")
+            os.link(binpath, os.path.join(d, "horcrux")) if os.stat(binpath).st_dev == os.stat(d).st_dev else shutil.copy(binpath, os.path.join(d, "horcrux"))
             srv = subprocess.Popen([sys.executable, "-m", "http.server", str(HTTP_PORT), "--directory", d, "--bind", "0.0.0.0"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 time.sleep(1)
                 n.succeed(f"curl -sf --retry 3 http://10.0.2.2:{HTTP_PORT}/horcrux -o /usr/local/bin/horcrux-migrate-cli && chmod 755 /usr/local/bin/horcrux-migrate-cli", timeout=900)
             finally:
                 srv.terminate()
+                shutil.rmtree(d, ignore_errors=True)
             cli = "/usr/local/bin/horcrux-migrate-cli"
-        shutil.rmtree(d, ignore_errors=True)
         rc, o = n.execute(f"{cli} role migrate --help", 30)
         if not (rc == 0 and "check" in o) and not binpath and time.strftime("%Y-%m-%d", time.gmtime()) < args.get("strict_after", "2026-12-30"):
             # the binhost has not published a horcrux package with `role migrate` yet: until strict_after this leg only reports it (never silently green after that date)
@@ -514,7 +617,7 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             m.check("native-way-back-frame-is-plain-again", stn == 200 and frn.get("mode") == "none", f"status {stn}; {frn}")
             m.check("way-back-console-is-plain-again", stb == 200 and 'id="trust"' not in htmlb and "NO DOMAIN LABEL" not in htmlb, f"status {stb}; bar={bar_of(htmlb)}")
         hx("PUT", "/vms/db/config", {"memory": 256})
-        base = collect()
+        baseline = collect()
 
         # ---------------------------------------------------------------- 7. power cut at every step
         if args.get("cuts", "1") in ("", "0"):
@@ -537,27 +640,28 @@ umount /mnt/sig; rm -f /tmp/sig.raw
             ph = status()["phase"]
             want = "adopted" if kind == "migrate" else "back"
             got = collect()
-            ok = rc == 0 and ph == want and same(base, got, ignore=()) and not (kind == "migrate" and not all(g["adopted"] or g["becomes"] != "domain" for g in status()["guests"]))
-            m.check(f"power-cut-{kind}-{when}-{stage}", ok, f"rc={rc} phase={ph} differs={diff_note(base, got)} {o[-300:]}")
+            ok = rc == 0 and ph == want and same(baseline, got, ignore=()) and not (kind == "migrate" and not all(g["adopted"] or g["becomes"] != "domain" for g in status()["guests"]))
+            m.check(f"power-cut-{kind}-{when}-{stage}", ok, f"rc={rc} phase={ph} differs={diff_note(baseline, got)} {o[-300:]}")
             return ok
 
         results = []
-        for stage in MIGRATE_STAGES:
+        for step_name in MIGRATE_STAGES:
             for when in ("before", "after"):
-                if stage == "verify" and when == "after":
+                if step_name == "verify" and when == "after":
                     continue
-                results.append(cut_cycle("migrate", when, stage))
+                results.append(cut_cycle("migrate", when, step_name))
                 # back to the ordinary state for the next cycle
                 n.succeed(f"{cli} role migrate back", timeout=900)
                 n.succeed("true")
         # way back cuts start from an adopted machine
-        for stage in BACK_STAGES:
+        for step_name in BACK_STAGES:
             for when in ("before", "after"):
-                if stage == "verify" and when == "after":
+                if step_name == "verify" and when == "after":
                     continue
                 n.succeed(f"{cli} role migrate start --label db=work", timeout=1800)
-                results.append(cut_cycle("back", when, stage))
+                results.append(cut_cycle("back", when, step_name))
         m.check("power-cut-at-every-step", all(results) and len(results) >= 20, f"{sum(results)}/{len(results)} cycles ok")
 
     return Test(f"migrate-old-install-{fs}-{mode}", nodes=[node], run=run, timeout=int(args.get("test_timeout", 36000)),
                 description="old image -> (normal update) -> migrate check/start/back -> power cut at every step, guest data compared")
+

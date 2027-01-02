@@ -1,0 +1,165 @@
+{
+ "_about": "The road of migrate-old-installs as stored images (vmtest/imgchain.py). A builds the old install; B..D are the steps of the scenario between its `# >>> recipe: X` lines. Stored: D only (the state right before the leg's own steps). A, B and C are built when D is missing: a stored B would cost ~6 GB per leg for 20 min saved, and the store cap is disk, not time (see tools/vmtest/README.md).",
+ "stages": [
+  {
+   "stage": "A",
+   "store": false,
+   "vars": [
+    "fs",
+    "cpus"
+   ],
+   "recipe": [
+    "tools/vmtest/vmtest/recipes.py::build_stage_a+unattended_install",
+    "tools/vmtest/scenarios/migrate_old_install.py::define_base"
+   ],
+   "cmd": [
+    "bash",
+    "-c",
+    "bash \"$1/ci/vmt-fetch-iso.sh\" \"$2\" \"$3\" /tmp/image.iso && python3 -B -u -m vmtest run scenarios/migrate_old_install.py --arg stage=A --arg iso=/tmp/image.iso --arg fs=\"$4\" --arg cpus=4 --arg mem=5120 --arg disk=80G --arg out_base=\"$5\" --arg out_key=\"$6\" --out \"$7\"; rc=$?; rm -f /tmp/image.iso; exit $rc",
+    "_",
+    "@root@",
+    "@iso_url@",
+    "@iso_sha@",
+    "@fs@",
+    "@DISK@",
+    "@KEY@",
+    "@out@"
+   ]
+  },
+  {
+   "stage": "B",
+   "store": false,
+   "vars": [
+    "fs",
+    "cpus"
+   ],
+   "daily": true,
+   "recipe": [
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+B",
+    "tools/vmtest/vmtest/recipes.py::build_stage_a"
+   ],
+   "tree": [
+    "gentoo/sys-apps/horcrux-repo-config",
+    "gentoo/sys-apps/horcrux-autoupdate",
+    "gentoo/sys-apps/horcrux-core"
+   ],
+   "cmd": [
+    "python3",
+    "-B",
+    "-u",
+    "-m",
+    "vmtest",
+    "run",
+    "scenarios/migrate_old_install.py",
+    "--arg",
+    "stage=B",
+    "--arg",
+    "base_stage=A",
+    "--arg",
+    "base=@BASE@",
+    "--arg",
+    "key=@BASEKEY@",
+    "--arg",
+    "out_base=@DISK@",
+    "--arg",
+    "out_key=@KEY@",
+    "--arg",
+    "fs=@fs@",
+    "--arg",
+    "cpus=4",
+    "--arg",
+    "mem=5120",
+    "--out",
+    "@out@"
+   ]
+  },
+  {
+   "stage": "C",
+   "store": false,
+   "vars": [
+    "fs",
+    "cpus"
+   ],
+   "daily": true,
+   "recipe": [
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+C"
+   ],
+   "tree": [
+    "gentoo/sys-apps/horcrux-core"
+   ],
+   "cmd": [
+    "python3",
+    "-B",
+    "-u",
+    "-m",
+    "vmtest",
+    "run",
+    "scenarios/migrate_old_install.py",
+    "--arg",
+    "stage=C",
+    "--arg",
+    "base_stage=B",
+    "--arg",
+    "base=@BASE@",
+    "--arg",
+    "key=@BASEKEY@",
+    "--arg",
+    "out_base=@DISK@",
+    "--arg",
+    "out_key=@KEY@",
+    "--arg",
+    "fs=@fs@",
+    "--arg",
+    "cpus=4",
+    "--arg",
+    "mem=5120",
+    "--out",
+    "@out@"
+   ]
+  },
+  {
+   "stage": "D",
+   "store": true,
+   "vars": [
+    "fs",
+    "cpus"
+   ],
+   "daily": true,
+   "recipe": [
+    "tools/vmtest/scenarios/migrate_old_install.py::@common+D"
+   ],
+   "tree": [
+    "gentoo/sys-apps/horcrux-core"
+   ],
+   "cmd": [
+    "python3",
+    "-B",
+    "-u",
+    "-m",
+    "vmtest",
+    "run",
+    "scenarios/migrate_old_install.py",
+    "--arg",
+    "stage=D",
+    "--arg",
+    "base_stage=C",
+    "--arg",
+    "base=@BASE@",
+    "--arg",
+    "key=@BASEKEY@",
+    "--arg",
+    "out_base=@DISK@",
+    "--arg",
+    "out_key=@KEY@",
+    "--arg",
+    "fs=@fs@",
+    "--arg",
+    "cpus=4",
+    "--arg",
+    "mem=5120",
+    "--out",
+    "@out@"
+   ]
+  }
+ ]
+}

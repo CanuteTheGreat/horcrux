@@ -19,6 +19,7 @@ on:
       - 'crates/horcrux-console-client/src/frame.rs'
       - 'crates/horcrux-convert/src/migrate/**'
       - 'tools/vmtest/scenarios/migrate_old_install.py'
+      - 'tools/vmtest/chains/migrate-old-installs.json'
       - '.forgejo/workflows/frames-migrated-install.yml'
   workflow_dispatch: {}
 
@@ -92,14 +93,17 @@ jobs:
         run: |
           cargo build -p horcrux-api --all-features
           cargo build -p horcrux-cli
-      - name: Fetch the old image
-        run: |
-          curl -fsSL --retry 3 -o /tmp/image.iso "$OLD_ISO_URL"; ls -l /tmp/image.iso
-          echo "$OLD_ISO_SHA  /tmp/image.iso" | sha256sum -c - || { echo "::error::image sha256 mismatch"; exit 1; }
-      - name: Install the old image, put this tree's node on it, migrate, go back
+      - name: Prepared image, stage A (the old image installed, first boot finished), built once per image on this runner, else the saved one
+        env:
+          VMT_IMG_FRESH: ${{ github.event_name == 'schedule' && '1' || '' }}
         run: |
           cd tools/vmtest
-          python3 -B -u -m vmtest run scenarios/migrate_old_install.py --arg iso=/tmp/image.iso --arg fs=zfs --arg cpus=4 --arg mem=5120 --arg disk=80G \
+          python3 -B -u -m vmtest.imgchain --chain chains/migrate-old-installs.json --target A --store A --lineage frames-migrated --id-url "$OLD_ISO_URL" --id-sha "$OLD_ISO_SHA" \
+            --var fs=zfs --var cpus=4 --root "$GITHUB_WORKSPACE" --out $OUT/stages --env-prefix MIG
+      - name: Put this tree's node on an overlay of it, migrate, go back
+        run: |
+          cd tools/vmtest
+          python3 -B -u -m vmtest run scenarios/migrate_old_install.py --arg base=$MIG_DISK --arg key=$MIG_KEY --arg base_stage=A --arg fs=zfs --arg cpus=4 --arg mem=5120 \
             --arg update=0 --arg cuts=0 --arg api=$GITHUB_WORKSPACE/target/debug/horcrux-api --arg bin=$GITHUB_WORKSPACE/target/debug/horcrux --out $OUT/frames
       - name: Verdict (every check, the frame ones named)
         if: always()

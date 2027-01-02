@@ -1,6 +1,5 @@
 # Scenarios that still install a published image on their own (ci/check-vmtest-installs.py). The queue of the prepared-image conversion, in the PM's order
-# (hours per day first). Converted so far: occlumency_measured.py, migrate_move_card.py. A converted scenario is removed from this list in the same commit.
-migrate_old_install.py   # migrate-old-installs 19.7 h/day
+# (hours per day first). Converted so far: occlumency_measured.py, migrate_move_card.py, migrate_old_install.py (stages A to D, tools/vmtest/chains/migrate-old-installs.json; frames-migrated-install uses stage A). A converted scenario is removed from this list in the same commit.
 upgrade_path.py   # upgrade-path-nightly 11.4 h/day
 occlumency_svcvm_migrated.py   # occlumency-svcvm-migrated
 occlumency_whole_path.py
