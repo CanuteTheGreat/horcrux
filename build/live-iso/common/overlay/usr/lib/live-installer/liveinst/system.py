@@ -1299,6 +1299,8 @@ class Installer:
         from . import stages
         c, p = self.c, self.p
         self.live_lockup_policy()
+        from . import dlwait
+        dlwait.clear(self)          # a cancel of an earlier run in this live session must not end this one
         if testmachine.requested(c):
             testmachine.normalize(c)
             self.log("WARNING: " + testmachine.WARNING)
