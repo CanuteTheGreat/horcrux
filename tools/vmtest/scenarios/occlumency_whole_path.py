@@ -521,11 +521,30 @@ url = "allow"
         rc, o = sh("horcrux role status --json", 60)
         ra = (json.loads(o).get("state") if o.strip().startswith("{") else "") == "active"
         n.wait_until(netvm_up, 600, 15, "the net VM to be back")
+        def svc_diag(tag):
+            # the USB and audio VMs: the supervisor's view, the QEMU processes, and what each VM wrote (runs 77262: the audio VM
+            # was not running on OpenRC, and 'starting' on systemd right after the reboot, with nothing saved to say why)
+            save(f"svc-{tag}", sh("date; horcrux svcvm status 2>&1; echo ---ps; ps -eo pid,etime,args | grep '[q]emu-system.*hx-' | cut -c1-200;"
+                                  " for f in /var/log/horcrux/*-console.log /var/log/horcrux/*-qemu.log; do echo \"-- $f\"; tail -25 $f 2>&1; done;"
+                                  " echo ---kernel; dmesg 2>/dev/null | grep -iE 'vfio|iommu|DMAR|hx-' | tail -20", 90)[1])
+
+        def svc_vms_up(timeout=300):
+            def up():
+                q = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
+                return xhci in q and hda in q
+            try:
+                n.wait_until(up, timeout, 10, "the USB VM and the audio VM to hold their controllers")
+                return True
+            except Timeout:
+                return False
+
+        svc_vms_up()
         qem = sh("ps -eo args | grep '[q]emu-system.*vfio-pci'", 30)[1]
         lst = sh("horcrux domain list 2>&1", 60)[1]
         save("after-reboot", o + "\n" + qem + "\n" + lst)
         m.check("survives_reboot", ra and xhci in qem and hda in qem and "work1" in lst and "personal1" in lst and "vault1" in lst and not any("scratch" in l for l in lst.splitlines()),
                 "role active, net VM up, USB and audio VMs hold their controllers, the three domains exist, no disposable domain is left\n" + lst[:400])
+        svc_diag("after-reboot")
         rc, o = sh(f"horcrux domain start {dom_id('work1')} 2>&1", 600)
         m.check("encrypted-home-starts-after-reboot", rc == 0, o[-300:])
         if done("reboot"):
@@ -533,6 +552,9 @@ url = "allow"
 
         # ---------------------------------------------------------------- an ordinary update afterwards
         m.phase("an ordinary update")
+        up_before = svc_vms_up(120)
+        svc_diag("before-update")
+        m.check("svc-vms-up-before-update", up_before, "the USB VM and the audio VM are running before the update starts (svc-before-update has their state)")
         pids = sh("pgrep -f '[q]emu-system' | sort | tr '\\n' ' '", 30)[1]
         ps_before = sh("date; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-260", 30)[1]
         rc, log = bg("sync2", "emaint sync -a", 3000)
@@ -543,6 +565,7 @@ url = "allow"
         save("update2-vms", "== before\n" + ps_before + "\n== after\n" + sh("date; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-260; echo == domains; horcrux domain list 2>&1; "
              "echo == logs; ls -la /var/log/horcrux /var/log/horcrux/occlumency 2>&1; for f in /var/log/horcrux/*qemu*.log /var/log/horcrux/occlumency/*qemu*.log; do echo \"-- $f\"; tail -15 $f; done 2>&1; "
              "echo == api; tail -60 /var/log/horcrux/horcrux-api.log 2>&1", 60)[1])
+        svc_diag("after-update")
         m.check("survives_update", rc == 0 and pids == pids2 and xhci in qem2 and hda in qem2,
                 f"update rc={rc}; the running VMs are the same processes before and after: {pids} / {pids2}\n" + log[-300:])
 

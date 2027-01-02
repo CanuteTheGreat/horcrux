@@ -87,5 +87,32 @@ class DomainGuestSocket(unittest.TestCase):
         self.assertIn("def domain_diag(", SC)
         self.assertRegex(SC, r"except Timeout:\s+both = False\s+domain_diag\(nm\)")
 
+
+class ServiceVmsAfterReboot(unittest.TestCase):
+    """Run 77262: systemd checked for the USB and audio VMs while the supervisor still said 'starting'; OpenRC lost the audio VM
+    before the update and nothing saved why."""
+
+    def test_reboot_check_waits_for_the_service_vms(self):
+        a = SC.index("svc_vms_up()\n")
+        b = SC.index('m.check("survives_reboot"')
+        self.assertLess(a, b)
+
+    def test_service_vms_must_be_up_before_the_update_and_leave_evidence(self):
+        self.assertIn('m.check("svc-vms-up-before-update"', SC)
+        for tag in ("after-reboot", "before-update", "after-update"):
+            self.assertIn(f'svc_diag("{tag}")', SC)
+        body = SC[SC.index("def svc_diag("):SC.index("def svc_vms_up(")]
+        for needle in ("svcvm status", "-console.log", "-qemu.log", "vfio"):
+            self.assertIn(needle, body)
+
+
+class VaultArgv(unittest.TestCase):
+    """Run 76293: the vault check looked for the name in QEMU's command line, which carries the domain id."""
+
+    def test_vault_qemu_is_found_by_domain_id(self):
+        body = SC[SC.index("the vault domain"):SC.index("vault_no_network", SC.index("the vault domain"))]
+        self.assertIn('dom_id("vault1")', body)
+        self.assertNotIn("grep -i vault1", SC)
+
 if __name__ == "__main__":
     unittest.main()
