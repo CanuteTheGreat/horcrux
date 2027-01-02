@@ -386,6 +386,7 @@ src_install() {
 	newins "${S}/deploy/helper/policy.toml" policy.toml
 	insinto /usr/share/horcrux/unprivileged
 	doins "${S}/deploy/systemd/horcrux-unprivileged.conf"
+	doins "${S}/deploy/systemd/horcrux-helper-nas.conf"
 
 	# Install CLI if built
 	if use cli; then

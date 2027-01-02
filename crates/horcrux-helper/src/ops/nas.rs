@@ -340,8 +340,10 @@ pub fn user(ctx: &Ctx, act: &NasUserAct) -> OpResult {
                 a.push("-G".into());
                 a.push(all.join(","));
             }
-            if let Some(h) = home {
-                a.extend(["-d".into(), h.as_str().into(), "-m".into()]);
+            match home {
+                Some(h) => a.extend(["-d".into(), h.as_str().into(), "-m".into()]),
+                // no home asked for: none is created (a NAS account owns shares, not a home below /home)
+                None => a.push("-M".into()),
             }
             a.extend([
                 "-s".into(),

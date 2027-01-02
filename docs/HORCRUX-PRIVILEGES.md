@@ -421,6 +421,7 @@ Everything arrives with a normal package update; nothing changes until the owner
 | `deploy/systemd/horcrux-helper.service`, `deploy/openrc/horcrux-helper` | the root helper (`horcrux-helperd --policy /etc/horcrux/helper/policy.toml`), idle until the switch is on |
 | `deploy/helper/policy.toml` | `/etc/horcrux/helper/policy.toml`, root-owned (`api_user = "horcrux"`; the other keys have documented defaults) |
 | `deploy/systemd/horcrux-unprivileged.conf` | the systemd drop-in: `User=horcrux`, `HORCRUX_HELPER=on`, only `CAP_NET_BIND_SERVICE` |
+| `deploy/systemd/horcrux-helper-nas.conf` | optional systemd drop-in of the helper for a NAS node: `/etc` writable (`ProtectSystem=true`; account tools and share include files); install as `horcrux-helper.service.d/nas.conf` |
 | `deploy/openrc/horcrux` (`HORCRUX_UNPRIVILEGED=yes` in conf.d) | the OpenRC switch: `setpriv` to the account with only bind-to-low-ports and `no_new_privs` |
 | `acct-user/horcrux`, `acct-group/horcrux` | the account and its group (the helper socket belongs to the group) |
 

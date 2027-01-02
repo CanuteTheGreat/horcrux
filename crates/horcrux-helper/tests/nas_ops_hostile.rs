@@ -131,7 +131,7 @@ fn new_accounts_join_the_nas_group() {
     assert_eq!(r.code, Code::Ok, "{}", r.message);
     assert!(
         l.log()
-            .contains("useradd -u 10003 -g staff -G horcrux-nas -s /sbin/nologin carol"),
+            .contains("useradd -u 10003 -g staff -G horcrux-nas -M -s /sbin/nologin carol"),
         "{}",
         l.log()
     );
