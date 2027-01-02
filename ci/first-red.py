@@ -71,6 +71,7 @@ def decide(legs, min_legs=2):
 def api(path, tok, raw=False):
     base = os.environ.get("GITHUB_API_URL", "https://git.canutethegreat.com/api/v1").rstrip("/")
     u = path if path.startswith("http") else f"{base}/repos/{os.environ['GITHUB_REPOSITORY']}{path}"
+    # download-allow: the Forgejo API of this repository (run metadata, artifact zips read with the job token): data that is parsed, never installed or run
     data = urllib.request.urlopen(urllib.request.Request(u, headers={"Authorization": "token " + tok, "Accept": "application/json"}), timeout=60).read()
     return data if raw else json.loads(data)
 
