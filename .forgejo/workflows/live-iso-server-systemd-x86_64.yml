@@ -84,7 +84,7 @@ jobs:
           # nightly: nothing new on main since the last PASSING daily of this image -> do not occupy the runner
           if [ "${GITHUB_EVENT_NAME}" = schedule ] && sh build/live-iso/common/ci-already-published.sh server-systemd-x86_64; then exit 0; fi
           case "${GITHUB_REF_TYPE:-}" in
-            tag) mode=stable ;;
+            tag) mode=stable; bash ci/stable-release-gate.sh || exit 1 ;;   # no stable ISO for a tag that is not signed by the release key (docs/RELEASE-KEY.md)
             *)   mode=daily ;;
           esac
           if [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${{ github.event.inputs.mode }}" != daily ]; then

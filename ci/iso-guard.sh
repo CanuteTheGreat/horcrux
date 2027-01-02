@@ -27,5 +27,6 @@ step "ISO trigger policy (one weekly build of collected changes)" python3 ci/che
 [ -f ci/test-iso-plan.py ] && step "image build plan (ci/iso-plan.py)" python3 -I ci/test-iso-plan.py
 step "reuse_run handoff checks (fake API)" python3 -I ci/test-iso-reuse.py
 step "stall guard self-test" bash ci/test-iso-stall-guard.sh
+step "release signature gate (throw-away keys: good passes; unsigned, foreign, tampered, missing, expired, revoked fail)" bash ci/test_verify_release_signatures.sh
 step "installer unit tests" python3 -m unittest discover -s "$COMMON/tests"
 exit $rc

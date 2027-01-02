@@ -42,6 +42,11 @@ on:
       - '.forgejo/workflows/iso-guard.yml'
       - '.forgejo/workflows/release.yml'
       - 'ci/release.sh'
+      - 'ci/verify-release-*'
+      - 'ci/sign-and-verify-release.sh'
+      - 'ci/stable-release-gate.sh'
+      - 'ci/test_verify_release_signatures.sh'
+      - 'keys/release-signing.asc'
   workflow_dispatch:
 
 concurrency:
