@@ -1052,7 +1052,7 @@ fn parse_service_name(name: &str) -> Result<NasService, ApiError> {
             "The S3 gateway is managed on NAS > S3 Gateway (POST /api/nas/s3/start, /api/nas/s3/stop)"
                 .to_string(),
         )),
-        "tgt" | "tgtd" | "iscsi" => Ok(NasService::Tgtd),
+        "target" | "tgt" | "tgtd" | "iscsi" => Ok(NasService::Target),
         _ => Err(ApiError::BadRequest(format!("Unknown service: {}", name))),
     }
 }

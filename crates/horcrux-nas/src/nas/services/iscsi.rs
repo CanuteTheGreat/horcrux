@@ -2,22 +2,25 @@
 //! iSCSI Target module
 //!
 //! Manages iSCSI targets for block-level storage access.
-//! Supports both tgtd (SCSI target framework) and LIO (Linux-IO Target).
+//! LIO (Linux-IO Target, `targetcli`) is the only backend; every change goes through the privileged helper.
 
+use crate::nas::hx;
+use crate::nas::privops;
 use horcrux_common::{Error, Result};
+use horcrux_helper::proto::{
+    ChapSecret, ChapUser, IscsiChap, IscsiIqn, Op, ServiceVerb, TargetGlobal, TargetVerb, ZfsName,
+    ZfsProp, ZfsPropValue,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use tokio::process::Command;
 
-/// iSCSI backend implementation
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// iSCSI backend implementation: LIO only (a saved `tgtd` setting reads as LIO)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-#[derive(Default)]
 pub enum IscsiBackend {
-    /// tgtd - SCSI Target Framework
-    #[default]
-    Tgtd,
     /// LIO - Linux-IO Target (kernel-based)
+    #[default]
+    #[serde(alias = "tgtd")]
     Lio,
 }
 
@@ -453,10 +456,26 @@ impl Default for CreateLunOptions {
     }
 }
 
-/// iSCSI Target Manager
+/// iSCSI Target Manager: every change goes through the helper's typed target operations (`NasTarget`, `NasTargetGlobal`, the SAN
+/// LUN operations and the ZFS volume operations); this crate runs no program for it.
 pub struct IscsiTargetManager {
     config: IscsiGlobalConfig,
-    config_path: String,
+}
+
+fn iqn_of(s: &str) -> Result<IscsiIqn> {
+    IscsiIqn::new(s).map_err(hx::bad)
+}
+
+fn lun16(id: u32) -> Result<u16> {
+    u16::try_from(id).map_err(|_| Error::Validation("LUN id must be 0-65535".to_string()))
+}
+
+async fn step(iqn: &str, verb: TargetVerb) -> Result<serde_json::Value> {
+    hx::call(Op::NasTarget {
+        iqn: iqn_of(iqn)?,
+        verb,
+    })
+    .await
 }
 
 impl IscsiTargetManager {
@@ -464,29 +483,17 @@ impl IscsiTargetManager {
     pub fn new() -> Self {
         Self {
             config: IscsiGlobalConfig::default(),
-            config_path: "/etc/tgt/targets.conf".to_string(),
         }
     }
 
     /// Create with specific configuration
     pub fn with_config(config: IscsiGlobalConfig) -> Self {
-        let config_path = match config.backend {
-            IscsiBackend::Tgtd => "/etc/tgt/targets.conf".to_string(),
-            IscsiBackend::Lio => "/etc/target/saveconfig.json".to_string(),
-        };
-        Self {
-            config,
-            config_path,
-        }
+        Self { config }
     }
 
     /// Set global configuration
     pub fn set_config(&mut self, config: IscsiGlobalConfig) {
         self.config = config;
-        self.config_path = match self.config.backend {
-            IscsiBackend::Tgtd => "/etc/tgt/targets.conf".to_string(),
-            IscsiBackend::Lio => "/etc/target/saveconfig.json".to_string(),
-        };
     }
 
     /// Generate IQN for a target
@@ -514,24 +521,9 @@ impl IscsiTargetManager {
         Ok(())
     }
 
-    /// Detect available backend
+    /// The only backend is LIO (`targetcli`); the tgtd backend is gone.
     pub async fn detect_backend() -> IscsiBackend {
-        // Check for LIO (targetcli)
-        let lio = crate::nas::sysutil::command_exists_sync("targetcli");
-
-        if lio {
-            return IscsiBackend::Lio;
-        }
-
-        // Check for tgtd
-        let tgtd = crate::nas::sysutil::command_exists_sync("tgtadm");
-
-        if tgtd {
-            return IscsiBackend::Tgtd;
-        }
-
-        // Default to tgtd
-        IscsiBackend::Tgtd
+        IscsiBackend::Lio
     }
 
     // ==================== Target Operations ====================
@@ -539,415 +531,42 @@ impl IscsiTargetManager {
     /// Create a target
     pub async fn create_target(&self, target: &IscsiTarget) -> Result<u32> {
         Self::validate_iqn(&target.iqn)?;
-
-        match self.config.backend {
-            IscsiBackend::Tgtd => self.create_target_tgtd(target).await,
-            IscsiBackend::Lio => self.create_target_lio(target).await,
-        }
-    }
-
-    /// Create target using tgtd
-    async fn create_target_tgtd(&self, target: &IscsiTarget) -> Result<u32> {
-        // Find next available TID
-        let targets = self.list_targets().await?;
-        let tid = targets.iter().map(|t| t.tid).max().unwrap_or(0) + 1;
-
-        // Create target
-        let output = Command::new("tgtadm")
-            .args([
-                "--lld",
-                "iscsi",
-                "--mode",
-                "target",
-                "--op",
-                "new",
-                "--tid",
-                &tid.to_string(),
-                "--targetname",
-                &target.iqn,
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to create target: {}",
-                stderr
-            )));
-        }
-
-        // Add LUNs
+        step(&target.iqn, TargetVerb::Create).await?;
         for lun in &target.luns {
-            self.add_lun_tgtd(tid, lun).await?;
+            self.add_lun(&target.iqn, lun).await?;
         }
-
-        // Set ACLs
-        if target.acls.is_empty() {
-            // Allow all initiators by default
-            self.set_acl_tgtd(tid, "ALL").await?;
-        } else {
-            for acl in &target.acls {
-                if acl.allowed {
-                    self.set_acl_tgtd(tid, &acl.initiator_iqn).await?;
-                }
-            }
-        }
-
-        // Set CHAP if configured
-        if let Some(ref chap) = target.chap {
-            self.set_chap_tgtd(tid, chap, false).await?;
-        }
-
-        // Persist configuration
-        self.save_tgtd_config().await?;
-
-        Ok(tid)
-    }
-
-    /// Create target using LIO (targetcli)
-    async fn create_target_lio(&self, target: &IscsiTarget) -> Result<u32> {
-        // Create target
-        let output = Command::new("targetcli")
-            .args([&format!("/iscsi create {}", target.iqn)])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to create target: {}",
-                stderr
-            )));
-        }
-
-        // Create TPG (Target Portal Group)
-        let _ = Command::new("targetcli")
-            .args([&format!("/iscsi/{}/tpg1 set attribute authentication=0 generate_node_acls=1 demo_mode_write_protect=0", target.iqn)])
-            .output()
-            .await;
-
-        // Add LUNs
-        for lun in &target.luns {
-            self.add_lun_lio(&target.iqn, lun).await?;
-        }
-
-        // Add ACLs
         for acl in &target.acls {
             if acl.allowed {
-                self.set_acl_lio(&target.iqn, &acl.initiator_iqn).await?;
+                self.set_acl(&target.iqn, &acl.initiator_iqn).await?;
             }
         }
-
-        // Save configuration
-        self.save_lio_config().await?;
-
         Ok(1) // LIO doesn't use TIDs the same way
     }
 
     /// Delete a target
     pub async fn delete_target(&self, iqn: &str) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-
-                // Force close all sessions
-                let _ = Command::new("tgtadm")
-                    .args([
-                        "--lld",
-                        "iscsi",
-                        "--mode",
-                        "target",
-                        "--op",
-                        "delete",
-                        "--force",
-                        "--tid",
-                        &tid.to_string(),
-                    ])
-                    .output()
-                    .await;
-
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args([&format!("/iscsi delete {}", iqn)])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to delete target: {}",
-                        stderr
-                    )));
-                }
-
-                self.save_lio_config().await
-            }
-        }
+        step(iqn, TargetVerb::Delete).await.map(|_| ())
     }
 
     /// Enable/disable a target
     pub async fn set_target_enabled(&self, iqn: &str, enabled: bool) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-                let state = if enabled { "ready" } else { "offline" };
-
-                let output = Command::new("tgtadm")
-                    .args([
-                        "--lld",
-                        "iscsi",
-                        "--mode",
-                        "target",
-                        "--op",
-                        "update",
-                        "--tid",
-                        &tid.to_string(),
-                        "--name",
-                        "state",
-                        "--value",
-                        state,
-                    ])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to update target state: {}",
-                        stderr
-                    )));
-                }
-                Ok(())
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args([&format!(
-                        "/iscsi/{}/tpg1 set attribute demo_mode_write_protect={}",
-                        iqn,
-                        if enabled { "0" } else { "1" }
-                    )])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to update target: {}",
-                        stderr
-                    )));
-                }
-                Ok(())
-            }
-        }
+        step(iqn, TargetVerb::Enable { on: enabled })
+            .await
+            .map(|_| ())
     }
 
     /// List all targets
     pub async fn list_targets(&self) -> Result<Vec<IscsiTargetInfo>> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => self.list_targets_tgtd().await,
-            IscsiBackend::Lio => self.list_targets_lio().await,
-        }
-    }
-
-    /// List targets using tgtd
-    async fn list_targets_tgtd(&self) -> Result<Vec<IscsiTargetInfo>> {
-        let output = Command::new("tgtadm")
-            .args(["--lld", "iscsi", "--mode", "target", "--op", "show"])
-            .output()
+        Ok(
+            match hx::text(Op::NasTargetGlobal {
+                step: TargetGlobal::List,
+            })
             .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(self.parse_tgtd_targets(&stdout))
-    }
-
-    /// List targets using LIO
-    async fn list_targets_lio(&self) -> Result<Vec<IscsiTargetInfo>> {
-        let output = Command::new("targetcli")
-            .args(["ls", "/iscsi", "-d", "1"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(self.parse_lio_targets(&stdout))
-    }
-
-    /// Parse tgtd target output
-    fn parse_tgtd_targets(&self, output: &str) -> Vec<IscsiTargetInfo> {
-        let mut targets = Vec::new();
-        let mut current_target: Option<IscsiTargetInfo> = None;
-        let mut current_lun: Option<IscsiLunInfo> = None;
-        let mut in_acl_section = false;
-
-        for line in output.lines() {
-            let line = line.trim();
-
-            // "ACL information:" lists one initiator (or ALL) per line until the next section
-            if line == "ACL information:" {
-                in_acl_section = true;
-                continue;
-            }
-            if in_acl_section {
-                if line.is_empty() || line.ends_with(':') || line.starts_with("Target ") {
-                    in_acl_section = false;
-                } else if let Some(ref mut target) = current_target {
-                    target.acls.push(line.to_string());
-                    continue;
-                }
-            }
-
-            // Parse target header
-            if line.starts_with("Target ") && line.contains(':') {
-                // Save previous target
-                if let Some(lun) = current_lun.take() {
-                    if let Some(ref mut target) = current_target {
-                        target.luns.push(lun);
-                    }
-                }
-                if let Some(target) = current_target.take() {
-                    targets.push(target);
-                }
-
-                let parts: Vec<&str> = line.splitn(2, ':').collect();
-                if parts.len() == 2 {
-                    let tid = parts[0]
-                        .strip_prefix("Target ")
-                        .and_then(|s| s.trim().parse::<u32>().ok())
-                        .unwrap_or(0);
-                    let iqn = parts[1].trim().to_string();
-
-                    current_target = Some(IscsiTargetInfo {
-                        tid,
-                        iqn,
-                        alias: None,
-                        enabled: true,
-                        luns: Vec::new(),
-                        sessions: 0,
-                        read_bytes: 0,
-                        write_bytes: 0,
-                        acls: Vec::new(),
-                    });
-                }
-            }
-
-            // Parse LUN
-            if line.starts_with("LUN:") {
-                if let Some(lun) = current_lun.take() {
-                    if let Some(ref mut target) = current_target {
-                        target.luns.push(lun);
-                    }
-                }
-
-                if let Some(lun_str) = line.strip_prefix("LUN:") {
-                    if let Ok(lun_id) = lun_str.trim().parse::<u32>() {
-                        current_lun = Some(IscsiLunInfo {
-                            lun_id,
-                            path: String::new(),
-                            size_bytes: 0,
-                            lun_type: "block".to_string(),
-                            online: true,
-                            read_bytes: 0,
-                            write_bytes: 0,
-                        });
-                    }
-                }
-            }
-
-            // Parse backing store
-            if line.starts_with("Backing store path:") {
-                if let Some(ref mut lun) = current_lun {
-                    lun.path = line
-                        .strip_prefix("Backing store path:")
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_default();
-                }
-            }
-
-            // Parse size
-            if line.starts_with("Size:") {
-                if let Some(ref mut lun) = current_lun {
-                    if let Some(size_str) = line.strip_prefix("Size:") {
-                        let size_part = size_str.split(',').next().unwrap_or("0");
-                        lun.size_bytes = Self::parse_tgt_size(size_part);
-                    }
-                }
-            }
-
-            // LUN 0 of every tgt target is its own controller, not a disk the user added
-            if line == "Type: controller" {
-                current_lun = None;
-            }
-
-            // Parse backing store type
-            if line.starts_with("Backing store type:") {
-                if let Some(ref mut lun) = current_lun {
-                    lun.lun_type = line
-                        .strip_prefix("Backing store type:")
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_else(|| "block".to_string());
-                }
-            }
-
-            // Count sessions
-            if line.starts_with("I_T nexus:") {
-                if let Some(ref mut target) = current_target {
-                    target.sessions += 1;
-                }
-            }
-        }
-
-        // Don't forget last items
-        if let Some(lun) = current_lun {
-            if let Some(ref mut target) = current_target {
-                target.luns.push(lun);
-            }
-        }
-        if let Some(target) = current_target {
-            targets.push(target);
-        }
-
-        // tgtadm rounds ("67 MB" for a 64 MiB file, and newer versions count in decimal MB),
-        // so a LUN backed by a regular file reports the file's exact size.
-        for lun in targets.iter_mut().flat_map(|t| t.luns.iter_mut()) {
-            if let Ok(meta) = std::fs::metadata(&lun.path) {
-                if meta.is_file() {
-                    lun.size_bytes = meta.len();
-                }
-            }
-        }
-
-        targets
-    }
-
-    /// tgtadm prints sizes as "1074 MB" (rounded; the exact size comes from the backing file
-    /// when there is one); a bare number is bytes
-    fn parse_tgt_size(text: &str) -> u64 {
-        let mut it = text.split_whitespace();
-        let n: u64 = it.next().and_then(|v| v.parse().ok()).unwrap_or(0);
-        match it.next() {
-            Some("KB") => n << 10,
-            Some("MB") => n << 20,
-            Some("GB") => n << 30,
-            Some("TB") => n << 40,
-            _ => n,
-        }
+            {
+                Some(t) => self.parse_lio_targets(&t),
+                None => Vec::new(),
+            },
+        )
     }
 
     /// Parse LIO target output
@@ -997,241 +616,82 @@ impl IscsiTargetManager {
             .into_iter()
             .find(|t| t.iqn == iqn)
             .ok_or_else(|| Error::NotFound(format!("Target '{}' not found", iqn)))?;
-        if self.config.backend == IscsiBackend::Lio {
-            target.acls = self.list_acls_lio(iqn).await;
-        }
+        target.acls = self.list_acls_lio(iqn).await;
         Ok(target)
     }
 
     /// Initiators with an ACL on a LIO target (`targetcli .../acls ls`)
     async fn list_acls_lio(&self, iqn: &str) -> Vec<String> {
-        let out = Command::new("targetcli")
-            .args([&format!("/iscsi/{}/tpg1/acls ls", iqn)])
-            .output()
-            .await;
-        let Ok(out) = out else { return Vec::new() };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
+        let Ok(iqn) = iqn_of(iqn) else {
+            return Vec::new();
+        };
+        let Some(text) = hx::text(Op::NasTarget {
+            iqn,
+            verb: TargetVerb::AclList,
+        })
+        .await
+        else {
+            return Vec::new();
+        };
+        text.lines()
             .filter_map(|l| l.trim().strip_prefix("o- "))
             .map(|l| l.split_whitespace().next().unwrap_or("").to_string())
             .filter(|n| n.starts_with("iqn.") || n.starts_with("eui.") || n.starts_with("naa."))
             .collect()
     }
 
-    /// Get TID for IQN (tgtd only)
-    pub async fn get_tid_for_iqn(&self, iqn: &str) -> Result<u32> {
-        let targets = self.list_targets().await?;
-        targets
-            .iter()
-            .find(|t| t.iqn == iqn)
-            .map(|t| t.tid)
-            .ok_or_else(|| Error::NotFound(format!("Target '{}' not found", iqn)))
-    }
-
     // ==================== LUN Operations ====================
 
-    /// Add LUN to target
+    /// Add LUN to target. A file LUN is a new image the helper makes below its target root (the `path` is not used); a block LUN
+    /// is a zvol the helper manages.
     pub async fn add_lun(&self, iqn: &str, lun: &IscsiLun) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-                self.add_lun_tgtd(tid, lun).await?;
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                self.add_lun_lio(iqn, lun).await?;
-                self.save_lio_config().await
-            }
-        }
-    }
-
-    /// Add LUN using tgtd
-    async fn add_lun_tgtd(&self, tid: u32, lun: &IscsiLun) -> Result<()> {
-        let mut args = vec![
-            "--lld".to_string(),
-            "iscsi".to_string(),
-            "--mode".to_string(),
-            "logicalunit".to_string(),
-            "--op".to_string(),
-            "new".to_string(),
-            "--tid".to_string(),
-            tid.to_string(),
-            "--lun".to_string(),
-            lun.lun_id.to_string(),
-            "--backing-store".to_string(),
-            lun.path.clone(),
-        ];
-
-        // Add type-specific options
+        let id = lun16(lun.lun_id)?;
         match lun.lun_type {
             LunType::File => {
-                args.push("--bstype".to_string());
-                args.push("aio".to_string());
+                hx::call(Op::TargetLunCreate {
+                    iqn: iqn_of(iqn)?,
+                    lun_id: id,
+                    size_bytes: lun.size_bytes,
+                })
+                .await?;
+                // the SAN operation saves nothing itself
+                hx::call(Op::NasTargetGlobal {
+                    step: TargetGlobal::Save,
+                })
+                .await
+                .map(|_| ())
             }
             LunType::Block => {
-                args.push("--bstype".to_string());
-                args.push("aio".to_string());
+                let zvol = lun.path.strip_prefix("/dev/zvol/").ok_or_else(|| {
+                    Error::Validation("a block LUN is a zvol (/dev/zvol/POOL/NAME)".to_string())
+                })?;
+                step(
+                    iqn,
+                    TargetVerb::LunBlock {
+                        lun_id: id,
+                        zvol: ZfsName::new(zvol).map_err(hx::bad)?,
+                    },
+                )
+                .await
+                .map(|_| ())
             }
-            LunType::Ramdisk => {
-                args.push("--bstype".to_string());
-                args.push("rdwr".to_string());
-            }
-            _ => {}
+            LunType::Ramdisk | LunType::Passthrough => Err(Error::Validation(
+                "ramdisk and pass-through LUNs are not offered: use a zvol or an image file"
+                    .to_string(),
+            )),
         }
-
-        let output = Command::new("tgtadm")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to add LUN: {}", stderr)));
-        }
-
-        // Set additional parameters
-        if lun.read_only {
-            let _ = Command::new("tgtadm")
-                .args([
-                    "--lld",
-                    "iscsi",
-                    "--mode",
-                    "logicalunit",
-                    "--op",
-                    "update",
-                    "--tid",
-                    &tid.to_string(),
-                    "--lun",
-                    &lun.lun_id.to_string(),
-                    "--params",
-                    "readonly=1",
-                ])
-                .output()
-                .await;
-        }
-
-        Ok(())
     }
 
-    /// Add LUN using LIO
-    async fn add_lun_lio(&self, iqn: &str, lun: &IscsiLun) -> Result<()> {
-        // First create the backstore
-        let backstore_name = format!("disk_{}", lun.lun_id);
-        let backstore_type = match lun.lun_type {
-            LunType::Block => "block",
-            LunType::File => "fileio",
-            LunType::Ramdisk => "ramdisk",
-            LunType::Passthrough => "pscsi",
-        };
-
-        // Create backstore
-        let backstore_cmd = match lun.lun_type {
-            LunType::Block | LunType::Passthrough => {
-                format!(
-                    "/backstores/{} create {} {}",
-                    backstore_type, backstore_name, lun.path
-                )
-            }
-            LunType::File => {
-                format!(
-                    "/backstores/{} create {} {} {}",
-                    backstore_type, backstore_name, lun.path, lun.size_bytes
-                )
-            }
-            LunType::Ramdisk => {
-                format!(
-                    "/backstores/{} create {} {}",
-                    backstore_type, backstore_name, lun.size_bytes
-                )
-            }
-        };
-
-        let output = Command::new("targetcli")
-            .args([&backstore_cmd])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            // Check if already exists
-            if !stderr.contains("already exists") {
-                return Err(Error::Internal(format!(
-                    "Failed to create backstore: {}",
-                    stderr
-                )));
-            }
-        }
-
-        // Add LUN to TPG
-        let lun_cmd = format!(
-            "/iscsi/{}/tpg1/luns create /backstores/{}/{} {}",
-            iqn, backstore_type, backstore_name, lun.lun_id
-        );
-
-        let output = Command::new("targetcli")
-            .args([&lun_cmd])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to add LUN: {}", stderr)));
-        }
-
-        Ok(())
-    }
-
-    /// Remove LUN from target
+    /// Remove LUN from target, and its backstore (and image file)
     pub async fn remove_lun(&self, iqn: &str, lun_id: u32) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-
-                let output = Command::new("tgtadm")
-                    .args([
-                        "--lld",
-                        "iscsi",
-                        "--mode",
-                        "logicalunit",
-                        "--op",
-                        "delete",
-                        "--tid",
-                        &tid.to_string(),
-                        "--lun",
-                        &lun_id.to_string(),
-                    ])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!("Failed to remove LUN: {}", stderr)));
-                }
-
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args([&format!("/iscsi/{}/tpg1/luns delete lun{}", iqn, lun_id)])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!("Failed to remove LUN: {}", stderr)));
-                }
-
-                self.save_lio_config().await
-            }
-        }
+        let id = lun16(lun_id)?;
+        step(iqn, TargetVerb::LunRemove { lun_id: id }).await?;
+        step(iqn, TargetVerb::BackingRemove { lun_id: id })
+            .await
+            .map(|_| ())
     }
 
-    /// Create a new LUN backing store (zvol or file)
+    /// Create a new LUN backing store (a zvol; a file LUN is made by `add_lun`)
     pub async fn create_lun_backing(
         &self,
         name: &str,
@@ -1239,19 +699,36 @@ impl IscsiTargetManager {
     ) -> Result<String> {
         match options.lun_type {
             LunType::Block => {
-                // Create ZFS zvol
-                if let Some(ref pool) = options.zfs_pool {
-                    self.create_zvol(pool, name, options).await
-                } else {
-                    Err(Error::Validation(
-                        "ZFS pool required for block LUN".to_string(),
-                    ))
+                let pool = options.zfs_pool.as_deref().ok_or_else(|| {
+                    Error::Validation("ZFS pool required for block LUN".to_string())
+                })?;
+                if options.block_size.is_some() {
+                    return Err(Error::Validation(
+                        "a zvol block size is not offered".to_string(),
+                    ));
                 }
+                let zvol_name = format!("{}/iscsi-{}", pool, name);
+                let ds = ZfsName::new(&zvol_name).map_err(hx::bad)?;
+                hx::call(Op::ZfsVolumeCreate {
+                    dataset: ds.clone(),
+                    size_bytes: options.size_bytes,
+                    sparse: options.sparse,
+                    vm_id: None,
+                })
+                .await?;
+                if let Some(ref comp) = options.compression {
+                    hx::call(Op::ZfsSetProp {
+                        dataset: ds,
+                        prop: ZfsProp::Compression,
+                        value: ZfsPropValue::new(comp).map_err(hx::bad)?,
+                    })
+                    .await?;
+                }
+                Ok(format!("/dev/zvol/{}", zvol_name))
             }
             LunType::File => {
-                // Create file
                 let dir = options.file_dir.as_deref().unwrap_or("/var/lib/iscsi");
-                self.create_file_lun(dir, name, options).await
+                Ok(format!("{}/{}.img", dir, name))
             }
             _ => Err(Error::Validation(
                 "Unsupported LUN type for creation".to_string(),
@@ -1259,159 +736,15 @@ impl IscsiTargetManager {
         }
     }
 
-    /// Create ZFS zvol for LUN
-    #[cfg(feature = "nas-zfs")]
-    async fn create_zvol(
-        &self,
-        pool: &str,
-        name: &str,
-        options: &CreateLunOptions,
-    ) -> Result<String> {
-        let zvol_name = format!("{}/iscsi-{}", pool, name);
-        let size = format!("{}B", options.size_bytes);
-
-        let mut args = vec!["create".to_string()];
-
-        // Sparse (thin provisioned)
-        if options.sparse {
-            args.push("-s".to_string());
-        }
-
-        // Block size
-        if let Some(bs) = options.block_size {
-            args.push("-b".to_string());
-            args.push(bs.to_string());
-        }
-
-        // Compression
-        if let Some(ref comp) = options.compression {
-            args.push("-o".to_string());
-            args.push(format!("compression={}", comp));
-        }
-
-        // Volume size
-        args.push("-V".to_string());
-        args.push(size);
-
-        // Volume name
-        args.push(zvol_name.clone());
-
-        let output = Command::new("zfs")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("zfs create failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to create zvol: {}",
-                stderr
-            )));
-        }
-
-        Ok(format!("/dev/zvol/{}", zvol_name))
-    }
-
-    #[cfg(not(feature = "nas-zfs"))]
-    async fn create_zvol(
-        &self,
-        _pool: &str,
-        _name: &str,
-        _options: &CreateLunOptions,
-    ) -> Result<String> {
-        Err(Error::Internal("ZFS support not enabled".to_string()))
-    }
-
-    /// Create file-backed LUN
-    async fn create_file_lun(
-        &self,
-        dir: &str,
-        name: &str,
-        options: &CreateLunOptions,
-    ) -> Result<String> {
-        // Ensure directory exists
-        tokio::fs::create_dir_all(dir)
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to create directory: {}", e)))?;
-
-        let path = format!("{}/{}.img", dir, name);
-
-        if options.sparse {
-            // Create sparse file with truncate
-            let output = Command::new("truncate")
-                .args(["-s", &options.size_bytes.to_string(), &path])
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("truncate failed: {}", e)))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!(
-                    "Failed to create file: {}",
-                    stderr
-                )));
-            }
-        } else {
-            // Create pre-allocated file with fallocate
-            let output = Command::new("fallocate")
-                .args(["-l", &options.size_bytes.to_string(), &path])
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("fallocate failed: {}", e)))?;
-
-            if !output.status.success() {
-                // Fallback to dd
-                let blocks = options.size_bytes / 1048576; // 1MB blocks
-                let output = Command::new("dd")
-                    .args([
-                        "if=/dev/zero",
-                        &format!("of={}", path),
-                        "bs=1M",
-                        &format!("count={}", blocks),
-                    ])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("dd failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to create file: {}",
-                        stderr
-                    )));
-                }
-            }
-        }
-
-        Ok(path)
-    }
-
-    /// Delete LUN backing store
+    /// Delete LUN backing store (a zvol; an image file goes with `remove_lun`)
     pub async fn delete_lun_backing(&self, path: &str) -> Result<()> {
-        if path.starts_with("/dev/zvol/") {
-            // ZFS zvol
-            let zvol = path.strip_prefix("/dev/zvol/").unwrap();
-            let output = Command::new("zfs")
-                .args(["destroy", zvol])
-                .output()
-                .await
-                .map_err(|e| Error::Internal(format!("zfs destroy failed: {}", e)))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(Error::Internal(format!(
-                    "Failed to delete zvol: {}",
-                    stderr
-                )));
-            }
-        } else if std::path::Path::new(path).exists() {
-            // File
-            tokio::fs::remove_file(path)
-                .await
-                .map_err(|e| Error::Internal(format!("Failed to delete file: {}", e)))?;
+        if let Some(zvol) = path.strip_prefix("/dev/zvol/") {
+            hx::call(Op::ZfsDestroy {
+                dataset: ZfsName::new(zvol).map_err(hx::bad)?,
+                recursive: false,
+            })
+            .await?;
         }
-
         Ok(())
     }
 
@@ -1419,507 +752,80 @@ impl IscsiTargetManager {
 
     /// Set initiator ACL
     pub async fn set_acl(&self, iqn: &str, initiator_iqn: &str) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-                self.set_acl_tgtd(tid, initiator_iqn).await?;
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                self.set_acl_lio(iqn, initiator_iqn).await?;
-                self.save_lio_config().await
-            }
-        }
-    }
-
-    /// Set ACL using tgtd
-    async fn set_acl_tgtd(&self, tid: u32, initiator: &str) -> Result<()> {
-        let output = Command::new("tgtadm")
-            .args([
-                "--lld",
-                "iscsi",
-                "--mode",
-                "target",
-                "--op",
-                "bind",
-                "--tid",
-                &tid.to_string(),
-                "--initiator-address",
-                initiator,
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to set ACL: {}", stderr)));
-        }
-
-        Ok(())
-    }
-
-    /// Set ACL using LIO
-    async fn set_acl_lio(&self, iqn: &str, initiator_iqn: &str) -> Result<()> {
-        let output = Command::new("targetcli")
-            .args([&format!(
-                "/iscsi/{}/tpg1/acls create {}",
-                iqn, initiator_iqn
-            )])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to set ACL: {}", stderr)));
-        }
-
-        Ok(())
+        step(
+            iqn,
+            TargetVerb::Acl {
+                initiator: iqn_of(initiator_iqn)?,
+                add: true,
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Remove ACL
     pub async fn remove_acl(&self, iqn: &str, initiator_iqn: &str) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-
-                let output = Command::new("tgtadm")
-                    .args([
-                        "--lld",
-                        "iscsi",
-                        "--mode",
-                        "target",
-                        "--op",
-                        "unbind",
-                        "--tid",
-                        &tid.to_string(),
-                        "--initiator-address",
-                        initiator_iqn,
-                    ])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!("Failed to remove ACL: {}", stderr)));
-                }
-
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args([&format!(
-                        "/iscsi/{}/tpg1/acls delete {}",
-                        iqn, initiator_iqn
-                    )])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!("Failed to remove ACL: {}", stderr)));
-                }
-
-                self.save_lio_config().await
-            }
-        }
+        step(
+            iqn,
+            TargetVerb::Acl {
+                initiator: iqn_of(initiator_iqn)?,
+                add: false,
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     // ==================== CHAP Operations ====================
 
-    /// Set CHAP authentication
-    pub async fn set_chap(&self, iqn: &str, chap: &ChapAuth, is_outgoing: bool) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-                self.set_chap_tgtd(tid, chap, is_outgoing).await?;
-                self.save_tgtd_config().await
-            }
-            IscsiBackend::Lio => {
-                self.set_chap_lio(iqn, chap, is_outgoing).await?;
-                self.save_lio_config().await
-            }
-        }
-    }
-
-    /// Set CHAP using tgtd
-    async fn set_chap_tgtd(&self, tid: u32, chap: &ChapAuth, is_outgoing: bool) -> Result<()> {
-        // Create account
-        let output = Command::new("tgtadm")
-            .args([
-                "--lld",
-                "iscsi",
-                "--mode",
-                "account",
-                "--op",
-                "new",
-                "--user",
-                &chap.username,
-                "--password",
-                &chap.password,
-            ])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        // Ignore "already exists" error
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("already exists") {
-                return Err(Error::Internal(format!(
-                    "Failed to create account: {}",
-                    stderr
-                )));
-            }
-        }
-
-        // Bind to target
-        let mut args = vec![
-            "--lld".to_string(),
-            "iscsi".to_string(),
-            "--mode".to_string(),
-            "account".to_string(),
-            "--op".to_string(),
-            "bind".to_string(),
-            "--tid".to_string(),
-            tid.to_string(),
-            "--user".to_string(),
-            chap.username.clone(),
-        ];
-
-        if is_outgoing {
-            args.push("--outgoing".to_string());
-        }
-
-        let output = Command::new("tgtadm")
-            .args(&args)
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to bind account: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
-    }
-
-    /// Set CHAP using LIO
-    async fn set_chap_lio(&self, iqn: &str, chap: &ChapAuth, is_outgoing: bool) -> Result<()> {
-        let attr = if is_outgoing {
-            format!(
-                "set auth userid={} password={}",
-                chap.username, chap.password
-            )
-        } else {
-            format!(
-                "set auth userid={} password={}",
-                chap.username, chap.password
-            )
-        };
-
-        let output = Command::new("targetcli")
-            .args([&format!("/iscsi/{}/tpg1 {}", iqn, attr)])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!("Failed to set CHAP: {}", stderr)));
-        }
-
-        // Enable authentication
-        let _ = Command::new("targetcli")
-            .args([&format!(
-                "/iscsi/{}/tpg1 set attribute authentication=1",
-                iqn
-            )])
-            .output()
-            .await;
-
-        Ok(())
+    /// Set CHAP authentication (the secret goes to the helper, which gives it to `targetcli` on its standard input)
+    pub async fn set_chap(&self, iqn: &str, chap: &ChapAuth, _is_outgoing: bool) -> Result<()> {
+        step(
+            iqn,
+            TargetVerb::Chap {
+                chap: IscsiChap {
+                    user: ChapUser::new(&chap.username).map_err(hx::bad)?,
+                    secret: ChapSecret::new(&chap.password).map_err(hx::bad)?,
+                },
+            },
+        )
+        .await
+        .map(|_| ())
     }
 
     // ==================== Session Operations ====================
 
-    /// List active sessions
+    /// List active sessions (LIO's own listing has no parser yet: none are reported)
     pub async fn list_sessions(&self) -> Result<Vec<IscsiSession>> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => self.list_sessions_tgtd().await,
-            IscsiBackend::Lio => self.list_sessions_lio().await,
-        }
-    }
-
-    /// List sessions using tgtd
-    async fn list_sessions_tgtd(&self) -> Result<Vec<IscsiSession>> {
-        let output = Command::new("tgtadm")
-            .args(["--lld", "iscsi", "--mode", "target", "--op", "show"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        Ok(self.parse_tgtd_sessions(&stdout))
-    }
-
-    /// Parse tgtd session output
-    fn parse_tgtd_sessions(&self, output: &str) -> Vec<IscsiSession> {
-        let mut sessions = Vec::new();
-        let mut current_target: Option<String> = None;
-        let mut current_session: Option<IscsiSession> = None;
-
-        for line in output.lines() {
-            let line = line.trim();
-
-            // Track current target
-            if line.starts_with("Target ") && line.contains(':') {
-                if let Some(session) = current_session.take() {
-                    sessions.push(session);
-                }
-                let parts: Vec<&str> = line.splitn(2, ':').collect();
-                if parts.len() == 2 {
-                    current_target = Some(parts[1].trim().to_string());
-                }
-            }
-
-            // Parse I_T nexus
-            if line.starts_with("I_T nexus:") {
-                if let Some(session) = current_session.take() {
-                    sessions.push(session);
-                }
-
-                if let Some(sid_str) = line.strip_prefix("I_T nexus:") {
-                    if let Ok(sid) = sid_str.trim().parse::<u32>() {
-                        current_session = Some(IscsiSession {
-                            sid,
-                            initiator: String::new(),
-                            target: current_target.clone().unwrap_or_default(),
-                            connections: vec![],
-                            state: SessionState::Active,
-                            tsih: 0,
-                            connected_at: chrono::Utc::now().timestamp(),
-                            read_bytes: 0,
-                            write_bytes: 0,
-                            commands: 0,
-                        });
-                    }
-                }
-            }
-
-            // Parse initiator name
-            if line.starts_with("Initiator:") {
-                if let Some(ref mut session) = current_session {
-                    session.initiator = line
-                        .strip_prefix("Initiator:")
-                        .map(|s| s.trim().to_string())
-                        .unwrap_or_default();
-                }
-            }
-
-            // Parse connection info
-            if line.starts_with("Connection:") {
-                if let Some(ref mut session) = current_session {
-                    session.connections.push(IscsiConnection {
-                        cid: 0,
-                        initiator_ip: String::new(),
-                        initiator_port: 0,
-                        target_ip: String::new(),
-                        target_port: 3260,
-                        state: ConnectionState::Logged,
-                        header_digest: false,
-                        data_digest: false,
-                    });
-                }
-            }
-
-            // Parse IP address
-            if line.starts_with("IP Address:") {
-                if let Some(ref mut session) = current_session {
-                    if let Some(conn) = session.connections.last_mut() {
-                        conn.initiator_ip = line
-                            .strip_prefix("IP Address:")
-                            .map(|s| s.trim().to_string())
-                            .unwrap_or_default();
-                    }
-                }
-            }
-        }
-
-        if let Some(session) = current_session {
-            sessions.push(session);
-        }
-
-        sessions
-    }
-
-    /// List sessions using LIO
-    async fn list_sessions_lio(&self) -> Result<Vec<IscsiSession>> {
-        let output = Command::new("targetcli")
-            .args(["sessions", "detail"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Ok(Vec::new());
-        }
-
-        // LIO session parsing would need more complex implementation
+        let _ = hx::text(Op::NasTargetGlobal {
+            step: TargetGlobal::Sessions,
+        })
+        .await;
         Ok(Vec::new())
     }
 
-    /// Disconnect a session
+    /// Disconnect a session: LIO has no single call for it, so the initiator's ACL is removed
     pub async fn disconnect_session(&self, iqn: &str, initiator_iqn: &str) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let tid = self.get_tid_for_iqn(iqn).await?;
-
-                let output = Command::new("tgtadm")
-                    .args([
-                        "--lld",
-                        "iscsi",
-                        "--mode",
-                        "conn",
-                        "--op",
-                        "delete",
-                        "--tid",
-                        &tid.to_string(),
-                        "--sid",
-                        "1", // Would need to find actual SID
-                        "--cid",
-                        "0",
-                    ])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("tgtadm failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to disconnect session: {}",
-                        stderr
-                    )));
-                }
-
-                Ok(())
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args([&format!(
-                        "/iscsi/{}/tpg1/acls/{} delete",
-                        iqn, initiator_iqn
-                    )])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!("Failed to disconnect: {}", stderr)));
-                }
-
-                Ok(())
-            }
-        }
+        self.remove_acl(iqn, initiator_iqn).await
     }
 
     // ==================== Service Management ====================
 
-    /// Start iSCSI service
+    /// Start iSCSI service (LIO's `target` unit)
     pub async fn start(&self) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                crate::nas::services::manage_service(
-                    &crate::nas::services::NasService::Tgtd,
-                    crate::nas::services::ServiceAction::Start,
-                )
-                .await
-            }
-            IscsiBackend::Lio => {
-                // LIO uses target.service
-                let output = Command::new("systemctl")
-                    .args(["start", "target"])
-                    .output()
-                    .await;
-
-                if output.is_err() || !output.unwrap().status.success() {
-                    // Try OpenRC
-                    let _ = Command::new("rc-service")
-                        .args(["target", "start"])
-                        .output()
-                        .await;
-                }
-                Ok(())
-            }
-        }
+        let _ = privops::service("target", ServiceVerb::Start).await;
+        Ok(())
     }
 
     /// Stop iSCSI service
     pub async fn stop(&self) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                crate::nas::services::manage_service(
-                    &crate::nas::services::NasService::Tgtd,
-                    crate::nas::services::ServiceAction::Stop,
-                )
-                .await
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("systemctl")
-                    .args(["stop", "target"])
-                    .output()
-                    .await;
-
-                if output.is_err() || !output.unwrap().status.success() {
-                    let _ = Command::new("rc-service")
-                        .args(["target", "stop"])
-                        .output()
-                        .await;
-                }
-                Ok(())
-            }
-        }
+        let _ = privops::service("target", ServiceVerb::Stop).await;
+        Ok(())
     }
 
     /// Check if service is running
     pub async fn is_running(&self) -> bool {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                Command::new("systemctl")
-                    .args(["is-active", "--quiet", "tgtd"])
-                    .status()
-                    .await
-                    .map(|s| s.success())
-                    .unwrap_or(false)
-                    || Command::new("rc-service")
-                        .args(["tgtd", "status"])
-                        .output()
-                        .await
-                        .map(|o| {
-                            let stdout = String::from_utf8_lossy(&o.stdout);
-                            stdout.contains("started") || stdout.contains("running")
-                        })
-                        .unwrap_or(false)
-            }
-            IscsiBackend::Lio => Command::new("systemctl")
-                .args(["is-active", "--quiet", "target"])
-                .status()
-                .await
-                .map(|s| s.success())
-                .unwrap_or(false),
-        }
+        privops::running("target").await
     }
 
     /// Get service status
@@ -1958,87 +864,13 @@ impl IscsiTargetManager {
 
     // ==================== Configuration Persistence ====================
 
-    /// Save tgtd configuration
-    async fn save_tgtd_config(&self) -> Result<()> {
-        let output = Command::new("tgt-admin")
-            .args(["--dump"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("tgt-admin failed: {}", e)))?;
-
-        if !output.status.success() {
-            return Err(Error::Internal("tgt-admin --dump failed".to_string()));
-        }
-
-        let config = String::from_utf8_lossy(&output.stdout);
-
-        // Ensure directory exists
-        if let Some(parent) = std::path::Path::new(&self.config_path).parent() {
-            tokio::fs::create_dir_all(parent).await.ok();
-        }
-
-        tokio::fs::write(&self.config_path, config.as_bytes())
-            .await
-            .map_err(|e| Error::Internal(format!("Failed to save config: {}", e)))
-    }
-
-    /// Save LIO configuration
-    async fn save_lio_config(&self) -> Result<()> {
-        let output = Command::new("targetcli")
-            .args(["saveconfig"])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(Error::Internal(format!(
-                "Failed to save config: {}",
-                stderr
-            )));
-        }
-
-        Ok(())
-    }
-
-    /// Restore tgtd configuration
+    /// Restore the saved configuration of the system
     pub async fn restore_config(&self) -> Result<()> {
-        match self.config.backend {
-            IscsiBackend::Tgtd => {
-                let output = Command::new("tgt-admin")
-                    .args(["--execute"])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("tgt-admin failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to restore config: {}",
-                        stderr
-                    )));
-                }
-
-                Ok(())
-            }
-            IscsiBackend::Lio => {
-                let output = Command::new("targetcli")
-                    .args(["restoreconfig"])
-                    .output()
-                    .await
-                    .map_err(|e| Error::Internal(format!("targetcli failed: {}", e)))?;
-
-                if !output.status.success() {
-                    let stderr = String::from_utf8_lossy(&output.stderr);
-                    return Err(Error::Internal(format!(
-                        "Failed to restore config: {}",
-                        stderr
-                    )));
-                }
-
-                Ok(())
-            }
-        }
+        hx::call(Op::NasTargetGlobal {
+            step: TargetGlobal::Restore,
+        })
+        .await
+        .map(|_| ())
     }
 }
 
@@ -2072,69 +904,6 @@ mod tests {
         assert_eq!(config.max_connections, 8);
         assert!(config.immediate_data);
     }
-
-    /// `tgtadm --op show` as tgt 1.0.9x prints it: LUN 0 is the target's own
-    /// controller, sizes are in MiB, the ACL section lists one initiator per line.
-    const TGT_SHOW: &str = "Target 1: iqn.2026-12.com.horcrux:backups
-    System information:
-        Driver: iscsi
-        State: ready
-    I_T nexus information:
-        I_T nexus: 3
-            Initiator: iqn.1993-08.org.debian:01:abc alias: lab
-    LUN information:
-        LUN: 0
-            Type: controller
-            SCSI ID: IET     00010000
-            Size: 0 MB, Block size: 1
-            Online: Yes
-            Backing store type: null
-            Backing store path: None
-        LUN: 1
-            Type: disk
-            SCSI ID: IET     00010001
-            Size: 1074 MB, Block size: 512
-            Online: Yes
-            Backing store type: rdwr
-            Backing store path: /var/lib/iscsi/disk1.img
-    Account information:
-    ACL information:
-        ALL
-        iqn.1993-08.org.debian:01:abc
-Target 2: iqn.2026-12.com.horcrux:empty
-    System information:
-        Driver: iscsi
-        State: ready
-    LUN information:
-        LUN: 0
-            Type: controller
-            Size: 0 MB, Block size: 1
-            Backing store type: null
-            Backing store path: None
-    Account information:
-    ACL information:
-";
-
-    #[test]
-    fn tgt_show_gives_luns_without_the_controller_and_the_acl_list() {
-        let m = IscsiTargetManager::new();
-        let t = m.parse_tgtd_targets(TGT_SHOW);
-        assert_eq!(t.len(), 2);
-        assert_eq!(t[0].iqn, "iqn.2026-12.com.horcrux:backups");
-        assert_eq!(t[0].sessions, 1);
-        assert_eq!(
-            t[0].luns.len(),
-            1,
-            "LUN 0 is the controller: {:?}",
-            t[0].luns
-        );
-        assert_eq!(t[0].luns[0].lun_id, 1);
-        assert_eq!(t[0].luns[0].path, "/var/lib/iscsi/disk1.img");
-        assert_eq!(t[0].luns[0].size_bytes, 1074 << 20);
-        assert_eq!(t[0].acls, ["ALL", "iqn.1993-08.org.debian:01:abc"]);
-        assert!(t[1].luns.is_empty() && t[1].acls.is_empty());
-    }
-
     #[test]
     fn test_default_lun() {
         let lun = IscsiLun::default();

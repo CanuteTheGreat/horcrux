@@ -617,17 +617,12 @@ for the typed configuration install of the NAS configuration task.
 Tests: `crates/horcrux-helper/tests/keytab_hostile.rs` (fake `ktutil` and `net`: every refusal leaves the fake's log empty), the
 join option cases in the same file, and `nas::auth::probe::tests` (fake tools for all eight programs).
 
-### iSCSI targets with `tgtadm` (not migrated)
+### iSCSI targets with `tgtadm` (dropped)
 
-`tgtadm` is used only by the `tgtd` backend of `horcrux-nas` (`crates/horcrux-nas/src/nas/services/iscsi.rs`, family
-`containers_nas`; the helper's `target_lun_create/delete` are the `targetcli` file-backstore operations, in the storage family).
-It is not moved to those operations: (1) the NAS crate offers block-device and zvol backings (`create_zvol`, `/dev/zvol/...`),
-and the helper never exports a block device; (2) the helper has no operation for target creation, ACLs, CHAP accounts, sessions
-or disconnects, which `tgtadm` does through tgt's own model (tid, account, bind, conn); (3) removing the backend would drop
-tgt-only nodes rather than make an operation typed, and the ratchet counts only calls that become a typed operation or a
-syscall. They remain counted in `containers_nas` until a target-management family exists.
-
-**Decision for `tgtadm` (PM item e, containers-and-NAS round, branch `helper-cn-nasstorage-20270101`): drop the `tgtd` backend, do not write the same operation for it.** Reasons: (1) `targetcli` (LIO) is the kernel's own target and the SAN typed operations already cover it; a second backend doubles the operations to guard (tid, account, bind, conn have no counterpart in those operations) for a daemon that distributions are removing; (2) `tgtadm` needs a running `tgtd` with its own state that the helper could not verify the way it verifies LIO backstores below `iscsi_target_roots`; (3) the NAS crate already prefers LIO (`detect_backend`). **Not done in code in this branch:** `iscsi.rs` still has its 44 counted sites; the deletion of the `tgtd` arm and the move of the LIO arm onto `target_lun_create/delete` (+ new operations for target creation, ACLs and CHAP, which the storage landing does not have) is the next landing. Until then these sites stay counted.
+The `tgtd` backend of `horcrux-nas` is deleted (decision of PM item e, containers-and-NAS round): `targetcli` (LIO) is the kernel's own
+target and the typed operations cover it; a second backend would double the operations to guard (tid, account, bind, conn have no counterpart)
+for a daemon distributions are removing. A saved `"tgtd"` backend setting still reads as LIO. The LIO half is moved: see "NAS iSCSI target, quotas,
+snapshots" below.
 
 ### NAS storage (containers-and-NAS round, group nasstorage)
 
@@ -646,13 +641,57 @@ syscall. They remain counted in `containers_nas` until a target-management famil
 
 **NAS crate moved onto these and the existing operations** (`horcrux-nas`: `nas/hx.rs` is a thin wrapper of `nas/privops.rs::call`, the NAS crate's one helper call): `pools.rs` (list and status onto `zfs_query`, scrub `zpool_scrub`, create/destroy as above), `datasets.rs`, ZFS half of `quotas.rs`, ZFS half of `snapshots.rs` (`zfs_snapshot`, `zfs_snapshot_destroy`, `zfs_rollback` with `destroy_newer`, `zfs_clone`, `zfs_query` snapshots/exists/dataset_names, send and receive to a file through `zfs_send_to_file` / `zfs_receive_from_file`). Behaviour that changed, stated: a recursive snapshot is one typed snapshot per file system (not atomic across them); the `compressed` flag of a send to file no longer adds a gzip layer and a `.gz` stream is refused on receive (no `sh -c` pipelines); rollback, destroy and the rest only work on datasets the helper marked, so existing NAS datasets must be adopted (`horcrux-helperd adopt`) and the pool root listed in `zfs_roots`; a dataset's properties are limited to the list above.
 
-**The rest bucket.** The `which`, `sudo` and `smartctl` sites were moved by the NAS-operations landing (`probe::which`, `mode_access`, `privops::smart_info`); this branch kept `nas/sysutil.rs::find_in_path` for the storage files (snapshot capabilities, iSCSI backend detection, `command_exists`: a walk over `$PATH` plus the sbin directories, no spawn). `sh -c` in the scheduler's custom job and the replication pre/post script: the script is now the absolute path of an executable file run directly (`sysutil::script_path`: no blanks, not world-writable), never a shell line. `sh -c` that remains: the replication pipelines (`zfs send | ssh ... zfs receive`, `nc`, btrfs send/receive; 6 sites) and `savestate.rs`/`lxc.rs` (other groups).
+**The rest bucket.** The `which`, `sudo` and `smartctl` sites were moved by the NAS-operations landing (`probe::which`, `mode_access`, `privops::smart_info`); this branch kept `nas/sysutil.rs::find_in_path` for the storage files (snapshot capabilities, iSCSI backend detection, `command_exists`: a walk over `$PATH` plus the sbin directories, no spawn). `sh -c` in the scheduler's custom job and the replication pre/post script: the script is now the absolute path of an executable file run directly (`sysutil::script_path`: no blanks, not world-writable), never a shell line. `sh -c` that remains: the replication pipelines (`zfs send | ssh ... zfs receive`, `nc`, btrfs send/receive; 6 sites, see round 2) and `savestate.rs`/`lxc.rs` (other groups).
 
 **Hostile tests** (`crates/horcrux-helper/tests/nas_hostile.rs`, 16): not listed / no sysfs / link to an unlisted disk; the system pool's disk (zpool status lists a partition); a disk with a mounted partition at `/`, `/boot`, `/boot/efi` and elsewhere; another product's LVM physical volume, ZFS pool or md array; a disk with ext4, LUKS, a partition table or an unknown signature (refused for create and wipe); holders on the disk and on a partition, swap, a running VM; a signature that differs from the helper's record; request shape (bad layout, too few disks, duplicates, option-like names, extra fields); a bad disk among good ones creates nothing; dataset operations (unmarked, outside the roots, property outside the list, bad values, quotas of 0 or with odd names, odd hold tags, reads of datasets the policy does not name, pool destroy of a pool the helper did not make). Each refusal asserts that the fake tool never logged a `zpool create`, `wipefs --all`, `zfs set` or `zpool destroy`. One test uses a real loop device and the real `wipefs`/`mkfs.ext4` (root only, skipped otherwise): a blank loop device passes the guard, the same device with ext4 is refused.
 
 **End to end** (`horcrux-api/tests/helper_disk_init_e2e.sh` with `examples/disk_lab.rs`, run by `ci/helper-e2e-all.sh`): real helper daemon under systemd and under OpenRC, four REAL loop devices, real `wipefs`, `mkfs.ext4` and `mount`; a blank one becomes a pool (fake `zpool` logs the command with the resolved device), the ext4 one, the mounted one and `/dev/null` are refused and the file system is still on the ext4 disk, `disk_wipe` of the ext4 disk is refused, the upgraded install (policy without `pool_devices`) refuses everything, and with the switch off the same `zpool create` command line runs with no guard. Green on rw-man-04 for both init systems.
 
 **Not proven:** `zpool create` and `zpool destroy` against real ZFS (no ZFS in the lab): the command line and the record round trip were tested with stand-in tools, and the claim that `wipefs --parsable` prints the same rows after the pool was created as right after is the design's assumption, not observed for a ZFS label. The `zfs` sites run through a fake. Linux quota tools (`setquota`, `quota`, `quotaon`, `quotacheck`, `repquota`, 9 sites in `quotas.rs`), btrfs/LVM snapshot sites and the replication pipelines are not moved. `LuksOpen` was not written: the NAS crate never opens LUKS (`crypt_volume_open` exists for the save location).
+### NAS iSCSI target, quotas, snapshots (containers-and-NAS round 2, group nasstorage)
+
+| Operation | What it runs | Gate |
+|---|---|---|
+| `nas_target {iqn, verb: create}` | `targetcli /iscsi create IQN`, `.../tpg1 set attribute authentication=0 generate_node_acls=1 demo_mode_write_protect=0`, `saveconfig` | `iscsi_targets` (exact, or a prefix ending `*`; empty = none) |
+| `nas_target {verb: delete}`, `{enable: on}`, `{acl: initiator, add}`, `{acl_list}` | `/iscsi delete IQN`; `tpg1 set attribute demo_mode_write_protect=0\|1`; `tpg1/acls create\|delete INITIATOR`; `acls ls`; each change then `saveconfig` | same; initiator is an `IscsiIqn` (class `[A-Za-z0-9.:_-]`, `iqn.`/`eui.`/`naa.`) |
+| `nas_target {verb: chap {user, secret}}` | `targetcli` with no argument; the commands `cd .../tpg1`, `set auth userid=U password=S`, `set attribute authentication=1`, `saveconfig`, `exit` go in on **standard input** | same; the secret has no blank, control character, quote, backslash, `#` or `;`; on failure the tool's text is not returned (it may repeat the line) |
+| `nas_target {verb: lun_block {lun_id, zvol}}` | `targetcli /backstores/block create blk-NAME /dev/zvol/NAME`, `.../luns create /backstores/block/blk-NAME N`, save; writes the mark `.horcrux-lun-IQN-N` (`block:blk-NAME`) in `iscsi_target_roots[0]` | `iscsi_targets`; the zvol strictly below a `zfs_roots` name AND carrying the helper's mark; the LUN number unused |
+| `nas_target {verb: lun_remove}`, `{backing_remove}` | `.../luns/lunN delete`; `/backstores/fileio\|block delete NAME` (and the image `diskN.img` for a file LUN), the mark removed, save | the mark must exist (the helper made the LUN); the name in the mark is `[A-Za-z0-9._-]` only |
+| `nas_target_global {step: list\|sessions\|save\|restore}` | `targetcli ls /iscsi -d 1`, `sessions detail`, `saveconfig`, `restoreconfig` | `iscsi_targets` not empty |
+| `nas_fs_quota {path, step}` | `setquota -u\|-g NAME SOFT HARD 0 0 PATH`, `quota -u\|-g NAME -w -p -f PATH`, `repquota -u\|-g -n -p PATH`, `quotaon -p PATH` (then `quotaon -vug PATH`), `quotacheck -vugm PATH` | PATH below a `[nas] roots` entry (never `/`, `/etc`, ...); NAME a `QuotaAccount` (no leading `-`); limits at most 2^50 KiB. The old `quotaon -a` and `quotacheck -a` (every file system of the host) are gone: a step names one path |
+
+File LUNs use the existing `target_lun_create` / `target_lun_delete` (the helper makes the image below `iscsi_target_roots[0]`, so the
+`path` of an `IscsiLun` of type file is not used) and zvol backings use `zfs_volume_create`, `zfs_set_prop` (compression) and `zfs_destroy`.
+The LIO `target` unit is a `ServiceUnit` (`Target => "target"`); add `target` to `services` in the policy. Btrfs snapshots use
+`btrfs_snapshot` and `btrfs_subvol_delete`; LVM snapshots `lv_snapshot`, `lv_remove` and `lvm_query lvs`. The Btrfs listing, the snapshot
+info (`btrfs subvolume show`) and the size (`du -sb`) are plain `std::fs` (a subvolume's root directory has inode 256; the size is a walk).
+
+**Changes in what the NAS offers** (the price of having no free command line): no tgtd; no ramdisk or pass-through (`pscsi`) LUN (use a
+zvol or an image file); no zvol block size (`zfs create -b`); a block LUN must be a zvol the helper made, and a Btrfs snapshot only of a
+subvolume the helper made below a write root (`rw_roots`); the LVM snapshot listing has no creation time (0); CHAP has one pair, as before
+(`is_outgoing` made no difference); `list_sessions` still reports none (it did not parse LIO's output before either).
+
+**Sites left in `replication.rs` (26) and why.** Not converted in this round: they are one design, not 26 small ones. The six `sh -c`
+pipelines (`zfs send | pv | ssh host zfs receive`, the `nc` variant, local `zfs send | zfs receive`, and the two Btrfs send/receive
+pipelines) need the helper to run both ends of a pipe and the remote end, which needs policy for destination hosts and the key the helper
+may use (`replication_hosts`, a root-owned `replication_key`) and a streaming reply for progress; a request/reply helper that returns
+after the transfer is a different protocol from the one the other operations use. The `ssh host zfs list/get/which zfs/df` checks, the
+local `zfs list/get/bookmark/send -nP` reads, `rsync`, `pkill -f` for cancel, and `sendmail`/`mail` stay counted; the `nc` transport (clear
+text, no authentication) should be deleted when that landing is made. No `sh -c` was added and none was hidden in another crate.
+
+**Hostile tests** (`crates/horcrux-helper/tests/nas_target_hostile.rs`, 12): a target the policy does not manage for every verb (empty log); an
+empty `iscsi_targets`; the create command lines; the CHAP secret on stdin and in no argument list; secrets that could carry a second command; a
+LUN without the mark; a mark that names something else; a block LUN on an unmarked zvol, outside the roots, with an option as name, twice; request
+shapes that carry a shell word or a tool; the ACL lines; a quota path outside the NAS roots (`/etc`, `/`, `..`), an option as account, a limit above
+the ceiling, a host-wide `-a` never issued.
+
+**End to end** (`horcrux-api/tests/helper_target_init_e2e.sh` with `examples/target_lab.rs`, run by `ci/helper-e2e-all.sh`): real helper
+daemon under systemd and OpenRC, new and upgraded install, switch on and off; fake `targetcli` and quota tools log their call.
+
+**Not proven:** anything against real LIO or real quota tools (fakes only). In particular that `targetcli` with no argument reads its
+commands from a pipe the way the CHAP step needs (it does in configshell's non-interactive mode; not run here), and that the Btrfs inode-256
+listing matches `btrfs subvolume list -s -o` on a real file system. Replication is not converted (above).
+
 ### What stays under the API account
 
 `api/probes.rs` runs only fixed reads. The host link, address, port and VLAN

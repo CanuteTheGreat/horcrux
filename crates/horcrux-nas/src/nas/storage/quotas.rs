@@ -2,16 +2,32 @@
 //!
 //! Handles user and group quotas on NAS shares.
 
-#[cfg(feature = "nas-zfs")]
 use crate::nas::hx;
 #[cfg(feature = "nas-zfs")]
 use crate::nas::QuotaLimit;
-use horcrux_common::{Error, Result};
+use horcrux_common::Result;
+use horcrux_helper::proto::{AbsPath, FsQuotaKind, FsQuotaStep, Op, QuotaAccount};
 #[cfg(feature = "nas-zfs")]
-use horcrux_helper::proto::{
-    NasZfsRead, Op, QuotaAccount, QuotaKind, QuotaLimit as ZfsLimit, SpaceBy, ZfsName,
-};
-use tokio::process::Command;
+use horcrux_helper::proto::{NasZfsRead, QuotaKind, QuotaLimit as ZfsLimit, SpaceBy, ZfsName};
+
+/// One Linux disk quota step on a path (the helper runs the quota tool).
+async fn fsq(path: &str, step: FsQuotaStep) -> Result<serde_json::Value> {
+    hx::call(Op::NasFsQuota {
+        path: AbsPath::new(path).map_err(hx::bad)?,
+        step,
+    })
+    .await
+}
+
+fn fs_account(s: &str) -> Result<QuotaAccount> {
+    QuotaAccount::new(s).map_err(hx::bad)
+}
+
+/// What `quota`/`repquota` said (empty when the tool failed: the old callers read that as no quota)
+async fn fsq_text(path: &str, step: FsQuotaStep) -> Option<String> {
+    let v = fsq(path, step).await.ok()?;
+    (v["ok"] == true).then(|| v["text"].as_str().unwrap_or_default().to_string())
+}
 
 #[cfg(feature = "nas-zfs")]
 fn zname(s: &str) -> Result<ZfsName> {
@@ -20,7 +36,7 @@ fn zname(s: &str) -> Result<ZfsName> {
 
 #[cfg(feature = "nas-zfs")]
 fn account(s: &str) -> Result<QuotaAccount> {
-    QuotaAccount::new(s).map_err(hx::bad)
+    fs_account(s)
 }
 
 #[cfg(feature = "nas-zfs")]
@@ -196,37 +212,31 @@ pub async fn set_linux_user_quota(
     let soft_kb = soft_limit_gb.unwrap_or(0) * 1024 * 1024;
     let hard_kb = hard_limit_gb * 1024 * 1024;
 
-    let output = Command::new("setquota")
-        .args([
-            "-u",
-            user,
-            &soft_kb.to_string(),
-            &hard_kb.to_string(),
-            "0", // soft inode
-            "0", // hard inode
-            path,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("setquota failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("setquota failed: {}", stderr)));
-    }
+    fsq(
+        path,
+        FsQuotaStep::Set {
+            kind: FsQuotaKind::User,
+            name: fs_account(user)?,
+            soft_kb,
+            hard_kb,
+        },
+    )
+    .await?;
 
     Ok(())
 }
 
 /// Get Linux quota
 pub async fn get_linux_user_quota(path: &str, user: &str) -> Result<QuotaUsage> {
-    let output = Command::new("quota")
-        .args(["-u", user, "-w", "-p", "-f", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("quota failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = fsq_text(
+        path,
+        FsQuotaStep::Get {
+            kind: FsQuotaKind::User,
+            name: fs_account(user)?,
+        },
+    )
+    .await
+    else {
         return Ok(QuotaUsage {
             name: user.to_string(),
             used_bytes: 0,
@@ -237,9 +247,7 @@ pub async fn get_linux_user_quota(path: &str, user: &str) -> Result<QuotaUsage> 
             inode_hard: None,
             in_grace: false,
         });
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     parse_linux_quota_output(&stdout, user)
 }
 
@@ -253,37 +261,31 @@ pub async fn set_linux_group_quota(
     let soft_kb = soft_limit_gb.unwrap_or(0) * 1024 * 1024;
     let hard_kb = hard_limit_gb * 1024 * 1024;
 
-    let output = Command::new("setquota")
-        .args([
-            "-g",
-            group,
-            &soft_kb.to_string(),
-            &hard_kb.to_string(),
-            "0",
-            "0",
-            path,
-        ])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("setquota failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(Error::Internal(format!("setquota failed: {}", stderr)));
-    }
+    fsq(
+        path,
+        FsQuotaStep::Set {
+            kind: FsQuotaKind::Group,
+            name: fs_account(group)?,
+            soft_kb,
+            hard_kb,
+        },
+    )
+    .await?;
 
     Ok(())
 }
 
 /// Get Linux group quota
 pub async fn get_linux_group_quota(path: &str, group: &str) -> Result<QuotaUsage> {
-    let output = Command::new("quota")
-        .args(["-g", group, "-w", "-p", "-f", path])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("quota failed: {}", e)))?;
-
-    if !output.status.success() {
+    let Some(stdout) = fsq_text(
+        path,
+        FsQuotaStep::Get {
+            kind: FsQuotaKind::Group,
+            name: fs_account(group)?,
+        },
+    )
+    .await
+    else {
         return Ok(QuotaUsage {
             name: group.to_string(),
             used_bytes: 0,
@@ -294,9 +296,7 @@ pub async fn get_linux_group_quota(path: &str, group: &str) -> Result<QuotaUsage
             inode_hard: None,
             in_grace: false,
         });
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    };
     parse_linux_quota_output(&stdout, group)
 }
 
@@ -354,44 +354,25 @@ fn parse_linux_quota_output(output: &str, name: &str) -> Result<QuotaUsage> {
 
 /// Enable quotas on a filesystem
 pub async fn enable_quotas(path: &str) -> Result<()> {
-    // Check if quota is already enabled
-    let output = Command::new("quotaon").args(["-p", path]).output().await;
-
-    if let Ok(o) = output {
-        if o.status.success() {
-            return Ok(());
-        }
+    let v = fsq(path, FsQuotaStep::On).await?;
+    if v["ok"] != true {
+        tracing::warn!(
+            "quotaon warning: {}",
+            v["stderr"].as_str().unwrap_or_default()
+        );
     }
-
-    // Enable quotas
-    let output = Command::new("quotaon")
-        .args(["-avug"])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("quotaon failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        tracing::warn!("quotaon warning: {}", stderr);
-    }
-
     Ok(())
 }
 
 /// Check quota database
 pub async fn check_quotas(path: &str) -> Result<()> {
-    let output = Command::new("quotacheck")
-        .args(["-avugm"])
-        .output()
-        .await
-        .map_err(|e| Error::Internal(format!("quotacheck failed: {}", e)))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        tracing::warn!("quotacheck warning: {}", stderr);
+    let v = fsq(path, FsQuotaStep::Check).await?;
+    if v["ok"] != true {
+        tracing::warn!(
+            "quotacheck warning: {}",
+            v["stderr"].as_str().unwrap_or_default()
+        );
     }
-
-    let _ = path;
     Ok(())
 }
 
@@ -542,17 +523,16 @@ impl QuotaManager {
         }
 
         // For Linux quotas, use repquota
-        let output = Command::new("repquota")
-            .args(["-u", "-n", "-p", path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("repquota failed: {}", e)))?;
-
-        if !output.status.success() {
+        let Some(stdout) = fsq_text(
+            path,
+            FsQuotaStep::Report {
+                kind: FsQuotaKind::User,
+            },
+        )
+        .await
+        else {
             return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        };
         let mut quotas = Vec::new();
 
         for line in stdout.lines().skip(5) {
@@ -631,17 +611,16 @@ impl QuotaManager {
         }
 
         // For Linux quotas
-        let output = Command::new("repquota")
-            .args(["-g", "-n", "-p", path])
-            .output()
-            .await
-            .map_err(|e| Error::Internal(format!("repquota failed: {}", e)))?;
-
-        if !output.status.success() {
+        let Some(stdout) = fsq_text(
+            path,
+            FsQuotaStep::Report {
+                kind: FsQuotaKind::Group,
+            },
+        )
+        .await
+        else {
             return Ok(Vec::new());
-        }
-
-        let stdout = String::from_utf8_lossy(&output.stdout);
+        };
         let mut quotas = Vec::new();
 
         for line in stdout.lines().skip(5) {

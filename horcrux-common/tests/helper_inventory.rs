@@ -225,6 +225,7 @@ const DYNAMIC: &[(&str, &str)] = &[
     ("crates/horcrux-k8s/src/kubernetes/helm/cli.rs", "RUNTIME: helm client; the workload runs in the cluster"),
     ("crates/horcrux-measured/src/runner.rs", "QUERY: measured-boot tool runner with a timeout"),
     ("crates/horcrux-nas/src/nas/auth/probe.rs", "QUERY: the one directory probe (wbinfo, getent, klist, kinit, kdestroy, ldapsearch, net ads info, ntlm_auth): eight fixed programs, fixed argument layouts, 30 s deadline, output cut at 1 MiB; a test names every program"),
+    ("crates/horcrux-helper/src/ops/nastarget.rs", "GUARDED: only `targetcli` (the `san_tool` of the typed op; a test directory may stand in), fixed argument layouts for a target the policy lists; the CHAP secret goes on its standard input, deadline 120 s, cleared environment"),
     ("crates/horcrux-helper/src/ops/nas.rs", "GUARDED: only the account and ACL tools of the NAS ops (useradd, usermod, userdel, groupadd, groupdel, gpasswd, chpasswd, smbpasswd, pdbedit, setfacl, nfs4_setfacl, getfacl), chosen by the typed op, arguments validated, secrets on stdin, deadline and process group"),
     ("crates/horcrux-nas/src/nas/privops.rs", "QUERY: the one `probe` function with a fixed program list for unprivileged queries (smartctl only as --scan --json)"),
     ("crates/horcrux-nas/src/nas/auto.rs", "STORAGE: only `zfs` (snapshot, destroy, list, send, recv) and `ssh`; send | recv streams through the pipe in fixed buffers (zfs send/recv memory does not grow with the stream), ssh only carries it; names are validated, no shell"),
