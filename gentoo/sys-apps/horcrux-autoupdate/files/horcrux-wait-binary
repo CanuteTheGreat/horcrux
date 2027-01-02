@@ -11,6 +11,9 @@ What it does (`apply`, run after every tree sync by repo.postsync.d/65-horcrux-w
             of the same version and our own ::horcrux ebuilds are not touched; `-bin` ebuilds only unpack a vendor tarball.
   2. keep   the exact new version goes into /etc/portage/package.mask/horcrux-wait-binary; the installed version stays and nothing else changes. The
             plan is made again (the hold can change what else is planned); a hold that makes the plan fail is dropped again and reported as not holdable.
+  2b. new    a NEW package of ::gentoo that would be compiled (no binary, nothing installed to keep) is not held itself: the UPDATE that needs it is (the nearest
+            `U` parent in `emerge --tree`), so the machine keeps working on the installed versions, compiles nothing, and the status names the new package
+            ("needs the new package X, which has no binary yet"). Without such a parent (the package is asked for directly) nothing can wait: it stays planned and is reported.
   3. limit  at most WAIT_BINARY_DAYS (default 3, /etc/horcrux/autoupdate.conf; 0 = never hold): the first day this version was seen as waiting is kept in
             /var/lib/horcrux-autoupdate/wait-binary.json; after that it is compiled like before.
   4. never  for a security fix: a version that a GLSA lists as unaffected while the installed one is vulnerable is not held (it compiles, and the status
@@ -39,7 +42,7 @@ CONF = ROOT + "/etc/horcrux/autoupdate.conf"
 GLSA_DIR = ROOT + "/var/db/repos/gentoo/metadata/glsa"
 DEFAULT_DAYS = 3
 REPOS = os.environ.get("HX_WB_REPOS", "gentoo").split()      # the repositories whose ebuilds the binhost publishes binaries of (an overlay's own packages never have one)
-MAX_ROUNDS = 4
+MAX_ROUNDS = 8
 PLAN = ["emerge", "--pretend", "--verbose", "--color=n", "--nospinner", "--update", "--changed-use", "--newuse", "--deep", "--with-bdeps=y", "@world"]
 HEADER = ("# owned by sys-apps/horcrux-autoupdate (horcrux-wait-binary): versions whose ready-made package for this machine's USE is not published yet.\n"
           "# Rewritten after every sync; a version leaves this file when its binary arrives or after WAIT_BINARY_DAYS. Do not edit.\n")
@@ -155,6 +158,48 @@ def plan_candidates(text):
     return out
 
 
+def new_compiles(text):
+    """[cat/pkg-ver] of the NEW packages of ::gentoo that would be compiled (no installed version to keep, no binary): they cannot wait themselves"""
+    out = []
+    for ln in text.splitlines():
+        m = LINE.match(ln)
+        if not m:
+            continue
+        flags, cpv, repo = m.group(1), m.group(2), m.group(3)
+        cp, ver = split_cpv(cpv)
+        if repo in REPOS and "N" in flags and not re.search(r"-bin$", cp) and compiles(cp, ver, repo):
+            out.append(cpv)
+    return out
+
+
+TREE_ROW = re.compile(r"^\[(ebuild|binary|nomerge)\s+([A-Za-z~*%# ]*?)\s*\](\s*)(\S+?)(?::\S+?)?::(\S+)(?:\s+\[(\S+?)(?::[^\s:\]]+)?(?:::\S+)?\])?")
+
+
+def tree_parents(tree_text, cpv):
+    """[(cpv, installed version)] of the UPDATES (`U`, a ::gentoo package that replaces an installed one) that pull cpv into the plan, nearest first, from `emerge --tree`
+    output (a dependency is indented deeper than the package that needs it)"""
+    rows = []
+    for ln in tree_text.splitlines():
+        m = TREE_ROW.match(ln)
+        if m:
+            c = re.sub(r"-\d+$", "", m.group(4)) if m.group(1) == "binary" else m.group(4)     # a binary's name ends in its build id (kup-1.3-1): not part of the version
+            rows.append((len(m.group(3)), m.group(2), c, m.group(5), m.group(6)))
+    out = []
+    for i, (ind, _f, c, _r, _o) in enumerate(rows):
+        if c != re.sub(r"-\d+$", "", cpv) and c != cpv:
+            continue
+        cur = ind
+        for j in range(i - 1, -1, -1):
+            pind, pf, pc, prepo, pold = rows[j]
+            if pind < cur:
+                cur = pind
+                if "U" in pf and "N" not in pf and "D" not in pf and prepo in REPOS and pold and (pc, pold) not in out:
+                    out.append((pc, pold))
+                if cur == 0:
+                    break
+    return out
+
+
 # ---------------------------------------------------------------- security (GLSA)
 
 def _match(v, rng, ref):
@@ -256,7 +301,7 @@ def say(waiting, ts=None):
     n = len(waiting)
     if not n:
         return "no update waits for its ready-made package"
-    names = ", ".join(f"{w['cp']} {w['installed']} -> {w['new']}" + (f", since {time.strftime('%Y-%m-%d', time.gmtime(w['first_seen']))}" if w.get("first_seen") else "") for w in waiting[:4]) + (", ..." if n > 4 else "")
+    names = ", ".join(f"{w['cp']} {w['installed']} -> {w['new']}" + (f" (needs the new package {', '.join(w['needs_new'])}, which has no binary yet)" if w.get("needs_new") else "") + (f", since {time.strftime('%Y-%m-%d', time.gmtime(w['first_seen']))}" if w.get("first_seen") else "") for w in waiting[:4]) + (", ..." if n > 4 else "")
     return f"{n} update{'s' if n != 1 else ''} wait{'s' if n == 1 else ''} for {'its' if n == 1 else 'their'} ready-made package ({names}): it would be compiled here, and no binary for this machine's USE is published yet; the installed version stays and it is taken when the binary is published, at the latest after {conf_days()} days"
 
 
@@ -273,7 +318,7 @@ def apply(manual=False, plan=sh):
         write_atomic(STATE, json.dumps(dict(st, seen=seen_prev), indent=2) + "\n")
         return st
     write_mask(set())                       # a plan with no hold of its own
-    held, info, skipped = set(), {}, set()
+    held, info, skipped, unholdable = set(), {}, set(), set()
     for _ in range(MAX_ROUNDS):
         rc, text = plan(PLAN)
         if rc != 0:
@@ -287,10 +332,20 @@ def apply(manual=False, plan=sh):
                 continue
             st["error"] = "the update does not resolve here (" + first_reason(text) + "); nothing is held"
             break
-        new = [(cpv, old) for cpv, old in plan_candidates(text) if cpv not in held and cpv not in skipped]
+        new = [(cpv, old, None) for cpv, old in plan_candidates(text) if cpv not in held and cpv not in skipped]
+        deps = [d for d in new_compiles(text) if d not in unholdable]
+        if deps:
+            rc2, ttext = plan(PLAN + ["--tree"])
+            for d in deps:
+                par = [(c, o) for c, o in tree_parents(ttext, d) if c not in held and c not in skipped] if rc2 == 0 else []
+                if par:
+                    new.append((par[0][0], par[0][1], d))
+                else:
+                    unholdable.add(d)
+                    st["not_held"].append({"cpv": d, "why": "a new package without a binary, and no update that could wait pulls it in"})
         if not new:
             break
-        for cpv, old in new:
+        for cpv, old, because in new:
             cp, ver = split_cpv(cpv)
             fs = seen[cpv] = seen_prev.get(cpv, t)          # the first day this version was planned as a compile (kept while it stays one)
             if t - fs > days * 86400:
@@ -303,10 +358,15 @@ def apply(manual=False, plan=sh):
                 st["not_held"].append({"cpv": cpv, "why": "security fix: not held"})
                 continue
             held.add(cpv)
-            info[cpv] = {"cp": cp, "new": ver, "new_cpv": cpv, "installed": old, "first_seen": fs, "until": fs + days * 86400,
-                         "security_checked": sec is not None}
+            if cpv in info:
+                info[cpv]["needs_new"] = sorted(set(info[cpv].get("needs_new", []) + ([because] if because else [])))
+            else:
+                info[cpv] = {"cp": cp, "new": ver, "new_cpv": cpv, "installed": old, "first_seen": fs, "until": fs + days * 86400,
+                             "security_checked": sec is not None}
+                if because:
+                    info[cpv]["needs_new"] = [because]
         write_mask(held)
-        if not held.intersection(c for c, _ in new):
+        if not held.intersection(c for c, _o, _b in new):
             break
     st["waiting"] = [info[c] for c in sorted(held) if c in info]
     write_atomic(STATE, json.dumps(dict(st, seen=seen), indent=2) + "\n")

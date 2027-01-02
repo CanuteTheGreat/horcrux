@@ -136,6 +136,57 @@ class T(unittest.TestCase):
         # only the exact version is masked: nothing else
         self.assertEqual([ln for ln in open(self.m.MASK) if ln.startswith("=")], ["=media-video/ffmpeg-8.1.4\n"])
 
+    TREE = "\n".join([
+        "[binary     U  ] kde-apps/kup-1.3-1:0::gentoo [1.2:0::gentoo]",
+        "[ebuild  N     ]  dev-libs/libgit2-1.9.8:0/1.9::gentoo  USE=\"ssh\"",
+        "[ebuild  N     ]   net-libs/llhttp-9.5.0:0/9.5::gentoo",
+        "[binary     U  ] net-misc/curl-8.20.0-1::gentoo [8.19.0::gentoo]"])
+
+    def tree_plan(self, tree):
+        """a plan function that answers a tree request with the tree (minus what the mask holds, with its children) and a flat request with the flat lines"""
+        def plan(argv):
+            mask = set()
+            if os.path.exists(self.m.MASK):
+                mask = {ln[1:].strip() for ln in open(self.m.MASK) if ln.startswith("=")}
+            out, skip_ind = [], None
+            for ln in tree.splitlines():
+                ind = len(ln.split("]", 1)[1]) - len(ln.split("]", 1)[1].lstrip())
+                if skip_ind is not None and ind > skip_ind:
+                    continue
+                skip_ind = None
+                if any(ln.split("]", 1)[1].strip().startswith(c) for c in mask):
+                    skip_ind = ind
+                    continue
+                out.append(ln if "--tree" in argv else ln.replace("]  ", "] ").replace("]   ", "] "))
+            return 0, "\n".join(out)
+        return plan
+
+    def test_a_new_dependency_without_a_binary_holds_the_update_that_needs_it(self):
+        # kde-openrc run 76414: dev-libs/libgit2 and net-libs/llhttp are NEW packages with no binary; only an update pulls them
+        self.ebuild("gentoo", "dev-libs/libgit2", "1.9.8", "inherit cmake\n")
+        self.ebuild("gentoo", "net-libs/llhttp", "9.5.0", "inherit cmake\n")
+        st = self.m.apply(plan=self.tree_plan(self.TREE))
+        self.assertEqual([w["new_cpv"] for w in st["waiting"]], ["kde-apps/kup-1.3"])
+        self.assertEqual(st["waiting"][0]["needs_new"], ["dev-libs/libgit2-1.9.8", "net-libs/llhttp-9.5.0"])
+        self.assertEqual([ln for ln in open(self.m.MASK) if ln.startswith("=")], ["=kde-apps/kup-1.3\n"])      # the new package itself is never masked
+        said = self.m.say(st["waiting"])
+        self.assertIn("needs the new package dev-libs/libgit2-1.9.8, net-libs/llhttp-9.5.0, which has no binary yet", said)
+        # nothing of it is planned any more: what is left plans no compile
+        rc, left = self.tree_plan(self.TREE)(["--tree"])
+        self.assertNotIn("libgit2", left)
+
+    def test_a_new_package_nothing_can_wait_for_stays_planned_and_is_reported(self):
+        self.ebuild("gentoo", "dev-libs/libgit2", "1.9.8", "inherit cmake\n")
+        st = self.m.apply(plan=self.tree_plan("[ebuild  N     ] dev-libs/libgit2-1.9.8:0/1.9::gentoo"))
+        self.assertEqual(st["waiting"], [])
+        self.assertTrue(any("new package without a binary" in n["why"] for n in st["not_held"]))
+
+    def test_a_new_dependency_of_a_security_fix_is_not_held(self):
+        self.ebuild("gentoo", "dev-libs/libgit2", "1.9.8", "inherit cmake\n")
+        self.m.security_fix = lambda cp, old, new: True
+        st = self.m.apply(plan=self.tree_plan(self.TREE))
+        self.assertEqual(st["waiting"], [])
+
     def test_the_binary_arrives_and_the_hold_goes(self):
         self.run_apply(FFMPEG)
         st = self.run_apply("[binary     U  ] media-video/ffmpeg-8.1.4-1:0/60.62.62::gentoo [8.1.3-r1:0/60.62.62::gentoo]")
