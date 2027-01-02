@@ -1141,6 +1141,108 @@ mod tests {
         assert!(check_disk(&t.path().join("none.qcow2")).is_err());
     }
 
+    fn manifest_of(version: u32, files: Vec<ArchiveFile>) -> Manifest {
+        Manifest {
+            format_version: version,
+            backup_id: "b".into(),
+            target_type: TargetType::Vm,
+            target_id: "100".into(),
+            target_name: "vm".into(),
+            created_at: 0,
+            config: serde_json::json!({}),
+            runtime: None,
+            files,
+        }
+    }
+
+    fn file_named(name: &str, size: u64, sha256: &str) -> ArchiveFile {
+        ArchiveFile {
+            name: name.into(),
+            kind: "rootfs".into(),
+            size,
+            sha256: sha256.into(),
+            format: None,
+            source: None,
+        }
+    }
+
+    fn manifest_dir(m: &Manifest) -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join(MANIFEST_NAME), serde_json::to_vec(m).unwrap()).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_manifest_of_this_or_an_older_format_reads_and_a_newer_one_is_refused() {
+        let d = manifest_dir(&manifest_of(FORMAT_VERSION, vec![]));
+        assert_eq!(
+            read_manifest(d.path()).unwrap().format_version,
+            FORMAT_VERSION
+        );
+        let d = manifest_dir(&manifest_of(FORMAT_VERSION + 1, vec![]));
+        let e = read_manifest(d.path()).unwrap_err().to_string();
+        assert!(e.contains("is newer than this Horcrux supports"), "{e}");
+        let d = manifest_dir(&manifest_of(0, vec![]));
+        read_manifest(d.path()).unwrap();
+    }
+
+    #[test]
+    fn a_manifest_file_name_with_a_slash_or_a_leading_dot_is_refused_each_on_its_own() {
+        let ok = manifest_dir(&manifest_of(
+            FORMAT_VERSION,
+            vec![file_named("disk.qcow2", 1, "x")],
+        ));
+        read_manifest(ok.path()).unwrap();
+        for bad in ["a/b", "../x", ".hidden", "sub/.x"] {
+            let d = manifest_dir(&manifest_of(FORMAT_VERSION, vec![file_named(bad, 1, "x")]));
+            let e = read_manifest(d.path()).unwrap_err().to_string();
+            assert!(e.contains("invalid file name"), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn verify_extracted_fails_on_a_wrong_checksum_alone_and_on_a_wrong_size_alone() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("r.tar"), b"abc").unwrap();
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        verify_extracted(
+            d.path(),
+            &manifest_of(FORMAT_VERSION, vec![file_named("r.tar", 3, ABC)]),
+        )
+        .unwrap();
+        // right size, wrong checksum
+        let e = verify_extracted(
+            d.path(),
+            &manifest_of(FORMAT_VERSION, vec![file_named("r.tar", 3, "00")]),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("checksum mismatch"), "{e}");
+        // right checksum, wrong size
+        let e = verify_extracted(
+            d.path(),
+            &manifest_of(FORMAT_VERSION, vec![file_named("r.tar", 4, ABC)]),
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("checksum mismatch"), "{e}");
+    }
+
+    #[test]
+    fn the_async_gated_hash_returns_the_real_checksum_and_size() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("f");
+        std::fs::write(&p, b"abc").unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (sum, size) = rt.block_on(sha256_file_gated_async(p, None)).unwrap();
+        assert_eq!(
+            sum,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(size, 3);
+    }
+
     #[test]
     fn an_extracted_archive_with_a_damaged_disk_does_not_verify() {
         let (t, _raw, q, _) = disks();
