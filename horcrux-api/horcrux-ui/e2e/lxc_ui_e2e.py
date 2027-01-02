@@ -195,7 +195,19 @@ def main():
         # ---- shutdown, rollback while stopped, delete -------------------
         page.goto(f"{BASE}/containers/{CT}/lxc")
         page.locator("#lxc-shutdown").click()
-        expect(page.locator("#lxc-status")).to_have_text("stopped", timeout=120000)
+        try:
+            expect(page.locator("#lxc-status")).to_have_text("stopped", timeout=120000)
+        except AssertionError:
+            # CI 01-02 (UI E2E part b, passed on rerun): the status stayed "running" for the whole wait and nothing said why. Say what the
+            # page shows (the API's answer to the shutdown is the .lxc-error banner) and what the host says the container is doing.
+            print("[lxc-ui-e2e] shutdown did not reach 'stopped'; page errors:", page.locator(".lxc-error").all_inner_texts(),
+                  "| page ok:", page.locator(".lxc-ok").all_inner_texts())
+            try:
+                print("[lxc-ui-e2e] container state per API:", api("GET", f"/containers/{CT}"))
+                dump_server_log(state=True)
+            except Exception as e:  # noqa: BLE001  the evidence must not hide the assertion
+                print("[lxc-ui-e2e] could not collect the evidence:", e)
+            raise
         page.locator("tr[data-snapshot='ui-snap'] button.lxc-rollback").click()
         expect(page.locator(".lxc-ok")).to_contain_text("Rolled back to ui-snap", timeout=120000)
         page.goto(f"{BASE}/containers")
@@ -216,13 +228,15 @@ def main():
     print("LXC UI E2E: all checks passed")
 
 
-def dump_server_log():
+def dump_server_log(state=False):
     import subprocess
     try:
         name = open("/tmp/horcrux-lxc-e2e.name").read().strip()
         out = subprocess.run(
             ["docker", "exec", name, "sh", "-c",
-             "grep -v 'Failed to broadcast' /tmp/api.log | tail -40; "
+             "grep -v 'Failed to broadcast\\|sensor_status' /tmp/api.log | tail -40; "
+             + ("for c in $(lxc-ls -P $(cat /tmp/lxcpath)); do lxc-info -P $(cat /tmp/lxcpath) -n $c; "
+                "lxc-attach -P $(cat /tmp/lxcpath) -n $c -- sh -c 'rc-status -r; ps' 2>&1 | head -30; done; " if state else "") +
              "for f in $(cat /tmp/lxcpath)/*/start.log; do echo == $f; tail -10 $f; done"],
             capture_output=True, text=True, timeout=60,
         )
