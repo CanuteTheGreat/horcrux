@@ -167,11 +167,7 @@ impl BackupManager {
                 b.sha256 = archive::sha256_file_async(b.path.clone()).await?.0;
             }
             let file_size = tokio::fs::metadata(&b.path).await?.len();
-            let name = b
-                .path
-                .file_name()
-                .map(PathBuf::from)
-                .unwrap_or_default();
+            let name = b.path.file_name().map(PathBuf::from).unwrap_or_default();
             b.path = name;
             out.push(PeerBackup {
                 backup: b,
@@ -219,7 +215,9 @@ impl BackupManager {
     /// Packed chunk of a dedup backup.
     pub async fn peer_chunk(&self, id: &str, hash: &str) -> Result<PathBuf> {
         let b = self.get_backup(id).await?;
-        if !Self::peer_visible(&b) || b.compression != Compression::Dedup || !dedup::valid_hash(hash)
+        if !Self::peer_visible(&b)
+            || b.compression != Compression::Dedup
+            || !dedup::valid_hash(hash)
         {
             return Err(Error::NotFound("chunk not found".into()));
         }
@@ -270,7 +268,9 @@ impl BackupManager {
             ));
         }
         if self.store.get_pull(&id).await.is_some() {
-            return Err(Error::Validation(format!("pull source '{id}' already exists")));
+            return Err(Error::Validation(format!(
+                "pull source '{id}' already exists"
+            )));
         }
         let every = inp.every_minutes.unwrap_or(60);
         if every == 0 || every > 7 * 24 * 60 {
@@ -418,14 +418,21 @@ impl BackupManager {
             .to_string();
         // the name comes from another node: it must stay inside our directory
         if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') {
-            return Err(Error::System("the source names an unsafe archive file".into()));
+            return Err(Error::System(
+                "the source names an unsafe archive file".into(),
+            ));
         }
         let dir = self.work_dir.join("pull").join(&src.id);
         tokio::fs::create_dir_all(&dir).await?;
         let final_path = dir.join(format!("{}-{name}", rb.id));
         let part = dir.join(format!("{}-{name}.part", rb.id));
-        self.download_file(peer, &format!("/api/backup-peer/backups/{}/file", rb.id), &part, file_size)
-            .await?;
+        self.download_file(
+            peer,
+            &format!("/api/backup-peer/backups/{}/file", rb.id),
+            &part,
+            file_size,
+        )
+        .await?;
         let (sum, len) = archive::sha256_file_async(part.clone()).await?;
         if !rb.sha256.is_empty() && sum != rb.sha256 {
             let _ = tokio::fs::remove_file(&part).await;
@@ -451,7 +458,10 @@ impl BackupManager {
                     tokio::fs::create_dir_all(d).await?;
                 }
                 let data = peer
-                    .get(&format!("/api/backup-peer/backups/{}/chunks/{h}", rb.id), None)
+                    .get(
+                        &format!("/api/backup-peer/backups/{}/chunks/{h}", rb.id),
+                        None,
+                    )
                     .await?;
                 dedup::check_packed(&h, &data)
                     .map_err(|e| Error::System(format!("chunk from the source is damaged: {e}")))?;
@@ -479,7 +489,10 @@ impl BackupManager {
 
     /// Download `path` into `part` in windows, continuing a partial file.
     async fn download_file(&self, peer: &Peer, path: &str, part: &Path, size: u64) -> Result<()> {
-        let mut have = tokio::fs::metadata(part).await.map(|m| m.len()).unwrap_or(0);
+        let mut have = tokio::fs::metadata(part)
+            .await
+            .map(|m| m.len())
+            .unwrap_or(0);
         if have > size {
             let _ = tokio::fs::remove_file(part).await;
             have = 0;
@@ -493,7 +506,9 @@ impl BackupManager {
             let end = (have + WINDOW).min(size) - 1;
             let data = peer.get(path, Some((have, end))).await?;
             if data.len() as u64 != end - have + 1 {
-                return Err(Error::System(format!("short read from the source at byte {have}")));
+                return Err(Error::System(format!(
+                    "short read from the source at byte {have}"
+                )));
             }
             f.write_all(&data).await?;
             have += data.len() as u64;

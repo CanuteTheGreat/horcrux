@@ -1086,11 +1086,20 @@ async fn pull_mode_keeps_a_second_nodes_copy_and_restores_it() {
     let a = Env::new().await;
     let mgr_a = a.manager().await;
     let disk = a.vm_with_data("vm-pull").await;
-    let b1 = mgr_a.create_backup(backup_req("vm-pull", Compression::None)).await.unwrap();
-    let d1 = mgr_a.create_backup(backup_req("vm-pull", Compression::Dedup)).await.unwrap();
+    let b1 = mgr_a
+        .create_backup(backup_req("vm-pull", Compression::None))
+        .await
+        .unwrap();
+    let d1 = mgr_a
+        .create_backup(backup_req("vm-pull", Compression::Dedup))
+        .await
+        .unwrap();
     super::backup_tests::sh("qemu-io", &["-c", "write -P 0x5a 0 4096"], &[&disk]);
     let sha_new = content_sha(&disk, &a.root);
-    let d2 = mgr_a.create_backup(backup_req("vm-pull", Compression::Dedup)).await.unwrap();
+    let d2 = mgr_a
+        .create_backup(backup_req("vm-pull", Compression::Dedup))
+        .await
+        .unwrap();
 
     // node A's read-only peer API, as the real API serves it (same manager calls)
     #[derive(Clone)]
@@ -1177,22 +1186,33 @@ async fn pull_mode_keeps_a_second_nodes_copy_and_restores_it() {
     let r = mgr_b.pull_now("nodea").await.unwrap();
     assert!(!r.failed.is_empty(), "{r:?}");
     assert!(r.failed.iter().any(|f| f.contains("checksum")), "{r:?}");
-    assert!(mgr_b.list_backups(None).await.unwrap().iter().all(|b| !b.id.starts_with("pull-nodea-")
-        || !b.storage.is_empty() && b.id != format!("pull-nodea-{}", b1.id)));
+    assert!(mgr_b
+        .list_backups(None)
+        .await
+        .unwrap()
+        .iter()
+        .all(|b| !b.id.starts_with("pull-nodea-")
+            || !b.storage.is_empty() && b.id != format!("pull-nodea-{}", b1.id)));
     *stub.damage_archive.lock().unwrap() = false;
 
     let r = mgr_b.pull_now("nodea").await.unwrap();
     assert!(r.failed.is_empty(), "{r:?}");
     let have: Vec<_> = mgr_b.list_backups(None).await.unwrap();
     for src in [&b1, &d1, &d2] {
-        let mine = have.iter().find(|b| b.id == format!("pull-nodea-{}", src.id)).unwrap_or_else(|| panic!("{} not pulled: {r:?}", src.id));
+        let mine = have
+            .iter()
+            .find(|b| b.id == format!("pull-nodea-{}", src.id))
+            .unwrap_or_else(|| panic!("{} not pulled: {r:?}", src.id));
         assert_eq!(mine.storage, "pull:nodea");
         assert_eq!(mine.sha256, src.sha256);
     }
     // the token that travelled is a short-lived read-only service token, not a login
     assert!(stub.seen.lock().unwrap().len() >= 4);
     // pulled backups are ordinary backups on B (verify covers them) ...
-    let v = mgr_b.verify_backup(&format!("pull-nodea-{}", d2.id)).await.unwrap();
+    let v = mgr_b
+        .verify_backup(&format!("pull-nodea-{}", d2.id))
+        .await
+        .unwrap();
     assert!(v.ok, "{v:?}");
     // ... but B does not offer them to a third node
     assert!(mgr_b.peer_list().await.unwrap().is_empty());
@@ -1205,11 +1225,17 @@ async fn pull_mode_keeps_a_second_nodes_copy_and_restores_it() {
     // A is gone (and its disk): B restores from its own copies
     server.abort();
     drop(mgr_a);
-    for (src, vm, want) in [(&b1, "vm-from-archive", None), (&d2, "vm-from-dedup", Some(sha_new.clone()))] {
+    for (src, vm, want) in [
+        (&b1, "vm-from-archive", None),
+        (&d2, "vm-from-dedup", Some(sha_new.clone())),
+    ] {
         let r = mgr_b
             .restore_backup(
                 &format!("pull-nodea-{}", src.id),
-                RestoreRequest { target_id: Some(vm.into()), ..Default::default() },
+                RestoreRequest {
+                    target_id: Some(vm.into()),
+                    ..Default::default()
+                },
             )
             .await
             .unwrap();
@@ -1232,12 +1258,29 @@ async fn pull_mode_keeps_a_second_nodes_copy_and_restores_it() {
         })
         .await
         .unwrap();
-    assert!(mgr_b.pull_now("keeper").await.is_err(), "an unreachable source fails, changes nothing");
-    assert_eq!(mgr_b.list_pull_sources().await.iter().find(|p| p.id == "keeper").unwrap().last_ok, Some(false));
+    assert!(
+        mgr_b.pull_now("keeper").await.is_err(),
+        "an unreachable source fails, changes nothing"
+    );
+    assert_eq!(
+        mgr_b
+            .list_pull_sources()
+            .await
+            .iter()
+            .find(|p| p.id == "keeper")
+            .unwrap()
+            .last_ok,
+        Some(false)
+    );
     assert!(mgr_b.delete_pull_source("keeper").await.is_ok());
     // removing a source leaves what it pulled
     mgr_b.delete_pull_source("nodea").await.unwrap();
-    assert!(mgr_b.list_backups(None).await.unwrap().iter().any(|b| b.storage == "pull:nodea"));
+    assert!(mgr_b
+        .list_backups(None)
+        .await
+        .unwrap()
+        .iter()
+        .any(|b| b.storage == "pull:nodea"));
 }
 
 /// The node-to-node read API over HTTP on the real server: only the `cluster-backup-pull` service token
@@ -1257,7 +1300,9 @@ async fn backup_peer_api_accepts_only_the_read_only_service_token() {
     let c = srv.client();
     let tok = horcrux_api::middleware::auth::generate_cluster_backup_token("node-b").unwrap();
     let get = |path: &str, t: &str| {
-        let req = c.get(format!("{}{path}", srv.base())).bearer_auth(t.to_string());
+        let req = c
+            .get(format!("{}{path}", srv.base()))
+            .bearer_auth(t.to_string());
         async move { req.send().await.unwrap().status().as_u16() }
     };
     // the service token reads the list

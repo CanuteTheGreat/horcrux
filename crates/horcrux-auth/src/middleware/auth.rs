@@ -793,13 +793,28 @@ mod tests {
         let claims = validate_jwt_token(&token).unwrap();
         assert_eq!(claims.role, CLUSTER_BACKUP_ROLE);
         assert!(claims.sid.is_none());
-        assert!(cluster_backup_may_access(&Method::GET, "/api/backup-peer/backups"));
-        assert!(cluster_backup_may_access(&Method::GET, "/api/backup-peer/backups/b1/file"));
+        assert!(cluster_backup_may_access(
+            &Method::GET,
+            "/api/backup-peer/backups"
+        ));
+        assert!(cluster_backup_may_access(
+            &Method::GET,
+            "/api/backup-peer/backups/b1/file"
+        ));
         // never a write, never another API
-        assert!(!cluster_backup_may_access(&Method::POST, "/api/backup-peer/backups"));
-        assert!(!cluster_backup_may_access(&Method::DELETE, "/api/backup-peer/backups/b1"));
+        assert!(!cluster_backup_may_access(
+            &Method::POST,
+            "/api/backup-peer/backups"
+        ));
+        assert!(!cluster_backup_may_access(
+            &Method::DELETE,
+            "/api/backup-peer/backups/b1"
+        ));
         assert!(!cluster_backup_may_access(&Method::GET, "/api/backups"));
-        assert!(!cluster_backup_may_access(&Method::GET, "/api/backup-targets"));
+        assert!(!cluster_backup_may_access(
+            &Method::GET,
+            "/api/backup-targets"
+        ));
         assert!(!cluster_migration_may_access("/api/backup-peer/backups"));
     }
 

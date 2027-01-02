@@ -2,8 +2,8 @@
 //! database's `config_objects` table (kinds `backup` / `backup_job`, see
 //! `db::config_store`) when the manager was built with a database, so both
 //! survive restarts.
-use super::remote::{CopyTask, RemoteTarget};
 use super::pull::PullSource;
+use super::remote::{CopyTask, RemoteTarget};
 use super::remote_verify::RemoteVerifyState;
 use super::verify_sched::{VerifyAlarm, VerifySettings, VerifyState};
 use super::{Backup, BackupJob};

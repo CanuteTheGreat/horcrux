@@ -8,8 +8,8 @@ use super::common::*;
 use crate::api::backup as bk;
 use crate::api::backup::{
     add_backup_pull, delete_backup_pull, delete_backup_target, list_backup_pulls, list_copies,
-    list_target_backups, prune_backup_target, restore_from_target, run_backup_pull, test_backup_target,
-    verify_backup_target,
+    list_target_backups, prune_backup_target, restore_from_target, run_backup_pull,
+    test_backup_target, verify_backup_target,
 };
 use leptos::*;
 use std::rc::Rc;
@@ -81,7 +81,11 @@ pub fn Offsite() -> impl IntoView {
     let add_pull = move |_| {
         let (every, keep) = match (
             p_every.get_untracked().trim().parse::<u32>(),
-            if p_keep.get_untracked().trim().is_empty() { Ok(0) } else { p_keep.get_untracked().trim().parse::<u32>() },
+            if p_keep.get_untracked().trim().is_empty() {
+                Ok(0)
+            } else {
+                p_keep.get_untracked().trim().parse::<u32>()
+            },
         ) {
             (Ok(a), Ok(b)) => (a, b),
             _ => {
@@ -99,7 +103,10 @@ pub fn Offsite() -> impl IntoView {
         spawn_local(async move {
             match add_backup_pull(&input).await {
                 Ok(p) => {
-                    ui.ok(format!("Pull source {} added. It is pulled on its schedule, or press Pull now.", p.id));
+                    ui.ok(format!(
+                        "Pull source {} added. It is pulled on its schedule, or press Pull now.",
+                        p.id
+                    ));
                     p_id.try_set(String::new());
                     p_addr.try_set(String::new());
                 }
@@ -117,7 +124,11 @@ pub fn Offsite() -> impl IntoView {
                     r.new_backups.len(),
                     r.skipped
                 )),
-                Ok(r) => ui.bad(format!("Pull from {id}: {} failed: {}", r.failed.len(), r.failed.join("; "))),
+                Ok(r) => ui.bad(format!(
+                    "Pull from {id}: {} failed: {}",
+                    r.failed.len(),
+                    r.failed.join("; ")
+                )),
                 Err(e) => ui.bad(format!("Pull from {id} failed: {}", e.message)),
             }
             reload_pulls();

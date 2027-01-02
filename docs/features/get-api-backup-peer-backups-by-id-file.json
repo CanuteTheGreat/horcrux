@@ -1,7 +1,10 @@
 {
   "commands": {},
+  "exception": {
+    "reason": "This route is read only by the other Horcrux node's scheduled pull, with a service token that works for nothing else; no person opens it, so it has no command or page (the people-facing side is 'horcrux backup pull' and the Offsite copies page)",
+    "review": "2027-03-30"
+  },
   "feature": "GET /api/backup-peer/backups/:id/file",
-  "open": "P3",
   "privilege": "Authenticated",
   "route": "GET /api/backup-peer/backups/:id/file",
   "web": {}

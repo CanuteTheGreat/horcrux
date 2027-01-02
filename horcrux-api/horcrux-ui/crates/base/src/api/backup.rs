@@ -601,11 +601,7 @@ pub async fn delete_backup_pull(id: &str) -> Result<(), ApiError> {
 }
 
 pub async fn run_backup_pull(id: &str) -> Result<PullReport, ApiError> {
-    post_json(
-        &format!("/backup-pulls/{}/run", id),
-        &serde_json::json!({}),
-    )
-    .await
+    post_json(&format!("/backup-pulls/{}/run", id), &serde_json::json!({})).await
 }
 
 pub async fn prune_backup_target(id: &str) -> Result<RetentionReport, ApiError> {

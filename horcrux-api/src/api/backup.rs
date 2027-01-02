@@ -4,24 +4,23 @@
 //! storage managers, starts the backup job scheduler and returns the
 //! `/api/backups*`, `/api/backup-jobs*` and `/api/backup-storages` routes.
 use crate::alerts::{Alert, AlertSeverity, AlertStatus};
+use crate::backup::pull::{PullInput, PullReport, PullSource};
 use crate::backup::remote::{
     CopyTask, RemoteBackup, RetentionReport, TargetCreated, TargetInput, TargetView, TestResult,
 };
-use crate::backup::pull::{PullInput, PullReport, PullSource};
 use crate::backup::retention::PruneDecision;
 use crate::backup::{
     Backup, BackupConfig, BackupJob, BackupRuntime, BackupUpdate, JobHook, JobRunReport,
     PruneRequest, RestoreRequest, RestoreResult, RetentionPolicy, VerifyResult,
 };
 use crate::error::ApiError;
-use crate::AppState;
 use crate::middleware::auth::{AuthUser, CLUSTER_BACKUP_ROLE};
+use crate::AppState;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
-    Extension,
     routing::{get, post, put},
-    Json, Router,
+    Extension, Json, Router,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -58,12 +57,10 @@ pub fn routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         let local_name = std::fs::read_to_string("/etc/hostname")
             .map(|s| s.trim().to_string())
             .unwrap_or_default();
-        state
-            .backup_manager
-            .set_peer_token_fn(Arc::new(move || {
-                crate::middleware::auth::generate_cluster_backup_token(&local_name)
-                    .map_err(horcrux_common::Error::System)
-            }));
+        state.backup_manager.set_peer_token_fn(Arc::new(move || {
+            crate::middleware::auth::generate_cluster_backup_token(&local_name)
+                .map_err(horcrux_common::Error::System)
+        }));
         // The alarm of a bad backup goes through the alert path that job failures use.
         let alarm_state = state.clone();
         state
@@ -203,10 +200,7 @@ async fn delete_pull(State(state): St, Path(id): Path<String>) -> Result<StatusC
 }
 
 /// Pull from a source now.
-async fn run_pull(
-    State(state): St,
-    Path(id): Path<String>,
-) -> Result<Json<PullReport>, ApiError> {
+async fn run_pull(State(state): St, Path(id): Path<String>) -> Result<Json<PullReport>, ApiError> {
     Ok(Json(state.backup_manager.pull_now(&id).await?))
 }
 
