@@ -87,9 +87,13 @@ rm -f "$t/seen"; rc=0; RW_PEAK_FAIL_GB=0 RW_PEAK_LIMIT_BYTES=4294967296 bash "$h
 [ "$rc" = 0 ] || { echo "FAIL: budget check off but exit status $rc"; exit 1; }
 rm -f "$t/seen"; rc=0; RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_api 0 >/dev/null 2>&1 || rc=$?
 [ "$rc" = 0 ] || { echo "FAIL: default budget (6 GB) failed a 300 MB compile: $rc"; exit 1; }
-# early warning at 80 % of the budget: the 300 MB compile (about 0.33 GB with the interpreter) warns at a 0.36 GB budget and still passes;
+# early warning at 80 % of the budget: the 300 MB compile warns at a budget 10 % above its measured peak and still passes;
 # well under 80 % (6 GB budget) there is no warning; at 0.2 GB it is the error and not the warning
-rm -f "$t/seen"; rc=0; out="$(RW_PEAK_FAIL_GB=0.36 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)" || rc=$?
+# The budget is taken from what the sampler measures on THIS host, not from a number guessed for the 300 MB: Check run 23689 (2027-01-01, arm64) held 0.26 GiB of anonymous memory where the 0.36 GB budget assumed 0.31, so the compile sat just under the 80 % line and no warning came.
+# One calibration run (check off) writes the exact tree peak to the seen file; the budget is that peak / 0.9, so the compile is at 90 % of it.
+rm -f "$t/seen"; RW_PEAK_FAIL_GB=0 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 >/dev/null 2>&1
+budget_gb="$(python3 -I -c 'import sys; print("%.4f" % (int(open(sys.argv[1]).read()) / 0.9 / 1e9))' "$t/seen")" || { echo "FAIL: the calibration run left no peak in the seen file"; exit 1; }
+rm -f "$t/seen"; rc=0; out="$(RW_PEAK_FAIL_GB=$budget_gb RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)" || rc=$?
 [ "$rc" = 0 ] || { echo "FAIL: at 90 % of the budget the compile must still pass, exit $rc: $out"; exit 1; }
 echo "$out" | grep -q '^::warning title=rustc-peak-budget::' || { echo "FAIL: no warning at 80 % of the budget: $out"; exit 1; }
 rm -f "$t/seen"; out="$(RW_PEAK_FAIL_GB=6 RW_PEAK_LIMIT_BYTES=4294967296 bash "$here/rustc-big-lock.sh" "$t/fat" --crate-name horcrux_ui --crate-type rlib 0 2>&1)"
