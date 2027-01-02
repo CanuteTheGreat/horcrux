@@ -39,6 +39,28 @@ def compiles(text):
     return out
 
 
+def pulled_by(tree, cp):
+    """the chains of packages that pull cp into the plan, from `emerge -pvt` output: [[parent, grandparent, ...]]. In a tree plan a dependency is indented deeper than its parent."""
+    rows = []
+    for ln in tree.splitlines():
+        m = re.match(r"\[(?:ebuild|binary|nomerge)[^\]]*\](\s*)(\S+?)-\d\S*?(?::\S+?)?(?:::\S+)?(?:\s|$)", ln)
+        if m:
+            rows.append((len(m.group(1)), m.group(2)))
+    chains = []
+    for i, (ind, c) in enumerate(rows):
+        if c != cp:
+            continue
+        chain, cur = [], ind
+        for j in range(i - 1, -1, -1):
+            if rows[j][0] < cur:
+                chain.append(rows[j][1]); cur = rows[j][0]
+                if cur == 0:
+                    break
+        if chain and chain not in chains:
+            chains.append(chain)
+    return chains
+
+
 def tree_age_hours(journal, cp, now):
     """hours since the newest tree change of cat/pkg in the journal, or None when the journal has none."""
     best = None
@@ -70,7 +92,7 @@ def classify(plan, held, journal, now, max_hours, allowed=()):
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("--plan", required=True); ap.add_argument("--plan-held", required=True); ap.add_argument("--journal", required=True)
-    ap.add_argument("--max-hours", type=float, default=24.0); ap.add_argument("--now", type=int, default=int(time.time()))
+    ap.add_argument("--tree", default=""); ap.add_argument("--max-hours", type=float, default=24.0); ap.add_argument("--now", type=int, default=int(time.time()))
     ap.add_argument("--allow", default=os.path.join(HERE, "plain-update-allow.txt")); ap.add_argument("--today")
     a = ap.parse_args(argv)
     allowed = set()
@@ -89,8 +111,14 @@ def main(argv):
     red, waiting = classify(plan, held, journal, a.now, a.max_hours, allowed)
     for c, v, age in waiting:
         print(f"WAITS {c}-{v}: its binary is not published yet, the version is {age:.1f} h old in the tree (limit {a.max_hours:.0f} h); an installed system keeps the installed version, compiles nothing")
+    tree = ""
+    if a.tree and os.path.exists(a.tree):
+        with open(a.tree, errors="replace") as f:
+            tree = f.read()
     for c, v, why in red:
         print(f"RED {c}-{v}: {why}")
+        for ch in pulled_by(tree, c)[:3]:
+            print(f"    pulled in by: {' <- '.join(ch)}")
     print(f"plan-classify: {len(waiting)} waiting (younger than {a.max_hours:.0f} h), {len(red)} red")
     return 1 if red or bad else 0
 

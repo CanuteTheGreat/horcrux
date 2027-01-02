@@ -45,6 +45,8 @@ echo "== emaint sync -a"; for try in 1 2 3; do emaint sync -a > /tmp/sync.log 2>
 # published image still had its old --usepkg-exclude / getbinpkg-exclude entries). Same list, same options; the outcome is printed, never fatal (as in the updater).
 echo "== config first"; timeout 1800 emerge --ask=n --color=n --quiet-build=y --binpkg-respect-user-patches=n --oneshot --update sys-apps/horcrux-repo-config sys-apps/horcrux-core sys-apps/horcrux-autoupdate > /tmp/config-first.log 2>&1; echo "config-first rc=$?"; tail -5 /tmp/config-first.log
 echo "== plan"; emerge -pvuUND --with-bdeps=y --color=n --binpkg-respect-user-patches=n @world > /tmp/plan.txt 2>&1; echo "plan rc=$?"
+# the same plan as a tree: which installed package pulls in a package that has no binary (plan-classify.py prints the parents next to every RED line)
+emerge -pvuUND --with-bdeps=y --tree --color=n --binpkg-respect-user-patches=n @world > /tmp/plan-tree.txt 2>&1; echo "plan-tree rc=$?"
 # What an installed machine really does after a sync: repo.postsync.d/65-horcrux-wait-binary holds an UPDATE whose binary is not published yet (the installed version stays), then the
 # updater plans again. The same tool, on the same image, then the same plan: a compile that is in plan.txt but not here WAITS (no compile); what is still here is compiled on the machine.
 echo "== hold (horcrux-wait-binary apply, as the sync hook does)"
@@ -62,6 +64,7 @@ docker cp "$cname":/r/tmp/plan.txt "$out/$label.plan.txt"
 docker cp "$cname":/r/tmp/sync.log "$out/$label.sync.log" || true
 docker cp "$cname":/r/tmp/config-first.log "$out/$label.config-first.log" || true
 docker cp "$cname":/r/tmp/plan-held.txt "$out/$label.plan-held.txt" || true
+docker cp "$cname":/r/tmp/plan-tree.txt "$out/$label.plan-tree.txt" || true
 docker cp "$cname":/r/tmp/wait-binary.log "$out/$label.wait-binary.log" || true
 docker cp "$cname":/r/tmp/wait-binary.json "$out/$label.wait-binary.json" || true
 
@@ -90,7 +93,7 @@ if [ "$max" -eq 0 ] && [ -s "$out/$label.plan-held.txt" ] && grep -q "^\[ebuild\
 	# "waits for a binary, younger than N hours" (green) vs "nobody builds this" (red): ci/plan-classify.py. The journal is the binhost's own tree-change log (read-only data).
 	# download-allow: moving journal of our own binhost (read only, parsed as JSON, never executed); a pinned sum cannot exist for a file that changes every 15 minutes
 	curl -fsSL --retry 3 -o "$out/journal.json" https://binhost.errant.solutions/watch/journal.json || echo '{"entries": []}' > "$out/journal.json"
-	python3 "$(dirname "$0")/plan-classify.py" --plan "$plan" --plan-held "$out/$label.plan-held.txt" --journal "$out/journal.json" --max-hours "${PLAN_WAIT_MAX_HOURS:-24}" \
+	python3 "$(dirname "$0")/plan-classify.py" --plan "$plan" --plan-held "$out/$label.plan-held.txt" --journal "$out/journal.json" --tree "$out/$label.plan-tree.txt" --max-hours "${PLAN_WAIT_MAX_HOURS:-24}" \
 		|| { echo "FAIL $label: a compile on the owner's machine, or a package nobody builds (see RED lines)"; exit 1; }
 	echo "PASS $label"; exit 0
 elif [ "$max" -eq 0 ]; then
