@@ -72,5 +72,20 @@ class UpdateFirst(unittest.TestCase):
         self.assertIn("--arg serve=/tmp/serve", WF)
 
 
+
+class DomainGuestSocket(unittest.TestCase):
+    """Run 76067: the agent socket is named after the domain's first disk, so a glob on the domain id found none."""
+
+    def test_socket_comes_from_the_domains_own_qemu(self):
+        a = SC.index("def qga_socket(")
+        body = SC[a:SC.index("def guest(", a)]
+        self.assertIn("[q]emu-system", body)
+        self.assertIn("*.qga.sock", body)
+        self.assertNotIn("*{dom_id(nm)}*qga*", SC)
+
+    def test_a_desktop_that_does_not_come_up_leaves_evidence(self):
+        self.assertIn("def domain_diag(", SC)
+        self.assertRegex(SC, r"except Timeout:\s+both = False\s+domain_diag\(nm\)")
+
 if __name__ == "__main__":
     unittest.main()

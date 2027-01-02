@@ -396,17 +396,34 @@ def define(args):
         subprocess.check_call(["cp", HX_QGA, put])
         n.put_file(put, "/root/hx_qga.py", "755")
 
-        def guest(nm, script, timeout=120):
-            sock = sh(f"ls /var/lib/horcrux/*/*{dom_id(nm)}*qga* /var/lib/horcrux/*/*/*{dom_id(nm)}*qga* /var/lib/horcrux/vms/*{dom_id(nm)}*qga* 2>/dev/null | head -1", 30)[1].strip()
+        def qga_socket(nm):
+            # the agent socket is named after the domain's first disk, not after the domain: take the one the
+            # running QEMU of THIS domain was started with, else the only *.qga.sock there is
+            did = dom_id(nm)
+            cmd = ("ps -eo args | grep '[q]emu-system' | grep -F " + json.dumps(did) +
+                   " | grep -o 'path=[^, ]*qga[^, ]*' | sed 's/path=//' | head -1")
+            sock = sh(cmd, 30)[1].strip()
             if not sock:
-                sock = sh("ls $(ps -eo args | grep '[q]emu-system' | grep -o 'path=[^, ]*qga[^, ]*' | sed 's/path=//' | head -3) 2>/dev/null | head -1", 30)[1].strip()
+                socks = sh("find /var/lib/horcrux /run -name '*.qga.sock' 2>/dev/null", 30)[1].split()
+                sock = next((x for x in socks if did in x), socks[0] if len(socks) == 1 else "")
+            return sock
+
+        def guest(nm, script, timeout=120):
+            sock = qga_socket(nm)
             return sh(f"python3 /root/hx_qga.py {sock} exec --timeout {timeout} /bin/sh -c {json.dumps(script)} 2>&1", timeout + 60)
+
+        def domain_diag(nm):
+            save(f"domain-{nm}-diag", sh(
+                "horcrux domain list 2>&1; echo ---ps; ps -eo pid,etime,args | grep '[q]emu-system' | cut -c1-900;"
+                " echo ---sockets; find /var/lib/horcrux /run -name '*.sock' 2>/dev/null | head -40;"
+                " echo ---log; ls -la /var/log/horcrux 2>&1 | head; tail -60 /var/log/horcrux/horcrux-api.log 2>&1", 60)[1])
         both = True
         for nm in ("work1", "personal1"):
             try:
                 n.wait_until(lambda nm=nm: "EXIT=0" in guest(nm, "pgrep -x lightdm >/dev/null && echo active", 60)[1], 600, 20, f"{nm}'s desktop to be up")
             except Timeout:
                 both = False
+                domain_diag(nm)
             m.check(f"desktop-up-{nm}", both, guest(nm, "pgrep -x lightdm >/dev/null && echo active; hostname; ip -br a", 60)[1][-300:])
         m.check("two_desktop_domains", both, "two domains from one template, each with its own running desktop session manager (lightdm)")
         if done("domains"):
