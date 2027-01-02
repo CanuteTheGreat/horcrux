@@ -5,6 +5,7 @@ use crate::api::backup::{
     add_backup_target, list_backup_targets, update_backup_target, Target, TargetInput,
 };
 use crate::api::ApiError;
+use leptos::*;
 
 pub async fn add_target(input: &TargetInput) -> Result<Target, ApiError> {
     add_backup_target(input).await
@@ -16,4 +17,25 @@ pub async fn update_target(id: &str, input: &TargetInput) -> Result<Target, ApiE
 
 pub async fn list_targets() -> Result<Vec<Target>, ApiError> {
     list_backup_targets().await
+}
+
+/// The three retention inputs of the target form (keep newest N, keep N days, object lock days). Empty = rule off.
+#[component]
+pub fn RetentionFields(
+    keep_last: RwSignal<String>,
+    keep_days: RwSignal<String>,
+    lock_days: RwSignal<String>,
+) -> impl IntoView {
+    let field = |id: &'static str, label: &'static str, ph: &'static str, sig: RwSignal<String>| {
+        view! {
+            <label for=id>{label}</label>
+            <input id=id class="in" type="text" value="" placeholder=ph data-testid=id autocomplete="off"
+                prop:value=move || sig.get() on:input=move |e| sig.set(event_target_value(&e))/>
+        }
+    };
+    view! {
+        {field("t-keep-last", "Keep the newest N backups", "empty = rule off (both empty = keep everything)", keep_last)}
+        {field("t-keep-days", "Keep backups for N days", "empty = rule off; the newest backup is always kept", keep_days)}
+        {field("t-lock-days", "Object lock: retain each object N days", "empty = off; the bucket needs object lock", lock_days)}
+    }
 }

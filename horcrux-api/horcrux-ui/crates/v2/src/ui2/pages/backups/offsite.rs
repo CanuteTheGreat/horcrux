@@ -430,9 +430,7 @@ fn AddTarget(
                     {input("t-access", "Access key", access, "", "text")}
                     {input("t-secret", "Secret key", secret, "stored encrypted, never shown again (empty when editing = keep)", "password")}
                     {input("t-limit", "Speed limit (KiB/s)", limit, "empty = no limit", "text")}
-                    {input("t-keep-last", "Keep the newest N backups", keep_last, "empty = rule off (both empty = keep everything)", "text")}
-                    {input("t-keep-days", "Keep backups for N days", keep_days, "empty = rule off; the newest backup is always kept", "text")}
-                    {input("t-lock-days", "Object lock: retain each object N days", lock_days, "empty = off; the bucket needs object lock", "text")}
+                    <super::add::RetentionFields keep_last=keep_last keep_days=keep_days lock_days=lock_days/>
                     {move || editing.get().is_none().then(|| view! {
                         <label class="row" style="color:var(--text)">
                             <input type="checkbox" class="cb" data-testid="t-encrypt" prop:checked=move || encrypt.get() on:change=move |e| encrypt.set(event_target_checked(&e))/>

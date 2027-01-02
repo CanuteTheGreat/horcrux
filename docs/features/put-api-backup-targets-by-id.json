@@ -77,6 +77,8 @@
   "privilege": "Privilege { privilege: SysModify, path: \"/\" }",
   "route": "PUT /api/backup-targets/:id",
   "web": {
-    "ui2/pages/backups/add.rs#update_backup_target": []
+    "ui2/pages/backups/add.rs#update_backup_target": [
+      "value=\"\""
+    ]
   }
 }
